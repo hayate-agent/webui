@@ -54,8 +54,8 @@ try {
   await f.central.request('operator', agent.id, 'messages', { action: 'send', streamId: stream.id, id: randomUUID(), text: 'Through the public HTTPS/WSS connection' });
   const response = await f.central.request('operator', agent.id, 'messages', { action: 'read', streamId: stream.id });
   assert.equal(response.messages.at(-1).text, 'Remote answer'); assert.equal(f.received.length, 1);
-  page.on('dialog', dialog => dialog.accept());
   await page.getByRole('article', { name: 'Registered agent Outbound dashboard agent', exact: true }).getByRole('button', { name: 'Remove agent', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Remove agent', exact: true }).getByRole('button', { name: 'Remove agent', exact: true }).click();
   await page.getByText('No remote agents registered yet.', { exact: true }).waitFor(); await wait(() => client.status().revoked);
   console.log('Independent HTTPS dashboard WSS proxy + actual API/identity/relay + outbound-only target: enrollment, manual approval, scoped work/reply and revocation passed with CA validation.');
 } finally {

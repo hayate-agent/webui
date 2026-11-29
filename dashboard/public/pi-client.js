@@ -1,3 +1,4 @@
+import { createSelect } from './ui/select.jsx';
 import { styleControl } from './ui/control-class.js';
 import { pickDirectory } from './dir-picker.js';
 // PI remains an independent backend beside Hayate, never a replacement toggle.
@@ -11,8 +12,7 @@ export async function mountPi({ request, markdown, label = 'Local PI', poll = fa
   const title = document.createElement('h2'), transcript = document.createElement('section'), status = document.createElement('p');
   const dialogs = document.createElement('section');
   const input = styleControl(document.createElement('textarea')); input.rows = 4;
-  const mode = styleControl(document.createElement('select'));
-  for (const [value, label] of [['', 'Send when idle'], ['steer', 'Steer current work'], ['followUp', 'Follow up']]) { const option = document.createElement('option'); option.value = value; option.textContent = label; mode.append(option); }
+  const mode = createSelect({ label: 'PI delivery mode', value: '', options: [{ value: '', label: 'Send when idle' }, { value: 'steer', label: 'Steer current work' }, { value: 'followUp', label: 'Follow up' }] });
   const button = (label, action) => { const node = document.createElement('button'); node.type = 'button'; node.textContent = label; node.onclick = () => Promise.resolve().then(action).catch(error => { status.textContent = error.message; }); return node; };
   let selected, rendering = false, dirty = false, liveText = '';
   const dialogNodes = new Map();
@@ -82,7 +82,7 @@ export async function mountPi({ request, markdown, label = 'Local PI', poll = fa
     const next = await request('/api/pi/sessions'); renderList(next.sessions);
     await open(next.sessions.find(session => session.id === result.id));
   });
-  view.append(title, status, transcript, dialogs, input, mode, send, button('Stop PI', async () => { await request(`/api/pi/sessions/${selected}/abort`, {}); await refresh(); }), button('Release RPC to native console', async () => {
+  view.append(title, status, transcript, dialogs, input, mode.element, send, button('Stop PI', async () => { await request(`/api/pi/sessions/${selected}/abort`, {}); await refresh(); }), button('Release RPC to native console', async () => {
     const result = await request(`/api/pi/sessions/${selected}/release`, {});
     input.disabled = true; send.disabled = true;
     // Show structured argv, not an interpolated shell command with unsafe paths.

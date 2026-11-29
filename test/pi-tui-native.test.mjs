@@ -72,7 +72,7 @@ test('real PI TUI registers and serves owner commands over private connector', {
    const page = await browser.newPage(), errors = [];
    page.on('pageerror', error => errors.push(error.message));
    await page.goto(origin);
-   await page.getByLabel('Active agent', { exact: true }).waitFor();
+   await page.getByRole('combobox', { name: 'Active agent', exact: true }).waitFor();
    await page.getByRole('button', { name: /PI session · tui/ }).click();
    const dialog = page.locator('dialog[open]');
    await dialog.locator('textarea').fill('Respond with the fixture answer');

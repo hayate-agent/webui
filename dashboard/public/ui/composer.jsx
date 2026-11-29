@@ -2,7 +2,7 @@ import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
 import { Button } from './shadcn/button';
-import { NativeSelect } from './shadcn/native-select';
+import { createSelect } from './select.jsx';
 
 // Uncontrolled editor deliberately retains browser selection/IME and the existing
 // per-conversation draft controller. React owns the component structure.
@@ -18,11 +18,7 @@ export function createComposer() {
       <div className="ui-composer-toolbar">
         <label className="ui-delivery-label" ref={element => { refs.modeLabel = element; }}>
           <span className="sr-only">Delivery</span>
-          <NativeSelect aria-label="PI delivery mode" defaultValue="steer" ref={element => { refs.piMode = element; }}>
-            <option value="steer">Steer current work</option>
-            <option value="followUp">Follow up</option>
-            <option value="">Send when idle</option>
-          </NativeSelect>
+          <span className="ui-delivery-select" ref={element => { refs.modeSlot = element; }} />
         </label>
         <Button variant="outline" size="icon" type="button" ref={element => { refs.attach = element; }} aria-label="Attach images" title="Bild anhängen"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48" /></svg></Button>
         <span className="ui-composer-hint">Enter to send · Shift + Enter for a new line</span>
@@ -32,6 +28,9 @@ export function createComposer() {
     </form>
     <footer className="ui-app-footer"><span data-webui-version="">WebUI version …</span></footer>
   </>));
+  // shadcn Select with the same surface as the <select> it replaced (value / change / hidden).
+  refs.piMode = createSelect({ label: 'PI delivery mode', value: 'steer', options: [{ value: 'steer', label: 'Steer current work' }, { value: 'followUp', label: 'Follow up' }, { value: '', label: 'Send when idle' }] });
+  refs.modeSlot.append(refs.piMode.element);
   refs.piMode.hidden = true; refs.piStop.hidden = true;
   return { host, ...refs };
 }

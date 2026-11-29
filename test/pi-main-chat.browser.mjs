@@ -2,6 +2,12 @@ import { chromium } from 'playwright';
 import { createServer } from 'node:http';
 import assert from 'node:assert/strict';
 import { createDashboard } from '../server/server.mjs';
+// shadcn Select: open the styled list and click the option (there is no native <select> any more).
+async function pickOption(page, label, option) {
+ await page.getByRole('combobox', { name: label, exact: true }).click();
+ await page.getByRole('option', { name: option, exact: true }).click();
+}
+const shownValue = async (page, label) => (await page.getByRole('combobox', { name: label, exact: true }).textContent()).trim();
 const dirRequests = [];
 let submitted, created, forkRequest, archived = false, aborted = false;
 let added = false, renamed, rolled = false, releaseSend, delivered = false;
@@ -173,8 +179,8 @@ const toolTexts = await page.locator('.tui-tool').allTextContents();
  assert.equal(await editor.inputValue(), 'Separate draft for session zero');
  globalThis.working = true;
  await page.getByRole('button', { name: 'Existing PI conversation', exact: true }).click();
- assert.equal(await page.getByLabel('PI delivery mode').inputValue(), 'steer', 'steering is the default while working');
- await page.getByLabel('PI delivery mode').selectOption('followUp');
+ assert.equal(await shownValue(page, 'PI delivery mode'), 'Steer current work', 'steering is the default while working');
+ await pickOption(page, 'PI delivery mode', 'Follow up');
  await page.getByLabel('Next project step').fill('Continue in the same session');
  const sent = page.waitForResponse(response => response.request().postData()?.includes('Continue in the same session'));
  await page.getByRole('button', { name: 'Send ↑', exact: true }).click(); await sent;
@@ -213,7 +219,7 @@ await followupRow.getByText('Follow-up eingereiht · wartet auf PI', { exact: tr
  const stopped = page.waitForResponse(response => response.request().postData()?.includes('/abort'));
  await page.getByRole('button', { name: 'Stop PI', exact: true }).click(); await stopped; assert.equal(aborted, true);
  await page.getByRole('button', { name: '＋ New chat', exact: true }).click();
- await page.getByLabel('Active agent', { exact: true }).selectOption('pi-host');
+ await pickOption(page, 'Active agent', 'My PI host');
  await page.getByLabel('Next project step').fill('Start a new PI conversation');
  let nativePrompt = false; page.on('dialog', dialog => { nativePrompt = true; void dialog.dismiss(); });
  const createResponse = page.waitForResponse(response => response.request().postData()?.includes('"action":"create"'));
@@ -261,9 +267,9 @@ await followupRow.getByText('Follow-up eingereiht · wartet auf PI', { exact: tr
  const shadcnInput = await page.locator('#search').getAttribute('class');
  for (const token of shadcnInput.split(' ').filter(t => /^(h-9|rounded-md|border-input|shadow-sm)$/.test(t))) assert.ok((await renameDialog.getByLabel('Session name', { exact: true }).getAttribute('class')).split(' ').includes(token), `dialog field shares shadcn Input class ${token}`);
  assert.match(await renameDialog.getByRole('button', { name: 'Save', exact: true }).getAttribute('class'), /bg-primary/, 'dialog submit is a shadcn primary Button');
- assert.match(await page.getByLabel('Active agent').getAttribute('class'), /border-input/, 'agent picker is a shadcn field');
- for (const label of ['Active agent', 'Chat project']) { const select = page.getByLabel(label); assert.match(await select.getAttribute('class'), /ui-select.*appearance-none|appearance-none.*ui-select/, `${label} is a shadcn NativeSelect`); assert.notEqual(await select.evaluate(element => getComputedStyle(element).backgroundImage), 'none', `${label} shows the select chevron`); }
- assert.equal(await page.locator('.ui-composer select').count() === 0 || /ui-select/.test(await page.locator('.ui-composer select').first().getAttribute('class')), true, 'composer delivery select is a shadcn NativeSelect');
+ assert.match(await page.getByRole('combobox', { name: 'Active agent', exact: true, includeHidden: true }).getAttribute('class'), /border-input/, 'agent picker is a shadcn field');
+ for (const label of ['Active agent', 'Chat project']) { const select = page.getByRole('combobox', { name: label, exact: true, includeHidden: true }); assert.match(await select.getAttribute('class'), /ui-select-trigger/, `${label} is a shadcn Select`); assert.equal(await select.locator('svg').count(), 1, `${label} shows the select chevron`); }
+ assert.equal(await page.locator('.ui-composer select').count(), 0, 'composer delivery picker is a shadcn Select, not a native select');
  await renameDialog.getByLabel('Session name', { exact: true }).fill('Compiler investigation');
  await renameDialog.getByRole('button', { name: 'Save', exact: true }).click();
  await picker.getByRole('heading', { name: 'Compiler investigation', exact: true }).waitFor();

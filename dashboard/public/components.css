@@ -40,3 +40,16 @@
     background-repeat: no-repeat;
   }
 }
+
+/* shadcn Select: field-sized trigger inside the existing pickers/toolbars; popup uses the shadcn menu look. */
+@layer components {
+  .ui-select-host { display: block; min-width: 0; }
+  .ui-select-trigger { height: 2.25rem; }
+  .ui-select-popup [data-selected] { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+}
+
+/* Confirm dialog (replaces window.confirm): message, then right-aligned actions with a gap. */
+@layer components {
+  .ui-confirm-message { margin: 0 0 16px; }
+  .ui-confirm-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+}
