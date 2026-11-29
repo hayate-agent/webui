@@ -1,3 +1,4 @@
+import { clock, messageTime } from './message-time.js';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 
@@ -53,12 +54,7 @@ export function took(durationMs, running) {
 export function tickElapsed(root, now = Date.now()) {
   for (const element of root.querySelectorAll('[data-since]')) element.textContent = took(Math.max(0, now - Number(element.dataset.since)), true);
 }
-export function clock(timestamp, now = new Date()) {
-  const date = new Date(timestamp);
-  if (!timestamp || Number.isNaN(date.getTime())) return '';
-  const time = date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  return date.toDateString() === now.toDateString() ? time : `${date.toLocaleDateString([], { day: '2-digit', month: '2-digit' })} ${time}`;
-}
+export { clock };
 function Images({ images, messageId }) {
   if (!images?.length) return null;
   return <div className="tui-images">{images.map((image, index) => <span key={index} className="tui-image" data-image-slot="" data-message-id={messageId} data-image-index={index}>
@@ -79,7 +75,7 @@ export function Message({ message, expanded }) {
   const role = message.role === 'toolResult' ? 'Tool result' : message.role === 'assistant' ? 'Assistant' : 'You';
   return <article className={`message ${message.role} ui-chat-message`} data-message-id={message.id}>
     <span className="sr-only">{role}</span>
-    {message.timestamp && message.role !== 'toolResult' ? <time className="tui-time" dateTime={String(message.timestamp)}>{clock(message.timestamp)}</time> : null}
+    {messageTime(message) && message.role !== 'toolResult' ? <time className="tui-time" dateTime={String(messageTime(message))}>{clock(messageTime(message))}</time> : null}
     {message.thinking ? <div className="tui-thinking"><Lines text={message.thinking} limit={THINKING_LINES} identity={`${message.id}:thinking`} expanded={expanded} /></div> : null}
     {message.role === 'toolResult'
       ? <div className={`tui-result ${message.isError ? 'failed' : 'ok'}`}><Lines text={message.text} limit={PREVIEW_LINES} identity={`${message.id}:result`} expanded={expanded} className="tui-output" /><Images images={message.images} messageId={message.id} />{message.durationMs != null ? <div className="tui-took">{took(message.durationMs, false)}</div> : null}</div>

@@ -1,5 +1,5 @@
 {
-  "contentDigest": "095b5b022241311d2970a59fb06fc18e567d1d5bf9b52cdb4613a3b0afc6f59c",
+  "contentDigest": "43dc421440382831d58a9d5ad91a596fc8543fd0c13f0096a7c7a64fc8451da6",
   "files": [
     {
       "mode": "100644",
@@ -39,7 +39,7 @@
     {
       "mode": "100644",
       "path": "PUBLIC-SOURCE.json",
-      "sha256": "1f650a690c2feea5b817a7ce1038290d65e5434638770a535d92a90494c0fb9d"
+      "sha256": "8ddea8591e1e5bb0e39a0dec2e63d55f0343fd0935fdf47f1f1fa91d5a148fc1"
     },
     {
       "mode": "100644",
@@ -308,8 +308,13 @@
     },
     {
       "mode": "100644",
+      "path": "dashboard/public/ui/message-time.js",
+      "sha256": "f83591f0ccf12330bc30bf4c505dafe03c3be61cd23134416def646da410bf0d"
+    },
+    {
+      "mode": "100644",
       "path": "dashboard/public/ui/message.jsx",
-      "sha256": "ef63c7b7c3dbb69b4193d2e3a150fc4a00a075b9d2a8c9056ecfacf888353ce1"
+      "sha256": "da83c12295b24cc4beee6942887d3fd020d2f57b96d90bbedfe5fc8fe94167fb"
     },
     {
       "mode": "100644",
@@ -798,6 +803,11 @@
     },
     {
       "mode": "100644",
+      "path": "test/message-time.test.mjs",
+      "sha256": "5a5e2b9b658288cd90a976481affb8a57c7003d38cc846617043efa44fda1744"
+    },
+    {
+      "mode": "100644",
       "path": "test/mobile-layout.browser.mjs",
       "sha256": "9933c497d00a70d6a45d6bd1c7b15a637ad189e1f8ea7cd0e072e31386adbaa0"
     },
@@ -1044,5 +1054,5 @@
   ],
   "historyPolicy": "fresh public snapshot; no private ancestry or source author metadata",
   "schema": 1,
-  "sourceSHA": "6dc0ac1fb9225b8c1f385d1a9a38ea7d43a20add"
+  "sourceSHA": "493c343c930f9a669c6ccb77e42cb7dc2243bf8f"
 }
