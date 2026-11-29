@@ -50,12 +50,14 @@ try {
   await page.getByText('This endpoint is already registered. Manage the existing registration instead.', { exact: true }).waitFor();
   assert.equal(f.server.list().length, 1);
   await page.getByRole('button', { name: 'Back to agents', exact: true }).click();
-  await f.server.stop(); page.on('dialog', dialog => dialog.accept());
+  await f.server.stop();
   card = page.getByRole('article', { name: 'Registered agent Renamed agent', exact: true }); await card.getByRole('button', { name: 'Remove agent', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Remove agent', exact: true }).getByRole('button', { name: 'Remove agent', exact: true }).click();
   await page.locator('.workspace-error').filter({ hasText: 'Removal was not confirmed. The registration is retained; restore connectivity and retry.' }).waitFor();
   assert.equal(f.central.list('operator').length, 1);
   const recovered = new AgentLink({ home: f.targetHome, agent: 'Target Hayate', hub: f.target, workspace: f.workspace, config: f.config }); await recovered.open(); t.after(() => recovered.stop());
   await card.getByRole('button', { name: 'Remove agent', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Remove agent', exact: true }).getByRole('button', { name: 'Remove agent', exact: true }).click();
   await page.getByText('No remote agents registered yet.', { exact: true }).waitFor();
   assert.equal(recovered.list().length, 0); assert.equal(f.central.list('operator').length, 0);
   assert.deepEqual(errors, []);

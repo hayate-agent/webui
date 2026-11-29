@@ -43,7 +43,7 @@ try {
   const stream = await admin.hub.request('operator', agent.id, 'streams', { action: 'create', projectId: f.project.id, title: 'Standalone central', idempotencyKey: randomUUID() });
   await admin.hub.request('operator', agent.id, 'messages', { action: 'send', streamId: stream.id, id: randomUUID(), text: 'Central has no agent runtime' });
   const result = await admin.hub.request('operator', agent.id, 'messages', { action: 'read', streamId: stream.id }); assert.equal(result.messages.at(-1).text, 'Remote answer');
-  page.on('dialog', d => d.accept()); await page.getByRole('article', { name: 'Registered agent Manual WSS target', exact: true }).getByRole('button', { name: 'Remove agent', exact: true }).click();
+  await page.getByRole('article', { name: 'Registered agent Manual WSS target', exact: true }).getByRole('button', { name: 'Remove agent', exact: true }).click(); await page.getByRole('dialog', { name: 'Remove agent', exact: true }).getByRole('button', { name: 'Remove agent', exact: true }).click();
   await page.getByText('No remote agents registered yet.', { exact: true }).waitFor(); await wait(() => client.status().revoked);
   console.log('Standalone central administration without Core/model: authenticated browser invitation/manual approval, no fake local agent, outbound WSS scoped message/reply and manual revocation passed.');
 } finally { await browser?.close(); await client?.stop(); await frontend?.stop(); await admin?.stop(); for (const action of cleanup.reverse()) await action(); }

@@ -2,6 +2,12 @@ import { validPng } from './image-fixture.mjs';
 import { chromium } from 'playwright';
 import { createServer } from 'node:http';
 import { createDashboard } from '../server/server.mjs';
+// shadcn Select: open the styled list and click the option (there is no native <select> any more).
+async function pickOption(page, label, option) {
+ await page.getByRole('combobox', { name: label, exact: true }).click();
+ await page.getByRole('option', { name: option, exact: true }).click();
+}
+const shownValue = async (page, label) => (await page.getByRole('combobox', { name: label, exact: true }).textContent()).trim();
 import assert from 'node:assert/strict';
 const project = { id: 'project', title: 'Work', cwd: '/work', updatedAt: 1, directories: ['/work'] };
 const state = { agent: 'Primary Agent', projects: [project], streams: [
@@ -64,9 +70,9 @@ const origin = `http://127.0.0.1:${port}`; const dashboard = await createDashboa
 const browser = await chromium.launch({ headless: true }); const page = await browser.newPage({ viewport: { width: 1280, height: 900 } }); const errors = []; page.on('pageerror', error => errors.push(error.message));
 const rows = selector => page.locator(selector + ' > .workspace-stream-row > button:first-child').allTextContents();
 try {
-  await page.goto(origin); await page.getByLabel('Active agent', { exact: true }).waitFor();
+  await page.goto(origin); await page.getByRole('combobox', { name: 'Active agent', exact: true }).waitFor();
   assert.equal(await page.locator('aside select').count(), 0);
-  assert.equal(await page.locator('.workspace-screen select[aria-label="Active agent"]').count(), 1);
+  assert.equal(await page.getByRole('combobox', { name: 'Active agent', exact: true }).count(), 1);
   assert.ok(await page.locator('[data-agent-id="local"]').isVisible());
   // Sidebar action rows, project rows and their disclosure chevrons are shadcn Buttons.
   for (const name of ['＋ New project', 'Agents']) assert.match(await page.getByRole('button', { name, exact: true }).first().getAttribute('class'), /inline-flex.*rounded-md/, `${name} is a shadcn Button`);
@@ -144,7 +150,7 @@ try {
   await page.waitForFunction(() => location.hash === '#/chat/che/peer-chat');
   await page.goBack(); await page.goBack();
   await page.waitForFunction(() => location.hash === '#/project/local/project');
-  assert.equal(await page.getByLabel('Active agent', { exact: true }).inputValue(), 'local', 'local project route restores the local agent, not the previous remote one');
+  assert.equal(await shownValue(page, 'Active agent'), 'Primary Agent', 'local project route restores the local agent, not the previous remote one');
   await page.getByRole('button', { name: '＋ New chat', exact: true }).click();
   await page.waitForFunction(() => location.hash === '#/', null, { timeout: 5000 });
   await page.getByRole('button', { name: 'Che', exact: true }).click(); await page.waitForFunction(() => location.hash === '#/agent/che');
@@ -165,8 +171,8 @@ try {
   await page.getByRole('button', { name: /^Show chat / }).first().click();
   assert.ok(await page.locator('.workspace-agent-group[data-agent-id="che"] [data-project-id="peer-project"]').count() > 0, 'restored project returns');
   await page.getByLabel('New chat with Che', { exact: true }).click();
-  assert.equal(await page.getByLabel('Active agent', { exact: true }).inputValue(), 'che');
-  assert.equal(await page.getByLabel('Chat project', { exact: true }).inputValue(), '');
+  assert.equal(await shownValue(page, 'Active agent'), 'Che');
+  assert.equal(await shownValue(page, 'Chat project'), 'No project');
   await page.getByRole('button', { name: '＋ New chat', exact: true }).click(); await page.getByLabel('Next project step').fill('Standalone created without choosing a project'); await page.getByRole('button', { name: 'Send ↑', exact: true }).click();
   await page.waitForFunction(() => document.querySelector('.standalone-chats [data-stream-id="created"]'));
   assert.equal(state.streams.find(s => s.id === 'created').projectId, null);
@@ -186,7 +192,7 @@ try {
   await page.getByLabel('Next project step').fill('Send only to Che'); await page.getByRole('button', { name: 'Send ↑', exact: true }).click();
   await page.waitForFunction(() => [...document.querySelectorAll('.workspace-content article')].some(e => e.querySelector('p')?.textContent === 'Send only to Che'));
   assert.equal(peer.streams[0].messages[0].text, 'Send only to Che');
-  await page.getByRole('button', { name: '＋ New chat', exact: true }).click(); await page.getByLabel('Active agent', { exact: true }).selectOption('che'); await page.getByLabel('Next project step').fill('New remote conversation'); await page.getByRole('button', { name: 'Send ↑', exact: true }).click();
+  await page.getByRole('button', { name: '＋ New chat', exact: true }).click(); await pickOption(page, 'Active agent', 'Che'); await page.getByLabel('Next project step').fill('New remote conversation'); await page.getByRole('button', { name: 'Send ↑', exact: true }).click();
   await page.getByRole('button', { name: 'New remote conversation', exact: true }).waitFor();
   assert.equal(peer.streams.at(-1).messages[0].text, 'New remote conversation');
   peer.features.push('rename-streams', 'fork-streams');
@@ -214,14 +220,15 @@ try {
   await page.getByRole('button', { name: 'New remote conversation', exact: true }).waitFor();
   assert.equal(created.archived, false);
   // Remove asks first: cancelling changes nothing.
-  page.once('dialog', d => d.dismiss());
+  const ask = page.getByRole('dialog', { name: 'Remove chat (recoverable)', exact: true });
   await page.getByLabel('Settings for New remote conversation', { exact: true }).click();
   await page.getByRole('menuitem', { name: 'Remove chat (recoverable)', exact: true }).click();
+  await ask.getByRole('button', { name: 'Cancel', exact: true }).click(); await ask.waitFor({ state: 'detached' });
   await page.getByRole('button', { name: 'New remote conversation', exact: true }).waitFor();
   assert.ok(!created.deleted, 'cancelled removal changes nothing');
-  page.once('dialog', d => d.accept());
   await page.getByLabel('Settings for New remote conversation', { exact: true }).click();
   await page.getByRole('menuitem', { name: 'Remove chat (recoverable)', exact: true }).click();
+  await ask.getByRole('button', { name: 'Remove', exact: true }).click();
   await page.waitForFunction(() => ![...document.querySelectorAll('.workspace-stream-row')].some(e => e.textContent.includes('New remote conversation')));
   assert.equal(created.deleted, true);
   // Restore brings a removed chat back too (both flags cleared).

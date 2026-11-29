@@ -18,7 +18,7 @@ const reserve = createServer(); await new Promise(resolve => reserve.listen(0, '
 const origin = `http://127.0.0.1:${port}`; const dashboard = await createDashboard({ origin, upstream: `http://127.0.0.1:${backend.address().port}` });
 const browser = await chromium.launch({ headless: true }); const page = await browser.newPage(); const errors = []; page.on('pageerror', e => errors.push(e.message));
 try {
-  await page.goto(origin); await page.getByLabel('Active agent', { exact: true }).waitFor();
+  await page.goto(origin); await page.getByRole('combobox', { name: 'Active agent', exact: true }).waitFor();
   assert.equal(await page.getByRole('navigation', { name: 'Projects and streams' }).isVisible(), true);
   assert.equal(renewals, 0, 'startup requests must not renew idle sessions');
   const renewed = page.waitForResponse(response => response.url().endsWith('/api/auth/renew'));

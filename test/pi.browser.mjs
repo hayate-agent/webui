@@ -45,7 +45,7 @@ try {
  const page = await browser.newPage(), errors = []; page.on('pageerror', error => errors.push(error.message));
  await page.goto(origin);
  await page.getByRole('heading', { name: central ? 'PI · Test Mac' : 'Local PI', exact: true }).waitFor();
- await page.getByLabel('Active agent', { exact: true }).waitFor();
+ await page.getByRole('combobox', { name: 'Active agent', exact: true }).waitFor();
  let nativePrompt = false; page.on('dialog', dialog => { nativePrompt = true; void dialog.dismiss(); });
  await page.getByRole('button', { name: '＋ New PI session', exact: true }).click();
  const picker = page.getByRole('dialog', { name: 'Choose working directory' });
@@ -78,7 +78,7 @@ try {
  await modal.getByRole('group', { name: 'Allow operation?' }).getByRole('button', { name: 'Decline', exact: true }).click();
  assert.deepEqual(submitted, { type: 'dialog', id: 'confirm', answer: { confirmed: false } });
  await modal.getByRole('button', { name: 'Close', exact: true }).click();
- assert.equal(await page.getByLabel('Active agent', { exact: true }).isVisible(), true);
+ assert.equal(await page.getByRole('combobox', { name: 'Active agent', exact: true }).isVisible(), true);
  assert.deepEqual(errors, []);
  console.log('PI browser integration: Hayate stays available, create/open/send/live/stop through fixed adapter passed (fixture runtime).');
 } finally { await browser.close(); await dashboard.stop(); await pi.stop(); backend.closeAllConnections(); await new Promise(resolve => backend.close(resolve)); await rm(directory, { recursive: true, force: true }); }

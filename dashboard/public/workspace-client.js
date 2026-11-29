@@ -21,6 +21,8 @@ import { createStreamState } from './stream-state.js';
 import { createCommandChannel } from './command-channel.js';
 import { appendNewer, prependOlder } from './history-window.js';
 import { createChatCache } from './chat-cache.js';
+import { confirmAction } from './ui/confirm-dialog.jsx';
+import { createSelect } from './ui/select.jsx';
 import { createNavigation } from './navigation.js';
 import { createImageLoader, hydrateImages } from './image-loader.js';
 import { withDashboardContext } from './dashboard-context.js';
@@ -83,9 +85,9 @@ export async function mountWorkspace({ request, notice, markdown }) {
   const heading = node('header'); const headingText = node('h1', 'New chat');
   const menu = button('⋮', event => globalMenu(event)); menu.setAttribute('aria-label', 'Workspace settings');
   const agentLabel = node('label', 'Agent'); agentLabel.className = 'agent-picker';
-  const agentPicker = node('select'); agentPicker.setAttribute('aria-label', 'Active agent'); agentLabel.append(agentPicker);
+  const agentPicker = createSelect({ label: 'Active agent' }); agentLabel.append(agentPicker.element);
   const projectLabel = node('label', 'Project (optional)'); projectLabel.className = 'agent-picker';
-  const projectPicker = node('select'); projectPicker.setAttribute('aria-label', 'Chat project'); projectLabel.append(projectPicker);
+  const projectPicker = createSelect({ label: 'Chat project' }); projectLabel.append(projectPicker.element);
   const chatContext = node('p', '', 'workspace-context'); chatContext.hidden = true;
   const headingIdentity = node('div', undefined, 'chat-heading-identity'); const meterSlot = node('div', undefined, 'chat-heading-meter'); headingIdentity.append(headingText, chatContext, meterSlot);
   const myMessages = button('My messages', run(() => showMyMessages())); myMessages.classList.add('my-messages-button'); myMessages.hidden = true;
@@ -195,9 +197,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
   } });
   async function refreshAgents() {
     if (capabilities['agent-hub'] === 1) agentRoster = (await request('/api/workspace/agents')).agents;
-    agentPicker.replaceChildren();
-    const local = node('option', capabilities['local-agent'] === false ? 'Choose an agent' : state.agent); local.value = 'local'; local.disabled = capabilities['local-agent'] === false; agentPicker.append(local);
-    for (const agent of agentRoster) { const option = node('option', agent.name); option.value = agent.id; agentPicker.append(option); }
+    agentPicker.setOptions([{ value: 'local', label: capabilities['local-agent'] === false ? 'Choose an agent' : state.agent, disabled: capabilities['local-agent'] === false }, ...agentRoster.map(agent => ({ value: agent.id, label: agent.name }))]);
     agentPicker.value = browsingAgent ?? 'local';
     let index = 0;
     await Promise.all(Array.from({ length: Math.min(3, agentRoster.length) }, async () => {
@@ -220,8 +220,8 @@ export async function mountWorkspace({ request, notice, markdown }) {
     browsingAgent = id; clearRemote(); streamId = undefined; projectId = undefined; navigation.show({ kind: 'agent', agent: id });
     renderTree(); renderTargets(); headingText.textContent = 'New chat'; body.replaceChildren(node('p', 'Loading conversations…'));
     try { await showAgentStreams(id); } catch (error) {
-      const agent = agentRoster.find(agent => agent.id === id); const option = [...agentPicker.options].find(option => option.value === id);
-      if (option) option.textContent = `${agent?.name ?? 'Agent'} · unavailable`;
+      const agent = agentRoster.find(agent => agent.id === id);
+      if (agentPicker.options.some(option => option.value === id)) agentPicker.setOptionLabel(id, `${agent?.name ?? 'Agent'} · unavailable`);
       body.replaceChildren(node('p', `${agent?.name ?? 'Agent'} is unavailable. No work was sent.`)); throw error;
     }
   });
@@ -374,8 +374,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
     const agentId = remoteSelection?.agentId ?? browsingAgent;
     agentPicker.value = agentId ?? 'local';
     const source = agentId ? agentSnapshots.get(agentId) : state;
-    const none = node('option', 'No project'); none.value = '';
-    projectPicker.replaceChildren(none, ...(source?.projects ?? []).filter(p => !p.deleted && !p.archived && p.importSource !== 'webui').map(p => { const option = node('option', p.title); option.value = p.id; return option; }));
+    projectPicker.setOptions([{ value: '', label: 'No project' }, ...(source?.projects ?? []).filter(p => !p.deleted && !p.archived && p.importSource !== 'webui').map(p => ({ value: p.id, label: p.title }))]);
     projectPicker.value = projectId ?? '';
     chatContext.textContent = `${agentId ? agentRoster.find(a => a.id === agentId)?.name ?? 'Remote agent' : state.agent}${projectId ? ' · ' + (source?.projects.find(p => p.id === projectId)?.title ?? 'Project') : ''}`;
   }
@@ -756,8 +755,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
   function streamDialog(project) {
     formDialog('New chat', (form, d) => {
       const name = field(form, 'Chat name', 'New chat');
-      const directory = node('select'); directory.setAttribute('aria-label', 'Execution directory');
-      for (const p of project.directories) { const o = node('option', p); o.value = p; directory.append(o); } form.append(directory);
+      const directory = createSelect({ label: 'Execution directory', options: project.directories.map(p => ({ value: p, label: p })), value: project.directories[0] ?? '' }); form.append(directory.element);
       return async () => { const stream = await request('/api/workspace/streams', { projectId: project.id, title: name.value, cwd: directory.value }); d.close(); await refresh(); await selectStream(stream.id); };
     });
   }
@@ -791,7 +789,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
       ['New chat', () => streamDialog(project)],
       ['New subproject', () => projectDialog(project.id)],
       ['Archive', () => change('projects', project.id, { archived: true })],
-      ['Delete (recoverable)', async () => { if (confirm('Hide this project without deleting history?')) await change('projects', project.id, { deleted: true }); }],
+      ['Delete (recoverable)', async () => { if (await confirmAction({ title: 'Delete project', message: 'Hide this project without deleting history?', confirmLabel: 'Delete', destructive: true })) await change('projects', project.id, { deleted: true }); }],
     ];
     if (capabilities['agent-hub'] === 1) items.splice(3, 0, ['Share settings with agents', async () => {
       const { results } = await request(`/api/workspace/projects/${project.id}/sync`, {});
@@ -869,7 +867,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
       ['Remove from project', () => change('streams', stream.id, { projectId: null })],
       ['Convert to project', async () => { const p = await request(`/api/workspace/streams/${stream.id}/convert`, {}); await refresh(); await selectProject(p.id); }],
       ['Archive', () => change('streams', stream.id, { archived: true })],
-      ['Delete (recoverable)', async () => { if (confirm('Hide this chat without deleting history or cancelling work?')) await change('streams', stream.id, { deleted: true }); }],
+      ['Delete (recoverable)', async () => { if (await confirmAction({ title: 'Delete chat', message: 'Hide this chat without deleting history or cancelling work?', confirmLabel: 'Delete', destructive: true })) await change('streams', stream.id, { deleted: true }); }],
       ['Hide chat from sidebar', () => setAgentHidden(hideKey('chat', undefined, stream.id), true)],
     ]);
   }
@@ -971,7 +969,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
     if (agent?.features?.includes('stream-lifecycle-v1')) for (const [label, flags, question] of [
       ['Archive chat', { archived: true }, undefined],
       ['Remove chat (recoverable)', { deleted: true }, 'Remove this chat from the list? History is kept on the agent and work is not cancelled.']]) items.push([label, async () => {
-      if (question && !confirm(question)) return;
+      if (question && !await confirmAction({ title: label, message: question, confirmLabel: 'Remove', destructive: true })) return;
       await peerRequest(agentId, 'streams', { action: 'lifecycle', streamId: stream.id, ...flags });
       if (remoteSelection?.agentId === agentId && remoteSelection.streamId === stream.id) { clearRemote(); streamId = undefined; }
       await showAgentStreams(agentId);
@@ -1016,7 +1014,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
       const local = node('article', undefined, 'agent-card'); local.setAttribute('aria-label', 'This agent outbound connection');
       local.append(node('h3', 'This agent → central dashboard'), node('p', outbound.endpoint ?? 'No outbound connection configured'), node('p', outbound.revoked ? 'Authorization revoked' : outbound.connected ? 'WSS connected; central approval is required for work' : 'Disconnected'));
       if (!outbound.id) local.append(button('Connect this agent outbound', () => outboundEnrollment(revision)));
-      else local.append(button('Disconnect outbound link', async () => { if (!confirm('Revoke this outbound connection? Accepted work is not cancelled.')) return; await request('/api/workspace/agent-outbound', { action: 'disconnect' }); if (management) await agentsDialog(); }));
+      else local.append(button('Disconnect outbound link', async () => { if (!await confirmAction({ title: 'Disconnect outbound link', message: 'Revoke this outbound connection? Accepted work is not cancelled.', confirmLabel: 'Disconnect', destructive: true })) return; await request('/api/workspace/agent-outbound', { action: 'disconnect' }); if (management) await agentsDialog(); }));
       content.append(local);
     }
     for (const pending of incoming?.agents.filter(agent => !agent.approved && !agent.revoked) ?? []) {
@@ -1056,7 +1054,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
         return async () => { await request(`/api/workspace/agents/${agent.id}`, { name: name.value, color: selectedColor.value || null }); d.close(); await refreshAgents(); if (management) await agentsDialog(); };
       })));
       actions.append(button('Remove agent', async event => {
-        if (!confirm(`Remove ${agent.name}? Target authorization must be revoked before the registration is removed. This does not stop its running work or delete its history.`)) return;
+        if (!await confirmAction({ title: 'Remove agent', message: `Remove ${agent.name}? Target authorization must be revoked before the registration is removed. This does not stop its running work or delete its history.`, confirmLabel: 'Remove agent', destructive: true })) return;
         const trigger = event.target; trigger.disabled = true;
         try {
           await request(`/api/workspace/agents/${agent.id}`, {}, 'DELETE');
@@ -1119,9 +1117,8 @@ export async function mountWorkspace({ request, notice, markdown }) {
     const endpoint = field(form, 'HTTPS endpoint', '', 'url'); endpoint.required = true; endpoint.placeholder = 'https://agent.example.org';
     const code = field(form, 'Registration code', '', 'password'); code.required = true; code.autocomplete = 'one-time-code'; code.spellcheck = false;
     const selectedColor = field(form, 'Optional color (#rrggbb)'); selectedColor.pattern = '#[a-fA-F0-9]{6}';
-    const adapter = node('select'); adapter.setAttribute('aria-label', 'Transport adapter');
-    for (const value of data.adapters) { const option = node('option', value); option.value = value; adapter.append(option); }
-    if (data.adapters.length > 1) form.append(adapter);
+    const adapter = createSelect({ label: 'Transport adapter', options: data.adapters.map(value => ({ value, label: value })), value: data.adapters[0] ?? '' });
+    if (data.adapters.length > 1) form.append(adapter.element);
     const error = styleAlert(node('p', '', 'workspace-error')); error.setAttribute('role', 'alert'); error.hidden = true;
     const submit = node('button', 'Connect agent'); submit.type = 'submit';
     form.append(error, submit, button('Back to agents', agentsDialog)); section.append(form); body.replaceChildren(section);

@@ -5,6 +5,11 @@ import { createDashboard } from '../server/server.mjs';
 
 // A message that could not be sent stays in the "New chat" draft. It must never show up in the
 // composer of another chat, and it must still be there when the operator comes back.
+// shadcn Select: open the styled list and click the option (there is no native <select> any more).
+async function pickOption(page, label, option) {
+ await page.getByRole('combobox', { name: label, exact: true }).click();
+ await page.getByRole('option', { name: option, exact: true }).click();
+}
 let failCreate = true; const sends = [];
 const backend = createServer(async (req, res) => {
  res.setHeader('content-type', 'application/json');
@@ -45,7 +50,7 @@ try {
  const text = 'Bitte setze ein neues Agentdashboard auf';
  await editor.fill(text);
  // Text typed before the agent is picked must survive picking it (it used to vanish: the draft was keyed by agent).
- await page.getByLabel('Active agent', { exact: true }).selectOption('pi-host');
+ await pickOption(page, 'Active agent', 'My PI host');
  assert.equal(await editor.inputValue(), text, 'picking the agent keeps the typed text');
  page.on('dialog', dialog => void dialog.dismiss());
  await page.getByRole('button', { name: 'Send ↑', exact: true }).click();
@@ -61,7 +66,7 @@ try {
  assert.equal(await editor.inputValue(), '', 'the other chat does not show the unsent text');
  // Back to the new chat: the draft is still there.
  await page.getByRole('button', { name: '＋ New chat', exact: true }).click();
- await page.getByLabel('Active agent', { exact: true }).selectOption('pi-host');
+ await pickOption(page, 'Active agent', 'My PI host');
  assert.equal(await editor.inputValue(), text, 'the unsent text is back in the new chat');
  assert.deepEqual(errors, []);
  console.log('Unsent text stays with its chat across a chat switch passed.');
