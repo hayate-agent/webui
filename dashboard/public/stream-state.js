@@ -7,6 +7,11 @@
  * This module never sends mutations and never replays anything.
  */
 export const MAX_LIVE_TEXT = 12000;
+/** The agent's silent-turn token is control, not an answer: never shown, also not when an older agent leaves several
+ * of them (or one stuck to a previous answer) in its live preview. */
+export function visibleLiveText(text) {
+ return typeof text === 'string' ? text.replace(/NO_REPLY/g, '').trim() ? text.replace(/(?:\s*NO_REPLY\s*)+/g, ' ').trim() : '' : '';
+}
 
 export function createStreamState({ fetchChanges, reload, onUpdate = () => {}, onError = () => {}, now = Date.now }) {
  let view, repairing = false, repairAgain = false, queued = [];

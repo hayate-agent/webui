@@ -10,7 +10,7 @@ export function formatTokens(count) {
   if (count < 1000000) return `${Math.round(count / 1000)}k`;
   return `${(count / 1000000).toFixed(1)}M`;
 }
-function Meter({ usage }) {
+function Meter({ usage, pick }) {
   const { totals = {}, tokens, contextWindow, percent } = usage;
   const known = typeof percent === 'number';
   const tone = !known ? 'bg-ink-2/40' : percent > 90 ? 'bg-destructive' : percent > 70 ? 'bg-[#b7791f]' : 'bg-primary';
@@ -25,14 +25,18 @@ function Meter({ usage }) {
       </span>
       <span className="font-mono tabular-nums">{label}</span>
     </span>
-    {usage.model ? <span className="truncate font-mono" title="Model">{usage.model}{usage.thinkingLevel ? ` · ${usage.thinkingLevel}` : ''}</span> : null}
+    {usage.model || pick ? (pick
+      ? <button type="button" data-model-picker="" aria-haspopup="dialog" className="model-trigger truncate font-mono" title="Choose model and reasoning for this chat">{usage.model ?? 'Choose model'}{usage.thinkingLevel ? ` · ${usage.thinkingLevel}` : ''}</button>
+      : <span className="truncate font-mono" title="Model">{usage.model}{usage.thinkingLevel ? ` · ${usage.thinkingLevel}` : ''}</span>) : null}
   </div>;
 }
-export function renderContextMeter(usage) {
+/** `pick(button)` makes the model a button (the agent can change it); without it the model is plain text. */
+export function renderContextMeter(usage, pick) {
   const template = document.createElement('template');
-  template.innerHTML = renderToStaticMarkup(<Meter usage={usage} />);
+  template.innerHTML = renderToStaticMarkup(<Meter usage={usage ?? {}} pick={!!pick} />);
   const root = template.content.firstElementChild;
   // The CSP forbids inline style attributes (also from innerHTML); CSSOM writes are allowed.
   for (const fill of root.querySelectorAll('[data-fill]')) fill.style.width = `${fill.dataset.fill}%`;
+  const trigger = root.querySelector('[data-model-picker]'); if (trigger) trigger.addEventListener('click', () => pick(trigger));
   return root;
 }

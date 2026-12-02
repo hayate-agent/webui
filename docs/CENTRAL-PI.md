@@ -24,13 +24,15 @@ The central dashboard bundle must include this checkout's `dashboard/public/app.
 4. Approve the pending host in the central dashboard.
 5. Restart the local user service once (`npm run service -- restart`). Subsequent login starts reconnect automatically. Revocation/authorization failure stops reconnect attempts. Productive work is never automatically retried.
 
-The updated central UI shows **PI · host name**, supports create/send/steer/follow-up/stop and RPC question answers using the existing authenticated API. Live snapshots are refreshed every 1.5 seconds while visible (not an SSE stream through the rendezvous). Transient text is bounded to 100,000 characters; relay results are bounded to 230 KB. Very large histories are not supported by this path yet.
+The central workspace lists the enrolled PI host and supports create/send/steer/follow-up/stop, explicit saved-session continuation and RPC question answers through the authenticated API. With a backend advertising `browser-stream-v1`, the dashboard loads a bounded history page and receives `stream-delta-v1` events over its workspace WebSocket. The PI host advertises streaming on its outbound AgentLink connection. Sequence/epoch checks repair gaps without repeatedly fetching the whole transcript; disconnected or older peers use bounded reads. The workspace revision fallback checks every 10 seconds by default.
+
+This is distinct from the optional Local PI panel (SSE) and its older compatibility polling mode (1.5 seconds while visible). Do not use that compatibility interval to describe the normal central workspace. History pages, outlines and image access are bounded; the relay does not send an entire arbitrarily large session in one response.
 
 ## Native terminals
 
-The installed global shim `~/.pi/agent/extensions/hayate-webui.js` loads the thin connector. Connector reads `~/.pi/webui.json` and defaults to `~/.pi/webui-runtime`. New TUI processes register automatically. Already running processes require `/reload`; a separate process cannot silently inject code into them. The shim points to this checkout, which must remain available.
+Install the connector with `npm run pi:install-connector`. The generated `~/.pi/agent/extensions/hayate-webui.js` bundle reads `~/.pi/webui.json` and defaults to `~/.pi/webui-runtime`. New TUI processes register automatically. Already running processes require `/reload`; a separate process cannot silently inject code into them. After source updates, refresh the bundle with `npm run pi:install-connector -- --update` and reload at a safe idle boundary. The managed service still references its installation checkout; keep that location available.
 
-Unowned disk history is still read-only, not an active session. Never resume it by a second writer merely to remove the read-only label. Native TUI-only questions remain terminal-owned; RPC questions are remotely answerable.
+Saved history remains read-only until you explicitly choose to continue it. Resume checks the adapter's ownership and reports conflicts; it cannot detect every unrelated PI writer. Never start a second writer merely to remove the read-only label. Native TUI-only questions remain terminal-owned; RPC questions are remotely answerable.
 
 ## Verification
 

@@ -57,9 +57,9 @@ try {
   await page.locator('[data-metric="CPU"]').waitFor();
   await page.getByText('Printer down').waitFor();
   const metricClass = await page.locator('[data-metric="CPU"]').evaluate(e => e.parentElement.className);
-  assert.match(metricClass, /rounded-lg.*border|border.*rounded-lg/, 'Metric is built from shadcn/Tailwind classes');
+  assert.match(metricClass, /rounded-(lg|xl).*border|border.*rounded-(lg|xl)/, 'Metric is built from shadcn/Tailwind classes');
   assert.match(await page.locator('text=late').first().getAttribute('class'), /bg-destructive/, 'Tag uses the shadcn Badge');
-  assert.equal(await page.locator('[data-metric="CPU"]').evaluate(e => getComputedStyle(e).fontSize), '24px', 'Tailwind utilities are applied (text-2xl)');
+  assert.equal(await page.locator('[data-metric="CPU"]').evaluate(e => getComputedStyle(e).fontSize), '30px', 'Tailwind utilities are applied (text-3xl: the key figure is the largest thing in its card)');
   const first = Number(await page.locator('[data-metric="CPU"]').innerText());
   await page.waitForFunction(start => Number(document.querySelector('[data-metric="CPU"]').textContent) > start + 1, first, { timeout: 8000 });
   assert.ok(calls.filter(name => name === 'get_server_health').length >= 3, 'the query refreshed itself on its 1 s timer without a model');

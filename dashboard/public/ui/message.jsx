@@ -81,6 +81,7 @@ export function Message({ message, expanded }) {
       ? <div className={`tui-result ${message.isError ? 'failed' : 'ok'}`}><Lines text={message.text} limit={PREVIEW_LINES} identity={`${message.id}:result`} expanded={expanded} className="tui-output" /><Images images={message.images} messageId={message.id} />{message.durationMs != null ? <div className="tui-took">{took(message.durationMs, false)}</div> : null}</div>
       : <>
         {message.text && (message.role === 'assistant' ? <div data-markdown-slot="" /> : <p>{message.text}</p>)}
+        {message.error ? <div className="tui-result failed" role="alert"><div className="tui-output">{message.stopReason === 'aborted' ? (message.error === 'Aborted' ? 'Aborted' : `Aborted: ${message.error}`) : `Error: ${message.error}`}</div></div> : null}
         <Images images={message.images} messageId={message.id} />
         {(message.toolCalls ?? []).map(call => <ToolLine key={call.id} name={call.name} args={call.arguments} />)}
       </>}

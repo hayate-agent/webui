@@ -13,10 +13,14 @@ export function imageSummaries(blocks) {
 }
 export function projectMessage(entry, budget = 100000) {
  const source = entry.message, blocks = Array.isArray(source.content) ? source.content : [];
- const message = { id: entry.id, role: source.role, timestamp: entry.timestamp ?? source.timestamp,
+ // `timestamp` is when the entry was appended; `order` is when the message was created (a message typed while
+ // the agent works is appended AFTER the running step, but belongs where it was typed).
+ const message = { id: entry.id, role: source.role, timestamp: entry.timestamp ?? source.timestamp, ...(Number.isFinite(source.timestamp) ? { order: source.timestamp } : {}),
   text: (typeof source.content === 'string' ? source.content : blocks.filter(block => block.type === 'text').map(block => block.text).join('\n')).slice(-12000),
-  ...(source.role === 'assistant' ? { thinking: blocks.filter(block => block.type === 'thinking').map(block => block.thinking ?? '').join('\n').slice(-12000), toolCalls: blocks.filter(block => block.type === 'toolCall').slice(-4).map(block => ({ id: block.id, name: block.name, arguments: boundedArguments(block.arguments) })) } : {}),
+  ...(source.role === 'assistant' ? { thinking: blocks.filter(block => block.type === 'thinking').map(block => block.thinking ?? '').join('\n').slice(-12000) } : {}),
   ...(source.role === 'toolResult' ? { toolCallId: source.toolCallId, toolName: source.toolName, isError: source.isError === true, ...(Number.isFinite(source.durationMs) ? { durationMs: source.durationMs } : {}) } : {}),
+  // A turn that ended in an error has no content: its error text is the message (PI's TUI shows it the same way).
+  ...(source.role === 'assistant' && (source.stopReason === 'error' || source.stopReason === 'aborted') ? { error: String(source.errorMessage || (source.stopReason === 'aborted' ? 'Aborted' : 'Error')).slice(0, 2000), stopReason: source.stopReason } : {}),
   // Image bytes never travel in a page (bounded frames); the client shows what exists.
   ...(imageSummaries(blocks) ? { images: imageSummaries(blocks) } : {}) };
  while (Buffer.byteLength(JSON.stringify(message)) > budget && (message.text.length > 100 || message.thinking?.length > 100)) {
@@ -25,7 +29,25 @@ export function projectMessage(entry, budget = 100000) {
  }
  return message;
 }
-const visible = entry => entry.type === 'message' && ['user', 'assistant', 'toolResult'].includes(entry.message?.role);
+/** The main chat holds what a person reads: what the operator wrote and what the agent answered (text, reasoning, an error, images).
+ * Tool calls and their outputs are NOT messages of the chat - they live in the Agents panel, like the Hayate agents. An answer that
+ * only called tools (no text, no reasoning, no error) is not shown at all. */
+export function meaningful(entry) {
+ if (entry?.type !== 'message') return false;
+ const source = entry.message, role = source?.role;
+ if (role === 'user') return true;
+ if (role !== 'assistant') return false;
+ if (source.stopReason === 'error' || source.stopReason === 'aborted') return true;
+ if (typeof source.content === 'string') return source.content.trim() !== '';
+ return (Array.isArray(source.content) ? source.content : []).some(block => block?.type === 'image' || block?.type === 'text' && String(block.text ?? '').trim() !== '' || block?.type === 'thinking' && String(block.thinking ?? '').trim() !== '');
+}
+const visible = meaningful;
+/** The same rule for already projected messages (a page from a connector started before this rule): tool results and answers that only
+ * called tools are dropped, the tool calls of the others are removed. Nothing else changes. */
+export function quiet(messages) {
+ return (Array.isArray(messages) ? messages : []).filter(message => message?.role === 'user' || message?.role === 'assistant' && (message.error || message.stopReason === 'error' || message.stopReason === 'aborted' || String(message.text ?? '').trim() || String(message.thinking ?? '').trim() || message.images?.length))
+  .map(message => message.toolCalls ? (({ toolCalls, ...rest }) => rest)(message) : message);
+}
 
 /** Shrinks an already projected message to fit one bounded stream frame. */
 export function fitMessage(message, budget = 48000) {
@@ -80,6 +102,63 @@ export function historyPage(entries, leafId, before) {
  }
  if (!cursorFound) throw Error('History cursor changed; reload conversation');
  return { messages, before: more && messages.length ? messages[0].id : null, historyTruncated: more, ...(before ? {} : { usage: sessionUsage(entries, leafId) }) };
+}
+
+/** Every message the operator sent on the active branch, oldest first: id, creation time, a short preview and the
+ * position among ALL visible messages of the chat. Bounded: previews are clipped and at most MAX_OUTLINE marks are
+ * returned (the newest ones if a chat has more). One walk over the branch; no message bodies, no tool output. */
+export const MAX_OUTLINE = 3000;
+/** The relay closes a connection on an answer above 230 000 bytes: an outline stays under OUTLINE_BYTES. First the previews
+ * get shorter (every sent message keeps its circle), only then are the oldest marks dropped. */
+export const OUTLINE_BYTES = 150000;
+export function fitOutline(outline) {
+ let marks = outline.marks, truncated = outline.truncated;
+ const size = list => Buffer.byteLength(JSON.stringify({ ...outline, marks: list, truncated }));
+ for (const length of [120, 60, 30, 0]) {
+  marks = outline.marks.map(mark => ({ ...mark, text: mark.text.slice(0, length) }));
+  if (size(marks) <= OUTLINE_BYTES) return { ...outline, marks, truncated };
+ }
+ truncated = true;
+ while (marks.length > 1 && size(marks) > OUTLINE_BYTES) marks = marks.slice(Math.ceil(marks.length / 10));
+ return { ...outline, marks, truncated };
+}
+export function historyOutline(entries, leafId) {
+ const byId = new Map(entries.map(entry => [entry.id, entry]));
+ const branch = []; const seen = new Set();
+ for (let entry = byId.get(leafId); entry && !seen.has(entry.id); entry = byId.get(entry.parentId)) { seen.add(entry.id); if (visible(entry)) branch.push(entry); }
+ branch.reverse();
+ const marks = [];
+ branch.forEach((entry, index) => {
+  if (entry.message.role !== 'user') return;
+  const source = entry.message, blocks = Array.isArray(source.content) ? source.content : [];
+  const text = typeof source.content === 'string' ? source.content : blocks.filter(block => block.type === 'text').map(block => block.text).join('\n');
+  const when = Number.isFinite(source.timestamp) ? source.timestamp : entry.timestamp;
+  marks.push({ id: entry.id, at: when, index, text: text.replace(/\s+/g, ' ').trim().slice(0, 120) });
+ });
+ return fitOutline({ marks: marks.slice(-MAX_OUTLINE), total: branch.length, truncated: marks.length > MAX_OUTLINE });
+}
+
+/** A window of the branch around one message (before and after it), for jumping to a message that is not loaded.
+ * `before` is the usual cursor for older pages; `newer` says whether messages after the window exist. */
+export function historyAround(entries, leafId, id, { before = 32, after = 31 } = {}) {
+ const byId = new Map(entries.map(entry => [entry.id, entry]));
+ const branch = []; const seen = new Set();
+ for (let entry = byId.get(leafId); entry && !seen.has(entry.id); entry = byId.get(entry.parentId)) { seen.add(entry.id); if (visible(entry)) branch.push(entry); }
+ branch.reverse();
+ const at = branch.findIndex(entry => entry.id === id);
+ if (at < 0) throw Object.assign(Error('Message not found'), { status: 404 });
+ const picked = []; let bytes = 0;
+ // The target first, then alternately older and newer neighbours until the count or the byte budget is used.
+ const take = index => { const message = projectMessage(branch[index]); const size = Buffer.byteLength(JSON.stringify(message)); if (picked.length && (bytes + size > 120000 || picked.length >= before + after + 1)) return false; bytes += size; picked.push({ index, message }); return true; };
+ take(at);
+ let lo = at - 1, hi = at + 1, okLo = true, okHi = true;
+ while ((okLo && lo >= 0 && lo >= at - before) || (okHi && hi < branch.length && hi <= at + after)) {
+  if (okHi && hi < branch.length && hi <= at + after) { okHi = take(hi); hi++; }
+  if (okLo && lo >= 0 && lo >= at - before) { okLo = take(lo); lo--; }
+ }
+ picked.sort((a, b) => a.index - b.index);
+ const first = picked[0].index, last = picked.at(-1).index;
+ return { messages: picked.map(item => item.message), before: first > 0 ? picked[0].message.id : null, historyTruncated: first > 0, newer: last < branch.length - 1, around: id };
 }
 
 /** Image bytes never travel in a page. A client asks for one block of one visible

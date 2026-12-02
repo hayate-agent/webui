@@ -227,3 +227,31 @@ test('discarding the full copy never removes the original or a file outside the 
   }
  } finally { await service.stop(); await rm(directory, { recursive: true, force: true }); }
 });
+
+test('a session without a chosen folder starts in the home directory (inside the roots), else in the first root; bad values are refused', async () => {
+ const root = await mkdtemp(path.join(os.tmpdir(), 'pi-default-')); const other = await mkdtemp(path.join(os.tmpdir(), 'pi-default-other-'));
+ const started = [], services = [], dirs = [];
+ class Fake extends EventEmitter {
+  constructor(options) { super(); this.cwd = options.cwd; this.id = `s${started.length}`; started.push(options.cwd); }
+  async ready() { return { sessionId: this.id }; } async snapshot() { return { entries: [], leafId: null, busy: false }; } async command() { return {}; } async close() { this.emit('exit'); }
+ }
+ const { realpath } = await import('node:fs/promises');
+ const run = async roots => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'pi-default-run-')); dirs.push(directory);
+  const service = await createPiService({ directory, roots, makeRpc: options => new Fake(options) }); services.push(service);
+  const origin = `http://127.0.0.1:${service.server.address().port}`;
+  const post = body => fetch(origin + '/api/pi/sessions', { method: 'POST', headers: { origin, 'content-type': 'application/json', 'x-hayate-webui': '1' }, body: JSON.stringify(body) });
+  return { service, post };
+ };
+ const home = await realpath(os.homedir());
+ try {
+  let { service, post } = await run([root]);                       // home is NOT inside the roots -> first root
+  assert.equal((await post({})).status, 201); assert.equal((await post({ cwd: '' })).status, 201);
+  assert.deepEqual(started, [await realpath(root), await realpath(root)]);
+  assert.equal((await post({ cwd: 42 })).status, 400, 'a non-string folder is refused');
+  assert.equal((await post({ cwd: other })).status, 403, 'a chosen folder outside the roots is still refused');
+  started.length = 0;
+  ({ service, post } = await run([root, home]));                   // home lies inside the roots (not the first one) -> home
+  assert.equal((await post({})).status, 201); assert.deepEqual(started, [home]);
+ } finally { await Promise.allSettled(services.map(service => service.stop())); for (const directory of dirs) await rm(directory, { recursive: true, force: true }); await rm(root, { recursive: true, force: true }); await rm(other, { recursive: true, force: true }); }
+});

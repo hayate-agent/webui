@@ -15,13 +15,46 @@ const target = path.join(root, 'pi-adapter/openui-guide.mjs');
 const PREAMBLE = [
   'The operator reads this conversation in the Hayate WebUI. There, a fenced code block with the language `openui` is not shown as code but rendered as a live interface (cards, key figures, tables, tags).',
   'Use it when a table, a set of figures or a status overview is clearer than prose: write the block with the exact syntax below, and add one short sentence of text around it. Do not use it for ordinary answers. Other clients (terminal, Matrix) show the block as plain code, so never rely on it alone for something the operator must not miss.',
-  'Only the components listed below exist; anything else is dropped. The block shows data you write into it; it cannot fetch data or call tools.'
+  'The WebUI keeps ONE dashboard per conversation, shown above the chat: the newest `openui` block REPLACES the dashboard on screen (the operator can page back to earlier versions; in the chat itself each block only shows as a small link). So every block must be the COMPLETE dashboard as it should look now, never a fragment or an addition to an earlier block, and you never need several blocks side by side in one answer. To change the dashboard, answer with a new complete block.',
+  'Only the components listed below exist; anything else is dropped. The button is called `Btn` (there is no `Button`, `Select`, `Form`, `Input` or `TextContent`, and no `$variables`: arguments are fixed values).',
+  'A block can show data you write into it AND live data: `Query("<tool>", {args}, {default}, refreshSeconds?)` reads through one of the dashboard tools and refreshes by itself; `Mutation("<tool>", {args})` changes something and runs only from a button, e.g. `Btn("Close", Action([@Run(result)]))`; the operator confirms every change that is not read-only. The tools are those of the agent the operator is talking to: for a Hayate agent its enabled MCP tools, for a PI host the tools of the operator\'s MCP servers, named `mcp__<server>__<tool>` (use the exact name from your own tool list). Never say that an interface for tools does not exist and never offer to build one: write the Query. If a tool is unavailable, the block shows "tool not found" instead of the data; say so in text.'
 ].join('\n\n');
 
-// Chat blocks are data-only: a button click or a query has nothing to talk to there. So the guide is
-// generated from the library WITHOUT the interactive components (and thus without the generic
-// "Button(...)" / action / query sections), instead of being patched afterwards.
-const INTERACTIVE = ['Btn'];
+// Blocks in the chat are wired to the dashboard tools (openui-block.js → dashboard-bridge.js), so the guide
+// describes Query / Mutation / Btn as the library generates them (`toolCalls: true`). `$bindings` (filters, forms)
+// need components this library does not have, so those sections stay out.
+
+// The library's generic examples use components and steps of a bigger kit. Ours are `Btn` and `Notice`/`Tag`; there is no
+// text component, no `@Reset`/`@Set` (no $bindings) and `@ToAssistant`/`@OpenUrl` are not wired in the chat. Rewrite the examples,
+// and fail loudly (so the guide can never silently drift) if the library text changes shape.
+function ours(text) {
+  const swap = (from, to) => { if (!text.includes(from)) throw new Error('openui guide: library text changed, update scripts/openui-guide.mjs: ' + from.slice(0, 60)); text = text.split(from).join(to); };
+  swap('Button("Refresh", Action([@Run(query1), @Run(query2)]), "secondary")', 'Btn("Refresh", Action([@Run(query1), @Run(query2)]))');
+  swap('result.status == "loading" ? TextContent("Saving...") : null', 'result.status == "loading" ? Tag("Saving...") : null');
+  swap('Button("Ask", @ToAssistant("Tell me more"))', 'Btn("Refresh", @Run(query))');
+  swap('Button("Read", Action([@OpenUrl("https://example.com"), @ToAssistant("Summarize this page")]))', 'Btn("Close", Action([@Run(result), @Run(query)]))');
+  swap('viewBtn = Button("View", @OpenUrl("https://example.com"))', 'closeBtn = Btn("Close", Action([@Run(result), @Run(query)]))');
+  swap('Button("Go", onSubmit) and Button("Go", Action([...]))', 'Btn("Go", onSubmit) and Btn("Go", Action([...]))');
+  swap('submitBtn = Button("Create", Action([@Run(createResult), @Run(data), @Reset($title)]))', 'submitBtn = Btn("Create", Action([@Run(createResult), @Run(data)]))');
+  swap('onSubmit = Action([@Run(result), @Run(data), @Reset($binding)])', 'onSubmit = Action([@Run(result), @Run(data)])');
+  // Lines that describe things this library cannot do in the chat: drop them instead of teaching the agent wrong syntax.
+  const drop = pattern => { const before = text; text = text.split('\n').filter(line => !pattern.test(line)).join('\n'); if (text === before) throw new Error('openui guide: library text changed, update scripts/openui-guide.mjs: ' + pattern); };
+  drop(/^- @ToAssistant\(/); drop(/^- @OpenUrl\(/);
+  swap('(@Run, @ToAssistant, @OpenUrl, @StartChat)', '(@Run, @StartChat)');
+  swap('Example — mutation + refresh + reset (PREFERRED pattern):\n```\n$binding = "default"\nresult = Mutation("tool_name", {field: $binding})\ndata = Query("tool_name", {}, {rows: []})\nonSubmit = Action([@Run(result), @Run(data)])\n```', 'Example — change something, then re-read (PREFERRED pattern):\n```\nresult = Mutation("tool_name", {id: 42})\ndata = Query("tool_name", {}, {rows: []})\nonClose = Action([@Run(result), @Run(data)])\n```');
+  swap('Example — simple nav:\n```\ncloseBtn = Btn("Close", Action([@Run(result), @Run(query)]))\n```\n\n', '');
+  swap('{arg1: value, arg2: $binding}', '{arg1: value}');
+  swap('Second arg: arguments object (may reference $bindings — re-fetches automatically on change)', 'Second arg: arguments object');
+  swap('{arg1: $binding, arg2: "value"}', '{arg1: 42, arg2: "value"}');
+  swap('Second arg: arguments object (evaluated with current $binding values at click time)', 'Second arg: arguments object');
+  swap('createResult = Mutation("create_tool", {title: $title})', 'createResult = Mutation("create_tool", {title: "New"})');
+  swap('2. $variable declarations — state ready for bindings\n3. Query statements — defaults resolve immediately so components render with data\n4. Component definitions — fill in with data already available\n5. Data values — leaf content last', '2. Query statements — defaults resolve immediately so components render with data\n3. Component definitions — fill in with data already available\n4. Data values — leaf content last');
+  drop(/^8\. String concatenation/);
+  swap('Buttons without an action automatically send their label to the assistant (equivalent to @ToAssistant(label)).\n', '');
+  // Numbered syntax rules stay gapless after the drops above.
+  let n = 0; text = text.replace(/^(\d+)\. (?=[A-Z`])/gm, (all, num, offset) => { const rules = text.indexOf('## Syntax Rules'), end = text.indexOf('## Component Signatures'); return offset > rules && offset < end ? `${++n}. ` : all; });
+  return text;
+}
 
 export async function renderGuide() {
   const scratch = await mkdtemp(path.join(root, '.openui-guide-'));
@@ -31,8 +64,8 @@ export async function renderGuide() {
       outfile: out, jsx: 'automatic', external: ['react', 'react-dom'], logLevel: 'error' });
     const { dashboardLibrary } = await import(pathToFileURL(out).href);
     const spec = dashboardLibrary.toSpec();
-    const components = Object.fromEntries(Object.entries(spec.components).filter(([name]) => !INTERACTIVE.includes(name)));
-    const guide = generatePrompt({ root: spec.root, components, componentGroups: spec.componentGroups, preamble: PREAMBLE });
+    const generated = generatePrompt({ root: spec.root, components: spec.components, componentGroups: spec.componentGroups, actions: spec.actions, preamble: PREAMBLE, toolCalls: true, bindings: false });
+    const guide = ours(generated);
     const sha = createHash('sha256').update(guide).digest('hex');
     return `// GENERATED by scripts/openui-guide.mjs from dashboard/public/ui/dashboard/library.jsx. Do not edit; run \`node scripts/openui-guide.mjs\`.\nexport const OPENUI_GUIDE_SHA256 = ${JSON.stringify(sha)};\nexport const OPENUI_GUIDE = ${JSON.stringify(guide)};\n`;
   } finally { await rm(scratch, { recursive: true, force: true }); }

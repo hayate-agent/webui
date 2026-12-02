@@ -18,7 +18,7 @@ const backend = createServer(async (req, res) => {
   if (req.url === '/api/workspace/agents/pi-host/request') {
     let raw = ''; for await (const chunk of req) raw += chunk;
     const { capability, input } = JSON.parse(raw);
-    if (capability === 'projects') return out({ projects: [], features: ['pi-live-v1'] });
+    if (capability === 'projects') return out({ projects: [], features: ['pi-host-v1', 'pi-live-v1'] });
     if (capability === 'activity') return out({ streams: [] });
     if (capability === 'streams') return out({ streams: [{ id: 'dash', title: 'Dash chat', projectId: null }] });
     if (capability === 'messages' && input.action === 'dashboard-tools') {
@@ -44,7 +44,8 @@ try {
   // strict: read runs, write asks, declining sends nothing
   const strict = await start('strict'); servers.push(strict);
   let page = await open(strict.origin);
-  await page.locator('.openui-block [data-metric="Tickets"]').waitFor({ timeout: 10000 });
+  await page.locator('.dashboard-stage .openui-block [data-metric="Tickets"]').waitFor({ timeout: 10000 });
+  assert.equal(await page.locator('.workspace-content .openui-block').count(), 0, 'a relayed agent: dashboard on the stage, only a chip in the chat');
   await page.waitForFunction(() => document.querySelector('[data-metric="Tickets"]')?.textContent === '7', undefined, { timeout: 10000 });
   assert.ok(seen.includes('list') && seen.includes('call:list_tickets'), 'the read went to the agent without a question');
   assert.equal(await page.getByRole('dialog').count(), 0, 'reads do not ask');

@@ -22,7 +22,7 @@ test('calls go through the agent request path with its id; unlisted tools never 
   const link = await connectDashboardTools({ agentId: 'pi-host', streamId: 's1', request });
   assert.deepEqual(await link.call('list_tickets', { q: 1 }), { rows: [1] });
   await assert.rejects(link.call('delete_all', {}), /Unknown dashboard tool/);
-  assert.deepEqual(sent, [['messages', { action: 'dashboard-tools', op: 'list', streamId: 's1' }], ['messages', { action: 'dashboard-tools', op: 'call', streamId: 's1', tool: 'list_tickets', args: { q: 1 } }]]);
+  assert.deepEqual(sent, [['messages', { action: 'dashboard-tools', op: 'list', streamId: 's1' }], ['messages', { action: 'dashboard-tools', op: 'call', streamId: 's1', tool: 'list_tickets', args: { q: 1 }, readOnly: true }]]);
 });
 
 test('context needs both an agent and a request function', () => {
@@ -39,4 +39,13 @@ test('the context exists only while rendering, also after a throw, and never lea
   assert.equal(getDashboardContext(), undefined);
   assert.throws(() => withDashboardContext({ agentId: 'a', streamId: 's', request }, () => { throw new Error('render failed'); }), /render failed/);
   assert.equal(getDashboardContext(), undefined);
+});
+
+test('a write tool is never declared read-only, a read tool is (so polling stays on the read path)', async () => {
+  const sent = [];
+  const request = async (capability, input) => { sent.push(input); return input.op === 'list' ? { tools: [{ name: 'list_tickets', kind: 'read' }, { name: 'close_ticket', kind: 'write' }] } : { result: 1 }; };
+  const link = await connectDashboardTools({ agentId: 'a', streamId: 's', request });
+  await link.call('list_tickets', {}); await link.call('close_ticket', { id: 1 });
+  assert.equal(sent[1].readOnly, true);
+  assert.equal('readOnly' in sent[2], false);
 });

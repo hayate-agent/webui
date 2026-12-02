@@ -27,7 +27,7 @@ const backend = createServer(async (req, res) => {
  if (central && req.url === '/api/workspace/agents/pi-host/request') {
   let raw = ''; for await (const chunk of req) raw += chunk;
   const frame = JSON.parse(raw);
-  if (frame.capability === 'projects') return res.end('{"projects":[],"features":["pi-live-v1"]}');
+  if (frame.capability === 'projects') return res.end('{"projects":[],"features":["pi-host-v1","pi-live-v1"]}');
   const response = await fetch(`http://127.0.0.1:${pi.server.address().port}${frame.input.route}`, { method: frame.input.body === undefined ? 'GET' : 'POST', headers: { origin: `http://127.0.0.1:${pi.server.address().port}`, 'x-hayate-webui': '1', 'content-type': 'application/json' }, body: frame.input.body === undefined ? undefined : JSON.stringify(frame.input.body) });
   res.statusCode = response.status; return res.end(await response.text());
  }

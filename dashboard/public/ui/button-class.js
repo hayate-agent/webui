@@ -19,3 +19,6 @@ export const navToggleClass = cn(buttonVariants({ variant: 'outline', size: 'ico
 export const actionRowClass = cn(buttonVariants({ variant: 'ghost', size: 'sm' }), 'h-[36px] w-full min-w-0 justify-start text-[13px] font-medium text-ink-2');
 /** Project row disclosure chevron. */
 export const disclosureClass = cn(buttonVariants({ variant: 'ghost', size: 'icon' }), 'h-[36px] w-[28px] shrink-0 text-ink-2');
+
+/** Dashboard stage: pager buttons and the "Show dashboard" chip in the chat. */
+export const stageButtonClass = cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'h-[32px] px-2.5 text-[12px]');

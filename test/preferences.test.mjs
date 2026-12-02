@@ -20,7 +20,7 @@ test('sanitize accepts only what this browser understands', () => {
   assert.deepEqual(sanitize(undefined), DEFAULTS);
   assert.deepEqual(sanitize({ theme: 'neon', mode: 'sepia', pageTitle: 5, headerTitle: 'x'.repeat(61), hidden: 'a', revision: -1 }), DEFAULTS);
   const ok = sanitize({ theme: 'blue', mode: 'dark', pageTitle: ' Work ', headerTitle: 'me', hidden: ['b', 'a', 'a', 'has space', 5, 'chat:x:1'], revision: 3 });
-  assert.deepEqual(ok, { theme: 'blue', mode: 'dark', pageTitle: 'Work', headerTitle: 'me', hidden: ['a', 'b', 'chat:x:1'], revision: 3 });
+  assert.deepEqual(ok, { theme: 'blue', mode: 'dark', pageTitle: 'Work', headerTitle: 'me', hidden: ['a', 'b', 'chat:x:1'], pinned: [], revision: 3 });
   assert.ok(validKey('akira') && validKey('project:a:b:c') && validKey('chat:local:1'));
   assert.ok(!validKey('a:b') && !validKey('chat:a') && !validKey('other:a:b') && !validKey('') && !validKey('x'.repeat(201)));
 });

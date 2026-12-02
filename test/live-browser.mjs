@@ -18,7 +18,7 @@ const backend = createServer(async (req, res) => {
  if (url.pathname === '/api/workspace/agents/peer/read') {
   assert.equal(req.method, 'GET'); const input = JSON.parse(url.searchParams.get('input')); reads.push(input);
   if (url.searchParams.get('capability') === 'projects') return json({ projects: [] });
-  if (input.action === 'list') return json({ streams: [{ id: 'chat', title: 'Live chat', projectId: null }], features: ['pi-live-v1'] });
+  if (input.action === 'list') return json({ streams: [{ id: 'chat', title: 'Live chat', projectId: null }], features: ['pi-host-v1', 'pi-live-v1'] });
   if (input.action === 'changes') {
    assert.equal(input.epoch, 'epoch-1');
    if (input.since === 2) return json({ epoch: 'epoch-1', events: [envelope(3, 'entry.appended', { message: { id: 'answer', role: 'assistant', text: 'Repaired answer' } })] });

@@ -1,6 +1,7 @@
 import { createServer as httpServer, request as httpRequest } from 'node:http';
 import { createServer as httpsServer, request as httpsRequest } from 'node:https';
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
+import { createGzip, gzipSync, brotliCompressSync, constants as zlib } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { dashboardToolMode } from './dashboard-config.mjs';
@@ -11,6 +12,12 @@ const canonical = value => {
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.pathname !== '/' || url.search || url.hash) throw Error('Canonical origin required');
   return url;
 };
+// Text on the wire is compressed: on a slow link a 100 KB history page or the 900 KB bundle is what
+// "switching chats takes forever" was made of. Static files are compressed once per file version.
+const compressible = type => /^(application\/json|text\/|application\/javascript|image\/svg\+xml|application\/manifest\+json)/.test(type ?? '');
+const accepted = req => { const header = String(req.headers['accept-encoding'] ?? ''); return /\bbr\b/.test(header) ? 'br' : /\bgzip\b/.test(header) ? 'gzip' : undefined; };
+const staticCache = new Map();
+const encoded = (key, bytes, encoding) => { const id = `${key}|${encoding}`; let hit = staticCache.get(id); if (!hit) { hit = encoding === 'br' ? brotliCompressSync(bytes, { params: { [zlib.BROTLI_PARAM_QUALITY]: 9 } }) : gzipSync(bytes, { level: 9 }); staticCache.set(id, hit); } return hit; };
 const loopback = host => ['127.0.0.1', '[::1]', 'localhost'].includes(host);
 
 /** Standalone presentation process. All projects, work and credentials remain on
@@ -33,29 +40,51 @@ export async function createDashboard({ origin, upstream, piUpstream, host = '12
     const refuse = status => { res.writeHead(status); res.end(); };
     if (closing) return refuse(503);
     if (req.headers.host !== publicURL.host) return refuse(403);
-    if (req.headers.origin && req.headers.origin !== publicURL.origin) return refuse(403);
-    if (req.headers['sec-fetch-site'] && !['same-origin', 'none'].includes(req.headers['sec-fetch-site'])) return refuse(403);
     const url = new URL(req.url, publicURL);
+    const device = ['/api/browser/v1/pairings/claim', '/api/browser/v1/tickets'].includes(url.pathname);
+    const extensionOrigin = !req.headers.origin || /^(chrome-extension|moz-extension):\/\/[a-z0-9-]+$/i.test(req.headers.origin);
+    if (device) {
+      if (!extensionOrigin || req.headers.cookie) return refuse(403);
+      if (!['POST', 'OPTIONS'].includes(req.method)) return refuse(405);
+    } else {
+      if (req.headers.origin && req.headers.origin !== publicURL.origin) return refuse(403);
+      if (req.headers['sec-fetch-site'] && !['same-origin', 'none'].includes(req.headers['sec-fetch-site'])) return refuse(403);
+    }
     if (url.pathname.startsWith('/api/')) {
-      if (!['GET', 'HEAD', 'POST', 'DELETE'].includes(req.method)) return refuse(405);
+      if (!device && !['GET', 'HEAD', 'POST', 'DELETE'].includes(req.method)) return refuse(405);
       const machine = req.method === 'POST' && ['/api/agent-link/v1/enroll', '/api/agent-link/v1/leave'].includes(url.pathname)
         && !req.headers.origin && !req.headers.cookie && !req.headers['sec-fetch-site'];
-      if (!['GET', 'HEAD'].includes(req.method) && !machine && (req.headers.origin !== publicURL.origin || req.headers['x-hayate-webui'] !== '1')) return refuse(403);
+      if (!['GET', 'HEAD'].includes(req.method) && !machine && !device && (req.headers.origin !== publicURL.origin || req.headers['x-hayate-webui'] !== '1')) return refuse(403);
       const isPi = url.pathname.startsWith('/api/pi/');
       if (isPi && !piBackend) return refuse(404);
       const target = isPi ? piBackend : backend;
       const targetOrigin = isPi ? piBackend : apiOrigin;
       const headers = { host: targetOrigin.host };
       for (const name of ['content-type', 'content-length', 'cookie', 'origin', 'x-hayate-webui', 'sec-fetch-site', 'last-event-id', 'if-none-match']) if (req.headers[name]) headers[name] = req.headers[name];
-      if (machine && req.headers.authorization) headers.authorization = req.headers.authorization;
-      if (headers.origin) headers.origin = targetOrigin.origin;
+      if ((machine || device) && req.headers.authorization) headers.authorization = req.headers.authorization;
+      if (device) {
+        for (const name of ['access-control-request-method', 'access-control-request-headers']) if (req.headers[name]) headers[name] = req.headers[name];
+      }
+      if (headers.origin && !device) headers.origin = targetOrigin.origin;
       if (isPi) delete headers.cookie;
       const request = target.protocol === 'https:' ? httpsRequest : httpRequest;
       if (req.headers['if-none-match']) headers['if-none-match'] = req.headers['if-none-match'];
       const remote = request(new URL(url.pathname + url.search, target), { method: req.method, headers, agent: false, ca: isPi ? undefined : ca, servername: isPi ? undefined : upstreamServername ?? apiOrigin.hostname }, response => {
         if (response.headers['content-type']?.startsWith('text/event-stream')) remote.setTimeout(0);
         for (const name of ['content-type', 'cache-control', 'set-cookie', 'etag', 'vary', 'clear-site-data']) if (response.headers[name]) res.setHeader(name, response.headers[name]);
-        res.writeHead(response.statusCode); response.on('error', () => res.destroy()); response.pipe(res);
+        if (device) {
+          res.removeHeader('set-cookie');
+          for (const name of ['access-control-allow-origin', 'access-control-allow-methods', 'access-control-allow-headers']) if (response.headers[name]) res.setHeader(name, response.headers[name]);
+        }
+        response.on('error', () => res.destroy());
+        // JSON answers (history pages, lists) are gzipped; event streams and empty answers never are.
+        const type = response.headers['content-type'] ?? '';
+        if (response.statusCode === 200 && /^application\/json/.test(type) && !response.headers['content-encoding'] && accepted(req)) {
+          if (response.headers.etag && !response.headers.etag.startsWith('W/')) res.setHeader('etag', 'W/' + response.headers.etag);
+          res.setHeader('content-encoding', 'gzip'); res.setHeader('vary', [response.headers.vary, 'Accept-Encoding'].filter(Boolean).join(', '));
+          res.writeHead(200); const gzip = createGzip({ level: 6 }); gzip.on('error', () => res.destroy()); response.pipe(gzip).pipe(res); return;
+        }
+        res.writeHead(response.statusCode); response.pipe(res);
       });
       requests.add(remote); remote.once('close', () => requests.delete(remote));
       remote.setTimeout(45000, () => remote.destroy());
@@ -68,19 +97,35 @@ export async function createDashboard({ origin, upstream, piUpstream, host = '12
       // Non-GET requests were already refused (405) above.
       res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ tools: toolMode }));
     }
-    const file = { '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/dashboard.js': ['dashboard.js', 'text/javascript'], '/style.css': ['style.css', 'text/css'], '/themes.css': ['themes.css', 'text/css'], '/workspace-polish.css': ['workspace-polish.css', 'text/css'], '/chat-output.css': ['chat-output.css', 'text/css'], '/components.css': ['components.css', 'text/css'], '/chat-surface.css': ['chat-surface.css', 'text/css'], '/mobile.css': ['mobile.css', 'text/css'], '/build-info.json': ['build-info.json', 'application/json'] }[url.pathname];
+    const file = { '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/dashboard.js': ['dashboard.js', 'text/javascript'], '/style.css': ['style.css', 'text/css'], '/themes.css': ['themes.css', 'text/css'], '/workspace-polish.css': ['workspace-polish.css', 'text/css'], '/chat-output.css': ['chat-output.css', 'text/css'], '/components.css': ['components.css', 'text/css'], '/chat-surface.css': ['chat-surface.css', 'text/css'], '/mobile.css': ['mobile.css', 'text/css'], '/build-info.json': ['build-info.json', 'application/json'], '/favicon.svg': ['favicon.svg', 'image/svg+xml'], '/favicon.ico': ['favicon.ico', 'image/x-icon'], '/apple-touch-icon.png': ['apple-touch-icon.png', 'image/png'], '/icon-192.png': ['icon-192.png', 'image/png'], '/icon-512.png': ['icon-512.png', 'image/png'], '/manifest.webmanifest': ['manifest.webmanifest', 'application/manifest+json'] }[url.pathname];
     if (!file) return refuse(404);
-    try { const bytes = await readFile(path.join(assets, file[0])); res.writeHead(200, { 'Content-Type': `${file[1]}; charset=utf-8` }); res.end(bytes); }
+    try {
+      const full = path.join(assets, file[0]); const bytes = await readFile(full); const info = await stat(full);
+      const headers = { 'Content-Type': `${file[1]}; charset=utf-8`, Vary: 'Accept-Encoding' }; const encoding = bytes.length > 1024 && compressible(file[1]) ? accepted(req) : undefined;
+      if (!encoding) { res.writeHead(200, headers); return res.end(bytes); }
+      res.writeHead(200, { ...headers, 'Content-Encoding': encoding }); res.end(encoded(`${full}|${info.mtimeMs}|${info.size}`, bytes, encoding));
+    }
     catch { refuse(503); }
   };
   const server = tls ? httpsServer({ ...tls, minVersion: 'TLSv1.2' }, (req, res) => { void handle(req, res).catch(() => res.destroy()); }) : httpServer((req, res) => { void handle(req, res).catch(() => res.destroy()); });
   server.requestTimeout = 15000; server.headersTimeout = 10000;
   let upgrades = 0;
   server.on('upgrade', (req, socket, head) => {
-    if (req.url === '/api/workspace/live') {
-      if (closing || upgrades >= 32 || req.method !== 'GET' || req.headers.host !== publicURL.host || req.headers.origin !== publicURL.origin || req.headers['sec-websocket-protocol'] !== 'hayate.workspace.v1') { socket.destroy(); return; }
+    const device = req.url === '/api/browser/v1/socket';
+    if (req.url === '/api/workspace/live' || device) {
+      const protocol = device ? 'hayate.browser.v1' : 'hayate.workspace.v1';
+      const offered = String(req.headers['sec-websocket-protocol'] ?? '').split(',').map(value => value.trim());
+      const allowed = device
+        ? (!req.headers.origin || /^(chrome-extension|moz-extension):\/\/[a-z0-9-]+$/i.test(req.headers.origin)) && !req.headers.cookie
+          && offered.includes(protocol) && offered.some(value => /^ticket\.[A-Za-z0-9_-]+$/.test(value))
+          && req.headers.upgrade?.toLowerCase() === 'websocket' && req.headers['sec-websocket-version'] === '13'
+          && /^[A-Za-z0-9+/]{22}==$/.test(req.headers['sec-websocket-key'] ?? '')
+        : req.headers.origin === publicURL.origin && req.headers['sec-websocket-protocol'] === protocol;
+      if (closing || upgrades >= 32 || req.method !== 'GET' || req.headers.host !== publicURL.host || !allowed) { socket.destroy(); return; }
       upgrades++;
-      const browserHeaders = { host: apiOrigin.host, origin: apiOrigin.origin, cookie: req.headers.cookie ?? '', connection: 'Upgrade', upgrade: 'websocket' };
+      const browserHeaders = { host: apiOrigin.host, connection: 'Upgrade', upgrade: 'websocket' };
+      if (device) { if (req.headers.origin) browserHeaders.origin = req.headers.origin; }
+      else { browserHeaders.origin = apiOrigin.origin; browserHeaders.cookie = req.headers.cookie ?? ''; }
       for (const name of ['sec-websocket-key', 'sec-websocket-version', 'sec-websocket-protocol']) browserHeaders[name] = req.headers[name];
       const remote = (backend.protocol === 'https:' ? httpsRequest : httpRequest)(new URL(req.url, backend), { agent: false, ca, servername: upstreamServername ?? apiOrigin.hostname, headers: browserHeaders });
       requests.add(remote); remote.once('close', () => requests.delete(remote));
@@ -88,9 +133,9 @@ export async function createDashboard({ origin, upstream, piUpstream, host = '12
       let upstream;
       remote.on('upgrade', (response, connection, initial) => {
         clearTimeout(timer); upstream = connection;
-        if (closing || socket.destroyed || response.headers['sec-websocket-protocol'] !== 'hayate.workspace.v1') { connection.destroy(); socket.destroy(); return; }
+        if (closing || socket.destroyed || response.statusCode !== 101 || response.headers['sec-websocket-protocol'] !== protocol) { connection.destroy(); socket.destroy(); return; }
         sockets.add(connection); connection.once('close', () => sockets.delete(connection));
-        socket.write('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: ' + response.headers['sec-websocket-accept'] + '\r\nSec-WebSocket-Protocol: hayate.workspace.v1\r\n\r\n');
+        socket.write('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: ' + response.headers['sec-websocket-accept'] + '\r\nSec-WebSocket-Protocol: ' + protocol + '\r\n\r\n');
         if (head.length) connection.write(head); if (initial.length) socket.write(initial);
         connection.on('error', () => socket.destroy()); socket.on('error', () => connection.destroy()); connection.pipe(socket); socket.pipe(connection);
       });

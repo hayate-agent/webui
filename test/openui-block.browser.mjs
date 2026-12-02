@@ -18,7 +18,7 @@ const backend = createServer(async (req, res) => {
   if (req.url === '/api/workspace/agents/pi-host/request') {
     let raw = ''; for await (const chunk of req) raw += chunk;
     const { capability, input } = JSON.parse(raw);
-    if (capability === 'projects') return out({ projects: [], features: ['pi-live-v1'] });
+    if (capability === 'projects') return out({ projects: [], features: ['pi-host-v1', 'pi-live-v1'] });
     if (capability === 'activity') return out({ streams: [] });
     if (capability === 'streams') return out({ streams: [{ id: 'dash', title: 'Dash chat', projectId: null }, { id: 'plain', title: 'Plain chat', projectId: null }] });
     if (input.action === 'read') { const id = input.id ?? input.streamId ?? 'dash'; const body = id === 'plain' ? plain : text; return out({ id, title: id === 'plain' ? 'Plain chat' : 'Dash chat', busy: false, messages: [{ id: 'm-' + id, role: 'assistant', text: body }] }); }
@@ -45,7 +45,8 @@ try {
   await page.getByRole('button', { name: /Dash chat/ }).first().click();
   await page.locator('.openui-block[data-openui="live"]').waitFor({ timeout: 10000 });
   assert.ok(requested.includes('/dashboard.js'), 'the bundle loaded on demand');
-  const block = page.locator('.openui-block'); assert.match(await block.innerText(), /Open tickets/); assert.match(await block.innerText(), /7/);
+  const block = page.locator('.openui-block'); assert.match(await block.innerText(), /Open tickets/i);   // the label is shown in capitals by CSS
+  assert.match(await block.innerText(), /7/);
   assert.match(await block.locator('[data-metric="Open tickets"]').evaluate(e => e.parentElement.className), /border/, 'built from shadcn classes');
   assert.equal(await page.locator('.bui-code-block', { hasText: 'const a = 1' }).count(), 1, 'a normal fence stays code');
   assert.equal(await page.locator('.bui-code-block', { hasText: 'root = Stack' }).count(), 0, 'the openui program is replaced by its rendering');

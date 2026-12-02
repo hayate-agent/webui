@@ -179,7 +179,7 @@ try {
   await page.getByRole('button', { name: 'Che', exact: true }).click(); await page.getByRole('button', { name: 'Remote conversation', exact: true }).waitFor();
   assert.equal(await page.getByRole('button', { name: 'Newest standalone', exact: true }).count(), 1);
   await page.getByLabel('Settings for Remote conversation', { exact: true }).click();
-  assert.deepEqual(await page.getByRole('menuitem').allTextContents(), ['Open chat', 'Details', 'Export conversation…', 'Refresh chats', 'Hide chat from sidebar']);
+  assert.deepEqual(await page.getByRole('menuitem').allTextContents(), ['Open chat', 'Details', 'Export conversation…', 'Refresh chats', 'Pin to top', 'Hide chat from sidebar']);
   const download = page.waitForEvent('download');
   await page.getByRole('menuitem', { name: 'Export conversation…', exact: true }).click();
   assert.equal((await download).suggestedFilename(), 'conversation-peer-chat.md');

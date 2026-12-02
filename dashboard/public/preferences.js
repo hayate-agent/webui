@@ -2,6 +2,7 @@
 // The SERVER is the source of truth (GET/POST /api/preferences) so every browser of the operator sees the same;
 // localStorage is only a cache for the first paint and the fallback when the backend has no such route yet.
 import { paletteIds, DEFAULT_PALETTE } from './palettes.js';
+import { PIN_KEY, MAX_PINNED, applyPins } from './pin-order.js';
 
 export const CACHE_KEY = 'hayate.webui.preferences';
 export const LEGACY_HIDDEN_KEY = 'workspace.hidden-agents', LEGACY_THEME_KEY = 'hayate.webui.theme';
@@ -9,7 +10,7 @@ export const MODES = ['system', 'light', 'dark'];
 export const MAX_TITLE = 60, MAX_HIDDEN = 2000;
 // The same shapes the server accepts: a bare agent id, or `project:<agent>:<id>` / `chat:<agent>:<id>`.
 export const validKey = key => typeof key === 'string' && /^(?:(?:project|chat):[^\s:]{1,200}:\S{1,200}|[^\s:]{1,200})$/.test(key);
-export const DEFAULTS = Object.freeze({ theme: DEFAULT_PALETTE, mode: 'system', pageTitle: '', headerTitle: '', hidden: [], revision: 0 });
+export const DEFAULTS = Object.freeze({ theme: DEFAULT_PALETTE, mode: 'system', pageTitle: '', headerTitle: '', hidden: [], pinned: [], revision: 0 });
 
 const cleanTitle = value => typeof value === 'string' && value.length <= MAX_TITLE && !/[\u0000-\u001f\u007f]/.test(value) ? value.trim() : '';
 /** Only values this browser understands; anything else falls back to the default (a stale cache must never break the page). */
@@ -20,15 +21,16 @@ export function sanitize(raw) {
     mode: MODES.includes(value.mode) ? value.mode : 'system',
     pageTitle: cleanTitle(value.pageTitle), headerTitle: cleanTitle(value.headerTitle),
     hidden: Array.isArray(value.hidden) ? [...new Set(value.hidden.filter(validKey))].slice(0, MAX_HIDDEN).sort() : [],
+    pinned: Array.isArray(value.pinned) ? [...new Set(value.pinned.filter(key => typeof key === 'string' && PIN_KEY.test(key)))].slice(0, MAX_PINNED) : [],
     revision: Number.isSafeInteger(value.revision) && value.revision >= 0 ? value.revision : 0,
   };
 }
 /** The same patch semantics as the server: scalars replace, `hide`/`show` change single items (hide wins over show). */
 export function applyLocal(current, patch) {
-  const next = { ...current, hidden: [...current.hidden] };
+  const next = { ...current, hidden: [...current.hidden], pinned: [...(current.pinned ?? [])] };
   for (const key of ['theme', 'mode', 'pageTitle', 'headerTitle']) if (patch[key] !== undefined) next[key] = patch[key];
   const hidden = new Set(next.hidden); for (const key of patch.show ?? []) hidden.delete(key); for (const key of patch.hide ?? []) hidden.add(key);
-  next.hidden = [...hidden].sort(); return sanitize(next);
+  next.hidden = [...hidden].sort(); next.pinned = applyPins(next.pinned, patch); return sanitize(next);
 }
 
 export function createPreferences({ fetch: call, storage }) {

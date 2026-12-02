@@ -5,17 +5,16 @@ Target: **hayate-agent/webui**, public, default branch main.
 The `hayate-publisher` GitHub App needs contents, pull-request and workflow write
 permissions scoped to this repository.
 
-One-time organization-owner setup:
-
-1. Create the public repository `hayate-agent/webui` (empty or README-only).
-2. Add **webui** to the selected repositories of the installed **hayate-publisher**
-   App. Existing App permissions are sufficient for source/workflow publication;
-   repository-administration permission does not need to be added permanently.
+The public target and its publisher enrollment exist. When recreating or moving
+the target, an organization owner must create the repository and add it to the
+selected repositories of the installed **hayate-publisher** and independent
+maintainer Apps. The publisher's existing contents/PR/workflow permissions suffice;
+do not give it permanent repository-administration rights.
 
 ## Automatic publication
 
 The trusted deployment automation schedules the standalone WebUI publisher every
-five minutes. It requires the exact protected source revision's native CI, audits
+ten minutes. It requires the exact protected source revision's native CI, audits
 the public export and tests it in a separate credential-free container, including
 browser and real backend integration tests. An unchanged complete public tree is
 a no-op, not a new pull request.
@@ -25,7 +24,11 @@ verifies the immutable successful producer receipt and every public file before
 merging; the real GitHub Actions `check` remains required. No operator token is
 passed to builds and no private source history is pushed. A publication watchdog
 reports persistent source/public lag through an assigned GitHub incident and
-closes it after recovery. Product deployment and GHCR release remain separate.
+closes it after recovery. A successful source CI run alone is not proof of
+publication: compare `PUBLIC-SOURCE.json` / `PUBLIC-SNAPSHOT.json` on public main
+with the canonical revision. A failed export or validation must remain failed
+until repaired; do not bypass the receipt or byte checks. Product deployment,
+source publication and tagged GHCR releases remain separate.
 
 ## Manual recovery
 

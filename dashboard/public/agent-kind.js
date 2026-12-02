@@ -1,0 +1,31 @@
+// What an agent can do is announced as NEUTRAL features; the dashboard never knows which runtime sits under an agent.
+//   working-directory-v1  the agent can list its folders ({capability:'streams', action:'directories', path?}) and starts a chat in a
+//                         chosen one (`cwd` on create). Choosing is optional: without a choice the agent uses its own default.
+//   directory-create-v1   {capability:'streams', action:'make-directory', path, name} creates the folder `name` inside the listed folder `path`
+//                         -> { directory } (the new folder) or { error: 'exists' | 'not-allowed' | 'invalid-name' }.
+//   turn-control-v1       a message may carry a delivery mode (steer / followUp) and a running turn can be stopped
+//                         ({capability:'messages', action:'stop', streamId}).
+// Each agent translates these for its own harness (the PI gateway to PI's routes, a Hayate agent to its slash commands).
+// Older PI gateways announced `pi-live-v1` together with `pi-chat-bindings` and spoke PI routes; that pair still works.
+// `pi-live-v1` alone never meant anything (older Hayate agents announced it by mistake).
+const has = (features, name) => Array.isArray(features) && features.includes(name);
+// Gateways released before the neutral features announce `pi-host-v1` (or live + bindings) and speak PI's own routes.
+const legacyPi = features => has(features, 'pi-host-v1') || has(features, 'pi-live-v1') && has(features, 'pi-chat-bindings');
+
+export const canChooseDirectory = features => has(features, 'working-directory-v1') || legacyPi(features);
+/** The agent can create a folder inside a folder it lists (`directory-create-v1`; older PI gateways: POST /api/pi/dirs is not there). */
+export const canCreateDirectory = features => has(features, 'directory-create-v1');
+export const canControlTurn = features => has(features, 'turn-control-v1') || legacyPi(features);
+
+/** [capability, input] that lists folders (no path = the roots). */
+export function directoryRequest(features, path) {
+  if (has(features, 'working-directory-v1')) return ['streams', { action: 'directories', ...(path ? { path } : {}) }];
+  return ['messages', { action: 'pi', route: path ? `/api/pi/dirs?path=${encodeURIComponent(path)}` : '/api/pi/dirs' }];
+}
+/** [capability, input] that creates the folder `name` inside `path`. */
+export const makeDirectoryRequest = (path, name) => ['streams', { action: 'make-directory', path, name }];
+/** [capability, input] that stops the running turn of a chat. */
+export function stopRequest(features, streamId) {
+  if (has(features, 'turn-control-v1')) return ['messages', { action: 'stop', streamId }];
+  return ['messages', { action: 'pi', route: `/api/pi/sessions/${streamId}/abort`, body: {} }];
+}

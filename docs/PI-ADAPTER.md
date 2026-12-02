@@ -1,67 +1,98 @@
-# Local PI adapter (work in progress)
+# Use PI from the Hayate dashboard
 
-This checkout contains an opt-in local adapter alongside the existing Hayate backend, not a replacement for Hayate. **It is not yet a complete implementation of the requested unified experience.**
+The PI adapter connects native PI sessions to Hayate WebUI without replacing PI's
+runtime or moving its conversation files. You can create a PI conversation, send
+messages, steer or stop a running turn, inspect tool activity and continue saved
+history from the dashboard. A terminal session appears once its PI connector is
+loaded.
 
-## Implemented boundaries
+## Choose how to connect
 
-- `pi-adapter/owner-server.mjs`: dedicated private Unix socket daemon; registers existing session owners, correlates commands and emits live events. Duplicate connected session IDs rejected. Socket is never unlinked to take over another daemon.
-- `pi-adapter/extension.mjs`: thin opt-in PI TUI connector; no HTTP server or second agent runtime in PI. Snapshot/prompt/steer/follow-up/abort; live lifecycle/message/tool events. Slash commands deliberately rejected until explicit mappings exist.
-- `pi-adapter/rpc-owner.mjs`: new native PI RPC worker, native persistence, correlated commands and streamed events.
-- `pi-adapter/service.mjs`: loopback HTTP/SSE adapter, explicit realpath workspace roots for creation, maximum eight active/pending RPC workers. Also supports an opt-in read-only disk catalog via newline-separated `PI_WEBUI_SESSION_ROOTS`; uses opaque IDs, bounded caching (8 MiB/file, 16 MiB aggregate input budget per coalesced scan) and excludes symlinks, with no native migration/write on read.
-- `pi-adapter/console.mjs`: terminal attach to the existing owner, including browser-created RPC sessions. This is a text client, **not the full native PI TUI**. It does not resume the active file in another PI process.
-- Fixed `/api/pi/*` routing in the WebUI server. Enabled PI routing is loopback-only; network dashboard configuration is rejected because a shared authorization service is not yet implemented. Hayate cookies are not forwarded to PI.
-- Local PI list and conversation panel appear beside the existing Hayate UI after Hayate authentication.
+| Connection | Intended use | Access boundary | Live updates |
+| --- | --- | --- | --- |
+| Local dashboard and adapter | Work on the same host as PI | Same operating-system user; loopback HTTP and a private Unix socket | Server-sent events in the Local PI panel |
+| Central dashboard through AgentLink | Access an enrolled PI host remotely | HTTPS/WSS, central login, owner-scoped enrollment, explicit approval and revocation | WebSocket deltas in the workspace conversation when the backend advertises `browser-stream-v1`; bounded reads for older peers |
 
-## Development startup (explicit opt-in only)
+Remote access does **not** require exposing the PI adapter's HTTP port. The host
+opens an outbound AgentLink connection. See [central pairing](CENTRAL-PI.md) and
+[installation on another host](PORTABLE-GATEWAY.md).
 
-No global config changes or automatic installs are performed. Choose a fresh private directory and allowed workspace roots:
+The direct `PI_WEBUI_ADAPTER_URL` proxy is deliberately restricted to a loopback
+dashboard and an adapter at `127.0.0.1`. It does not forward Hayate login cookies
+to PI. This local-proxy restriction is not a restriction on authenticated
+AgentLink access through the central dashboard.
 
-```sh
-export PI_WEBUI_BRIDGE_DIR="$HOME/.local/state/pi-webui"
-export PI_WEBUI_ROOTS="$HOME/Work/Development"
-node pi-adapter/main.mjs
-```
+## Start locally
 
-Daemon defaults to `127.0.0.1:3211`. It intentionally refuses a pre-existing socket; after a crash, investigate ownership before manually removing stale state.
-
-In a terminal PI process (requires a PI version exposing `ctx.mode`, `getBranch`, `getLeafId` and `agent_settled`, verified against installed 1.5.2):
-
-```sh
-PI_WEBUI_BRIDGE_DIR="$HOME/.local/state/pi-webui" pi -e /absolute/path/to/webui/pi-adapter/extension.mjs
-```
-
-For the dashboard, retain the existing Hayate URL and add the fixed PI adapter URL:
+Requires Node >=22.19 and an installed PI executable. From the WebUI checkout:
 
 ```sh
 npm ci --ignore-scripts
 npm run build
-HAYATE_AGENT_URL=https://existing-hayate-api.example \
-PI_WEBUI_ADAPTER_URL=http://127.0.0.1:3211 \
-HAYATE_DASHBOARD_ORIGIN=http://127.0.0.1:3210 npm start
+HAYATE_AGENT_URL=https://agent.example.org \
+PI_WEBUI_ROOTS="$HOME/Work/Development" \
+npm run start:local
 ```
 
-Console access to registered sessions:
+Replace the backend URL with your Hayate API. The launcher prints the dashboard
+URL, local PI endpoint and connector directory. It does not install a global PI
+extension or take over already running terminal processes. See
+[local setup](LOCAL-START.md) for session discovery and terminal attachment, or
+[managed services](SERVICE.md) for persistent host startup.
+
+## Sessions and history
+
+- The connector registers an existing native TUI owner. Dashboard actions go to
+  that owner rather than starting another PI process for the same live session.
+- Browser-created sessions use PI's native RPC process and native persistence.
+  The console client can attach to that owner; it is a text client, not the full
+  native TUI.
+- Saved sessions are discovered from explicitly configured session roots. Reads
+  are bounded and do not migrate or rewrite PI history. History pages, outlines
+  and image access are available through the adapter's bounded APIs.
+- Continuing saved history is an explicit action with ownership/conflict checks;
+  it is not an automatic side effect of opening a conversation. Do not separately
+  open the same session in an unconnected PI process.
+- **Release RPC to native console** waits for an idle RPC process to exit before
+  returning native `--session` arguments. A shutdown timeout retains ownership
+  and reports failure instead of claiming the session was released.
+
+## Interaction and remaining limits
+
+RPC input, confirmation, selection and editor questions can be answered in the
+browser or console. Questions belonging to a native TUI must still be answered
+in that terminal. Native custom terminal components are not rendered as browser
+components, and the full native TUI cannot attach as a live client to an RPC
+owner.
+
+The adapter rejects duplicate registered owners and coordinates its own resume
+requests. It cannot impose a system-wide writer lock on unrelated, unmodified
+PI processes. Workspace roots constrain new RPC sessions; they are not a sandbox
+for a terminal process that the same OS user has already started elsewhere.
+
+Live transport depends on the selected interface and peer capabilities. The
+workspace uses pushed deltas with sequence/epoch recovery when supported; its
+HTTP fallback checks revisions every 10 seconds by default. The separate Local
+PI panel uses SSE. A compatibility polling mode in the older PI panel still
+uses a 1.5-second interval while the page is visible; that is not the transport
+of every dashboard conversation.
+
+An accepted prompt is not a durable Hayate queue or an exactly-once execution
+guarantee. Productive requests are not silently resent after an uncertain
+connection failure. Check the owning session before submitting again.
+
+## Validate an installation
+
+Run `npm run build`, `npm test` and `npm run test:browser`. Native acceptance tests
+are opt-in and require a compatible local PI installation:
 
 ```sh
-node pi-adapter/console.mjs list
-node pi-adapter/console.mjs SESSION_ID
+PI_WEBUI_NATIVE_TEST=1 node --test test/pi-native.test.mjs
+PI_WEBUI_NATIVE_TEST=1 PI_WEBUI_BROWSER_NATIVE_TEST=1 \
+node --test test/pi-tui-native.test.mjs
 ```
 
-`/stop`, `/steer TEXT`, `/followup TEXT`, `/quit` are console-client commands. Productive requests are not automatically retried after uncertainty.
-
-## Security and functional limits — do not mistake for completion
-
-- Local same-OS-user agent control; not safe for untrusted local users/processes. No network PI exposure.
-- TUI owners are opt-in via private directory; root allowlist currently constrains RPC creation, not registered TUI cwd.
-- Duplicate socket owners rejected, but an independent PI process not loading this connector can still resume files. There is **no system-wide PI writer lock** yet. An idle persisted adapter-owned RPC session can explicitly be released: the adapter waits for process exit, then returns native `--session` arguments. This does not prevent unrelated unmodified PI processes opening the file independently.
-- Full native TUI attachment to a running RPC owner is not implemented. The console text client is a separate supported presentation path.
-- Inactive-session read-only catalog is implemented; safe inactive resume/global writer coordination, native version negotiation, rich tool rendering and model selection remain outstanding.
-- RPC select/confirm/input/editor dialogs now accept browser responses, with first-answer-wins validation and timeout checks. Console RPC-dialog answers use `/answer ID VALUE` (yes/no for confirm, option number for select) and `/cancel ID`. TUI browser dialog arbitration remains outstanding; TUI questions must still be answered in their owning native terminal.
-- Prompt acceptance is not a durable Hayate queue or exactly-once guarantee. UI currently reports uncertainty instead of automatically resending.
-- Active branch transcript is projected from parent links; underlying storage stays native PI. No migration/import of user sessions.
-- Real-browser fixture integration now covers Hayate remaining available alongside PI creation, transcript, prompt, live streaming and stop. A real isolated native TUI/PTY test now verifies registration, prompt submission, streamed response and persisted assistant history using an exclusively loopback test provider, plus snapshot, rename and abort. The opt-in `PI_WEBUI_BROWSER_NATIVE_TEST=1` now covers real Chromium → dashboard → adapter → actual PI TUI → local fixture provider → browser response. Browser dialog tests cover input, decline and draft retention. Further fault-path hardening and TUI dialog arbitration remain required.
-- RPC shutdown now waits for actual child exit. Timeout explicitly retains ownership and reports failure instead of claiming successful shutdown.
-
-## Tests executed
-
-`npm run build`; `npm test`; `PI_WEBUI_NATIVE_TEST=1 node --test test/pi-native.test.mjs` (offline, isolated PI agent home and session root, no model requests). Socket and connector tests use actual Unix IPC with mocked PI API; console test uses actual HTTP/SSE with a fake owner; native RPC test starts installed PI. Run the full native browser path with `PI_WEBUI_NATIVE_TEST=1 PI_WEBUI_BROWSER_NATIVE_TEST=1 PLAYWRIGHT_BROWSERS_PATH="$PWD/.cache/playwright" node --test test/pi-tui-native.test.mjs`. The native RPC test also persists a conversation using a loopback fixture, waits for process exit and reopens the same session ID/history in a second real PI RPC process. This proves persistence/reopen, not native TUI ownership locking or the complete HTTP-release-to-TUI path.
+These tests use isolated session storage and a local fixture model provider.
+They do not enroll a production host or grant remote access. After installation,
+verify connector registration, an explicit send/stop, history continuation,
+revocation and reconnect on the actual target host.

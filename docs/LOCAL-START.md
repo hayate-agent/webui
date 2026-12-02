@@ -46,10 +46,19 @@ This attaches to the same live owner, not another runtime. Commands: `/stop`, `/
 
 To resume in the native PI TUI instead, use **Release RPC to native console** on an idle persisted session. The old process must actually exit before the UI returns structured `--session` arguments. This is a manual handoff, not a systemwide file lock.
 
-## Delivered and remaining boundaries
+## Capabilities and access boundaries
 
-Working and tested: unified fixed routing, live native TUI text prompt/streaming, new RPC conversations, native persistence/reopen, console text attach, RPC question answers in browser/console, read-only historical catalog, same-origin loopback checks and orderly shutdown.
+The local connection supports terminal-owned prompt/streaming, new RPC
+conversations, native persistence, console text attachment, RPC question answers,
+bounded historical discovery and orderly shutdown. The history API provides
+pages and outlines; continuing saved history requires an explicit action and
+ownership checks.
 
-Not complete: browser answers to native TUI-only dialogs, global protection against independent PI writers, native TUI acting as live RPC client, complete large-history pagination (catalog is deliberately bounded), model-management UI. Native custom terminal components are not rendered in browser. This local build is not a network/multiuser deployment.
+Native TUI-only questions remain terminal-owned. The connector does not provide
+a system-wide lock against unrelated PI writers or turn the native TUI into a
+live RPC client. Custom terminal components are not rendered in the browser.
 
-The current independent-review prefilter is blocked by a false positive on an existing authorization-variable forwarding expression; this is not a claim of a current final review PASS. No commit, push, deployment or global activation is implied by this document.
+This launcher is a same-user local setup, not a network authentication service.
+For remote use, enroll the host through the [central AgentLink connection](CENTRAL-PI.md)
+instead of exposing the loopback adapter. See [PI capabilities and limits](PI-ADAPTER.md)
+for the differences between the local panel and central workspace.

@@ -32,11 +32,11 @@ const backend = createServer(async (req, res) => {
  if (req.url === '/api/workspace/agents/pi-host/request') {
   let raw = ''; for await (const chunk of req) raw += chunk;
   const { capability, input } = JSON.parse(raw);
-  if (capability === 'projects') return out({ projects: [], features: ['pi-live-v1'] });
+  if (capability === 'projects') return out({ projects: [], features: ['pi-host-v1', 'pi-live-v1'] });
   if (capability === 'activity') return out({ streams: [] });
   if (capability === 'streams' && input.action === 'fork-eligibility') return out(eligible ? { eligible: true } : { eligible: false, reason: 'Wait for the original session to become idle before forking' });
   if (capability === 'streams' && input.action === 'fork') { forks.push(input); if (failForks-- > 0) { res.statusCode = 503; return out({ error: 'The agent is not connected right now; nothing was sent.' }); } return out({ id: 'forked', title: 'Existing PI conversation · Fork', projectId: null, text: 'Question number 230 (from PI)' }); }
-  if (capability === 'streams') return out({ streams: [{ id: 'old', title: 'Existing PI conversation', projectId: null }, ...(forks.length ? [{ id: 'forked', title: 'Existing PI conversation · Fork', projectId: null }] : [])], features: ['pi-live-v1', 'standalone-chats', 'idempotent-stream-create', 'chat-fork-v1', 'fork-eligibility-v1', 'fork-from-message-v1'] });
+  if (capability === 'streams') return out({ streams: [{ id: 'old', title: 'Existing PI conversation', projectId: null }, ...(forks.length ? [{ id: 'forked', title: 'Existing PI conversation · Fork', projectId: null }] : [])], features: ['pi-host-v1', 'pi-live-v1', 'standalone-chats', 'idempotent-stream-create', 'chat-fork-v1', 'fork-eligibility-v1', 'fork-from-message-v1'] });
   if (input.action === 'pi' && input.route?.startsWith('/api/pi/dirs')) return out(input.route === '/api/pi/dirs' ? { roots: ['/fixture'] } : { directory: '/fixture', parent: null, entries: [] });
   if (input.action === 'pi' && input.route === '/api/pi/sessions') return out({ roots: ['/fixture'], sessions: [] });
   if (input.action === 'read' && input.streamId === 'forked') return out({ id: 'forked', title: 'Existing PI conversation · Fork', busy: false, messages: Array.from({ length: 23 }, (_, i) => mk(i)).slice(0, 23), before: null });

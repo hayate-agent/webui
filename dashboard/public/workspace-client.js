@@ -1,6 +1,7 @@
 import { openActionMenu } from './ui/menu.jsx';
 import { openWorkspaceDialog } from './ui/dialog.jsx';
 import { pickDirectory } from './dir-picker.js';
+import { canChooseDirectory, canControlTurn, canCreateDirectory, directoryRequest, makeDirectoryRequest, stopRequest } from './agent-kind.js';
 import { createComposer } from './ui/composer.jsx';
 import { createMediaDrafts, uploadImageChunks } from './media-drafts.js';
 import { renderChatMessage, renderLiveThinking, renderLiveTool, tickElapsed } from './ui/message.jsx';
@@ -8,24 +9,39 @@ import { setupMobileNavigation } from './mobile-nav.js';
 import { createSessionCard } from './ui/session-card.jsx';
 import { settleReceipts } from './receipts.js';
 import { renderContextMeter } from './ui/context-meter.jsx';
+import { openModelPicker } from './ui/model-picker.jsx';
 import { rowButtonClass, headingButtonClass, iconButtonClass, actionRowClass, disclosureClass } from './ui/button-class.js';
 import { styleControl, styleAlert } from './ui/control-class.js';
 import { createAccountMenu } from './account-menu.js';
 // Optional frontend projection. No project/agent/secret domain state is stored here.
 import { createLiveTransport } from './live-transport.js';
-import { discoverAgent, mergeSnapshot } from './agent-discovery.js';
+import { discoverAgent, mergeSnapshot, keepKnown, failedSnapshot } from './agent-discovery.js';
+import { watchReload } from './reload-watch.js';
 import { createHistoryViewport } from './history-viewport.js';
 import { openMyMessages } from './my-messages.js';
+import { createTimelineRail } from './timeline-rail.js';
+import { createPinnedMessage } from './pinned-message.js';
+import { pinKey, pinnedOf, unpinnedOf, dropBefore, movePatch, stepPatch } from './pin-order.js';
+import { createWorkPanel, WORK_FEATURE, ORDER_FEATURE, ORDER_ASK } from './work-panel.js';
+import { renderOrders, ORDERS_FEATURE } from './orders-view.js';
+import { renderWorkDetail } from './work-detail.js';
+import { sharedLayout } from './layout-state.js';
+import { renderRunList } from './work-history.js';
+import { createResumeBar, RESUME_FEATURE, RESUME_REFUSALS, SEND_REFUSALS } from './resume-bar.js';
 import { createRefreshHealth } from './refresh-health.js';
-import { createStreamState } from './stream-state.js';
+import { createStreamState, visibleLiveText } from './stream-state.js';
 import { createCommandChannel } from './command-channel.js';
-import { appendNewer, prependOlder } from './history-window.js';
+import { appendNewer, prependOlder, chronological } from './history-window.js';
+import { mergeOutline, loadedOutline } from './rail-marks.js';
 import { createChatCache } from './chat-cache.js';
 import { confirmAction } from './ui/confirm-dialog.jsx';
 import { createSelect } from './ui/select.jsx';
+import { createTransientNotice } from './transient-notice.js';
+import { SORTS, sortSessions } from './session-sort.js';
 import { createNavigation } from './navigation.js';
 import { createImageLoader, hydrateImages } from './image-loader.js';
 import { withDashboardContext } from './dashboard-context.js';
+import { createDashboardStage, dashboardChip } from './dashboard-stage.js';
 import { preferences } from './preferences.js';
 import { openAppearance } from './appearance.js';
 export { discoverAgent };
@@ -44,22 +60,47 @@ export async function mountWorkspace({ request, notice, markdown }) {
   let state, projectId, streamId, events, visible = false;
   let remoteSelection, remoteRefreshing = false, browsingAgent, resyncStream = false;
   let localHistory;
-  const clearLocalHistory = () => { if (localHistory) imageLoader.clear(); localHistory?.viewport.destroy(); localHistory = undefined; };
+  // The dashboard of the shown chat sits above the history; openui blocks inside the history are chips that point to it.
+  const layout = sharedLayout();
+  const stage = createDashboardStage({ markdown: text => markdown(text), layout });
+  layout.onChange(() => stage.refresh());
+  const chatMarkdown = text => markdown(text, { chip: source => dashboardChip(stage, source) });
+  // The answer being written counts for the dashboard as soon as a block in it is complete (not only when the answer ends).
+  const withLive = (messages, raw) => { const text = visibleLiveText(raw); return text ? [...messages, { id: 'live-answer', role: 'assistant', text, live: true }] : messages; };
+  const stageChat = selection => ({ key: `${selection.agentId}:${selection.streamId}`, context: { agentId: selection.agentId, streamId: selection.streamId, request: (capability, input) => peerRequest(selection.agentId, capability, input), startChat: task => startTaskChat(selection, task) } });
+  const clearLocalHistory = () => { if (localHistory) imageLoader.clear(); localHistory?.viewport.destroy(); localHistory = undefined; stage.update([], {}); };
   // A conversation on this dashboard's OWN agent (no agentId) reads images through its own GET route;
   // a registered agent uses the relay read path. Both return the same bounded chunk shape.
   const imageLoader = createImageLoader({ fetchChunk: (chunk, scope) => scope.agentId
     ? peerRequest(scope.agentId, 'messages', { action: 'image-read', streamId: scope.streamId, ...chunk })
     : request(`/api/workspace/streams/${encodeURIComponent(scope.streamId)}/image?${new URLSearchParams({ message: chunk.messageId, index: String(chunk.index), offset: String(chunk.offset) })}`) });
-  const clearRemote = () => { imageLoader.clear(); remoteSelection?.viewport?.destroy(); remoteSelection = undefined; clearLocalHistory(); connectionStatus.hidden = true; meterSlot?.replaceChildren(); };
+  // Tools for generated dashboards on this dashboard's OWN agent: reads poll over GET, everything else is a POST.
+  const localToolRequest = (capability, input) => {
+    if (capability !== 'messages' || input.action !== 'dashboard-tools') return Promise.reject(new Error('Unsupported dashboard request'));
+    const read = input.op === 'list' || input.op === 'call' && input.readOnly === true;
+    return read ? request(`/api/workspace/dashboard-tools?${new URLSearchParams({ input: JSON.stringify(input) })}`) : request('/api/workspace/dashboard-tools', input);
+  };
+  const clearRemote = () => { workPanel.open(undefined); resumeBar.show(false); imageLoader.clear(); remoteSelection?.viewport?.destroy(); remoteSelection = undefined; clearLocalHistory(); connectionStatus.hidden = true; meterSlot?.replaceChildren(); };
   let agentRoster = [], navigationRevision = 0, peerState, sending = false, management = false;
   const newest = (a, b) => (b.updatedAt ?? b.createdAt ?? 0) - (a.updatedAt ?? a.createdAt ?? 0) || a.id.localeCompare(b.id);
   const remoteProjects = new Map(), agentSnapshots = new Map();
   const chatCache = createChatCache();
   // Hidden items are a per-operator preference stored on the server (see preferences.js), so every browser shows the same sidebar.
   let hiddenAgents = new Set(preferences.value.hidden);
-  preferences.onChange(value => { if (value.hidden.length !== hiddenAgents.size || value.hidden.some(key => !hiddenAgents.has(key))) { hiddenAgents = new Set(value.hidden); renderTree(); } });
+  preferences.onChange(value => { if (value.hidden.length !== hiddenAgents.size || value.hidden.some(key => !hiddenAgents.has(key))) hiddenAgents = new Set(value.hidden); renderTree(); });
   // One preference set for three levels. Agent ids are stored unchanged (older
   // browsers keep working); projects and chats are `project:<agent>:<id>` / `chat:<agent>:<id>`.
+  // Pinned chats stand at the top of their agent's list, in the operator's order (kept on the server like the hidden items).
+  const pinnedKeys = () => preferences.value.pinned ?? [];
+  const isPinned = (agentId, id) => pinnedKeys().includes(pinKey(agentId, id));
+  const savePins = patch => preferences.update(patch).catch(error => notice(`Pinned chats could not be saved: ${error.message}`));
+  // Menu entries of a chat: pin / unpin, and for a pinned one a step up or down (the keyboard way to reorder).
+  function pinItems(stream, agentId) {
+    const key = pinKey(agentId, stream.id), list = pinnedKeys();
+    if (!list.includes(key)) return [['Pin to top', () => savePins({ pin: [key] })]];
+    const up = stepPatch(list, key, -1), down = stepPatch(list, key, 1);
+    return [['Unpin', () => savePins({ unpin: [key] })], ...(up ? [['Move pin up', () => savePins(up)]] : []), ...(down ? [['Move pin down', () => savePins(down)]] : [])];
+  }
   const hideKey = (kind, agentId, id) => `${kind}:${agentId ?? 'local'}:${id}`;
   const isHidden = (kind, agentId, id) => hiddenAgents.has(hideKey(kind, agentId, id));
   function setAgentHidden(id, hidden) {
@@ -73,7 +114,8 @@ export async function mountWorkspace({ request, notice, markdown }) {
   // opId (one server ledger). Older backends keep the plain POST.
   let commands;
   const peerRequest = (agentId, capability, input) => {
-    const read = ['list', 'read', 'resolve', 'submission-status', 'fork-eligibility', 'changes', 'image-read'].includes(input.action) || input.action === 'pi-chats' && ['list', 'preview'].includes(input.operation);
+    const read = ['list', 'read', 'resolve', 'submission-status', 'fork-eligibility', 'changes', 'image-read', 'outline', 'around', 'work', 'work-step', 'models', 'directories'].includes(input.action) || input.action === 'pi-chats' && ['list', 'preview'].includes(input.operation)
+      || input.action === 'dashboard-tools' && (input.op === 'list' || input.op === 'call' && input.readOnly === true);
     if (read && capabilities['browser-live-v1'] === 1) return request(`/api/workspace/agents/${agentId}/read?${new URLSearchParams({ capability, input: JSON.stringify(input) })}`);
     if (capabilities['browser-commands-v1'] === 1) {
       commands ??= createCommandChannel({ serverOffsetMs, transport: { command: () => false }, post: frame => request(`/api/workspace/agents/${frame.agentId}/request`, { opId: frame.opId, capability: frame.capability, input: frame.input }) });
@@ -95,9 +137,24 @@ export async function mountWorkspace({ request, notice, markdown }) {
   const headingControls = node('div', undefined, 'chat-heading-controls'); headingControls.append(agentLabel, projectLabel, myMessages, menu);
   const accountMenu = createAccountMenu(message => notice(message)); if (accountMenu) headingControls.append(accountMenu);
   heading.append(headingIdentity, headingControls);
+  // The conversation list on the left can be folded away (wide screens; narrow screens have their drawer): a button at the start of the header.
+  const sideToggle = button('', () => layout.setSideCollapsed(!layout.sideCollapsed())); sideToggle.classList.add('side-toggle');
+  const syncSide = () => {
+    const folded = layout.sideCollapsed(); document.body.toggleAttribute('data-side-collapsed', folded);
+    sideToggle.setAttribute('aria-expanded', String(!folded)); sideToggle.setAttribute('aria-controls', 'conversation-drawer');
+    sideToggle.setAttribute('aria-label', folded ? 'Show the conversation list' : 'Hide the conversation list'); sideToggle.title = sideToggle.getAttribute('aria-label');
+    sideToggle.textContent = folded ? '»' : '«';
+  };
+  layout.onChange(syncSide); heading.prepend(sideToggle); syncSide();
   projectPicker.onchange = run(() => selectProject(projectPicker.value || undefined));
   const errorBox = styleAlert(node('p', '', 'workspace-error')); errorBox.setAttribute('role', 'alert'); errorBox.hidden = true;
-  const legacyNotice = notice; notice = message => { legacyNotice(message); errorBox.textContent = message ?? ''; errorBox.hidden = !message; };
+  // Hints that do not block go away by themselves (and stay while the pointer is on them); a STATUS that ends on its own
+  // (connection lost, reload running) is `sticky` and ends when its cause ends.
+  const legacyNotice = notice;
+  const transient = createTransientNotice({ apply: message => { legacyNotice(message); errorBox.textContent = message; errorBox.hidden = !message; } });
+  notice = (message, options) => transient.show(message ?? '', options);
+  errorBox.addEventListener('pointerenter', () => transient.hold()); errorBox.addEventListener('pointerleave', () => transient.release());
+  errorBox.addEventListener('focusin', () => transient.hold()); errorBox.addEventListener('focusout', () => transient.release());
   const body = node('section', undefined, 'workspace-content');
   const { host: composerHost, composer, input, send, piMode, piStop, attach, files, attachments } = createComposer();
   const mediaDrafts = createMediaDrafts();
@@ -168,17 +225,95 @@ export async function mountWorkspace({ request, notice, markdown }) {
   }
   piStop.onclick = run(async () => {
     if (!remoteSelection) return;
-    await peerRequest(remoteSelection.agentId, 'messages', { action: 'pi', route: `/api/pi/sessions/${remoteSelection.streamId}/abort`, body: {} });
+    await peerRequest(remoteSelection.agentId, ...stopRequest(agentSnapshots.get(remoteSelection.agentId)?.features ?? agentRoster.find(item => item.id === remoteSelection.agentId)?.features, remoteSelection.streamId));
     await showRemote(remoteSelection);
   });
-  panel.append(heading, errorBox, body, composerHost);
+  // The chat area: the scrolling history plus, at its right edge, the rail of the messages I sent.
+  const chatArea = node('div', undefined, 'workspace-chat-area');
+  // The rail shows the sent messages of the WHOLE chat: the agent's outline (all of them, with their place in the chat),
+  // plus anything loaded that the outline does not know yet. Agents without an outline fall back to what is loaded.
+  const activeHistory = () => {
+    const selection = remoteSelection;
+    if (selection?.viewport?.element.isConnected && selection.history) {
+      const loaded = chronological(selection.history), merged = mergeOutline(selection.outline, loaded);
+      return { ...merged, loaded, viewport: selection.viewport, tail: !selection.detached };
+    }
+    // The snapshot in state.streams carries no messages: the local chat keeps the ones it was drawn with.
+    if (localHistory?.viewport.element.isConnected) { const loaded = localHistory.messages ?? []; return { ...loadedOutline(loaded), loaded, viewport: localHistory.viewport }; }
+    return undefined;
+  };
+  // Outline of the whole chat from the agent (feature `timeline-outline-v1`). Agents without it: the rail shows what is loaded.
+  function loadOutline(selection) {
+    // Only agents that announce it are asked; the others show what is loaded.
+    if (selection.outlineLoading || !(agentSnapshots.get(selection.agentId)?.features ?? agentRoster.find(item => item.id === selection.agentId)?.features ?? []).includes('timeline-outline-v1')) return;
+    selection.outlineLoading = true;
+    peerRequest(selection.agentId, 'messages', { action: 'outline', streamId: selection.streamId })
+      .then(outline => { if (outline && Array.isArray(outline.marks)) { selection.outline = outline; selection.outlineAt = Date.now(); } })
+      .catch(() => { selection.outlineAt = Date.now(); })
+      .finally(() => { selection.outlineLoading = false; if (remoteSelection === selection) rail.refresh(), pinned.refresh(); });
+  }
+  // Click on a circle: scroll there; if that message is not loaded, load the window around it from the agent first.
+  async function jumpToMessage(id) {
+    const current = activeHistory(); if (!current) return;
+    if (current.viewport.scrollToMessage(id)) return;
+    const selection = remoteSelection;
+    if (!selection?.viewport) { notice('That message is not loaded any more. Use "Load earlier messages".'); return; }
+    try {
+      const page = await peerRequest(selection.agentId, 'messages', { action: 'around', streamId: selection.streamId, messageId: id });
+      if (remoteSelection !== selection || !Array.isArray(page?.messages)) return;
+      selection.history = page.messages; selection.before = page.before ?? undefined; selection.detached = page.newer === true; selection.signature = undefined;
+      await showRemote(selection, true);
+      if (!selection.viewport.scrollToMessage(id)) notice('That message could not be shown.');
+    } catch (error) { notice(error.message); }
+  }
+  const rail = createTimelineRail({ scroller: body, source: activeHistory, jump: jumpToMessage });
+  // The newest message I sent floats at the top of the chat while it is out of view (same source as the rail).
+  const pinned = createPinnedMessage({ scroller: body, source: activeHistory, jump: jumpToMessage });
+  chatArea.append(body, rail.element, pinned.element);
+  // The dashboard of a chat stands NEXT to the chat (wide screens) or above it (narrow ones): the chat column keeps its own composer.
+  const split = node('div', undefined, 'workspace-split'), chatColumn = node('div', undefined, 'workspace-chat-column');
+  // The agent's work (steps, router and subagent runs) stands to the RIGHT of the chat; it only exists for agents that announce `work-list-v1`.
+  const workPanel = createWorkPanel({
+    layout: { get: key => layout.panelCollapsed(key), set: (key, flag) => layout.setPanelCollapsed(key, flag) },
+    // The agent's OWN dashboard (agent id `local`) announces its work routes in the capabilities of its dashboard API; a relayed agent announces `work-list-v1`.
+    supported: key => { const [agentId] = String(key ?? '').split('\u0000'); return agentId === 'local' ? capabilities['local-work-v1'] === 1 : (agentSnapshots.get(agentId)?.features ?? agentRoster.find(item => item.id === agentId)?.features ?? []).includes(WORK_FEATURE); },
+    fetchWork: key => { const [agentId, id] = key.split('\u0000'); return agentId === 'local' ? request(`/api/workspace/streams/${encodeURIComponent(id)}/work`) : peerRequest(agentId, 'messages', { action: 'work', streamId: id }); },
+    // Start / Stop of one operator order (neutral feature `order-control-v1`): the agent sends its own `/orders start|stop` as the operator.
+    canControlOrders: key => { const [agentId] = String(key ?? '').split('\u0000'); return (agentSnapshots.get(agentId)?.features ?? agentRoster.find(item => item.id === agentId)?.features ?? []).includes(ORDER_FEATURE); },
+    // Stop of the running turn from its card: the same request as the composer's Stop, for every agent that can stop turns.
+    canStopTurn: key => { const [agentId] = String(key ?? '').split('\u0000'); return canControlTurn(agentSnapshots.get(agentId)?.features ?? agentRoster.find(item => item.id === agentId)?.features); },
+    stopTurn: async key => { const [agentId, id] = key.split('\u0000'); await peerRequest(agentId, ...stopRequest(agentSnapshots.get(agentId)?.features ?? agentRoster.find(item => item.id === agentId)?.features, id)); },
+    controlOrder: (key, orderId, op) => { const [agentId, id] = key.split('\u0000'); return peerRequest(agentId, 'messages', { action: 'order', streamId: id, orderId, op }); },
+    // "+N older": every finished run the agent still lists, newest first; a click opens that run.
+    showOlder: (records, pick) => { const content = openWorkspaceDialog('Finished runs', root => renderRunList(root, records, record => { content.close(); pick(record); })); },
+    confirmOrder: (record, action) => confirmAction({ title: 'Close order', message: ORDER_ASK[action], confirmLabel: 'Close order', destructive: true }),
+    // A click on a run opens everything the narrow column leaves out; every poll refreshes it while it is open.
+    showDetail: (record, closed) => {
+      const [agentId, chatId] = String(workPanel.state.key ?? '').split('\u0000');
+      const features = agentSnapshots.get(agentId)?.features ?? agentRoster.find(item => item.id === agentId)?.features ?? [];
+      const options = agentId === 'local'
+        ? (capabilities['local-work-step-v1'] === 1 ? { loadStep: (run, step) => request(`/api/workspace/streams/${encodeURIComponent(chatId)}/work-step?${new URLSearchParams({ run: run.id, call: step.id })}`) } : {})
+        : features.includes('work-step-v1') ? { loadStep: (run, step) => peerRequest(agentId, 'messages', { action: 'work-step', streamId: chatId, runId: run.id, callId: step.id }) } : {};
+      const content = openWorkspaceDialog('Run details', root => renderWorkDetail(root, record, options));
+      const close = content.close; content.close = () => { close(); closed(); };
+      return { close: () => content.close(), update: next => { if (content.open) renderWorkDetail(content, next, options); } };
+    },
+  });
+  // A saved PI session is continued with one button (its composer is locked until a PI process has it open).
+  const resumeBar = createResumeBar({ resume: async ({ agentId, streamId: saved }) => {
+    const live = await peerRequest(agentId, 'streams', { action: 'resume', streamId: saved, acknowledged: true });
+    if (live?.refused) throw Error(RESUME_REFUSALS[live.refused] ?? RESUME_REFUSALS.default);
+    await showAgentStreams(agentId); await selectRemote(agentId, live.id);
+  } });
+  chatColumn.append(chatArea, resumeBar.element, composerHost); split.append(stage.element, chatColumn, workPanel.element);
+  panel.append(heading, errorBox, split);
   const legacyMain = document.querySelector('main'); legacyMain.after(panel);
   setupMobileNavigation([heading, legacyMain.querySelector('header')]);
   const tree = node('nav', undefined, 'workspace-tree'); tree.hidden = true; tree.setAttribute('aria-label', 'Projects and streams'); $('chats').after(tree);
   async function showWorkspace(value) {
     visible = value; legacyMain.hidden = visible; panel.hidden = !visible; tree.hidden = !visible; $('chats').hidden = visible;
     if (visible) { await refresh(); beginEvents(); }
-    else { events?.close(); agentPicker.value = 'local'; }
+    else { events?.close(); clearTimeout(eventsRetry); agentPicker.value = 'local'; }
   }
   $('new').textContent = '＋ New chat';
   $('new').onclick = run(async () => { management = false; navigationRevision++; streamId = undefined; clearRemote(); projectId = undefined; browsingAgent = undefined; peerState = undefined; navigation.show({ kind: 'home' }); renderTree(); renderTargets(); renderDashboard(); beginEvents(); input.focus(); });
@@ -195,6 +330,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
       await selectProject(route.id);
     }
   } });
+  let rediscoverTimer; const REDISCOVER_MS = 20000;
   async function refreshAgents() {
     if (capabilities['agent-hub'] === 1) agentRoster = (await request('/api/workspace/agents')).agents;
     agentPicker.setOptions([{ value: 'local', label: capabilities['local-agent'] === false ? 'Choose an agent' : state.agent, disabled: capabilities['local-agent'] === false }, ...agentRoster.map(agent => ({ value: agent.id, label: agent.name }))]);
@@ -204,13 +340,16 @@ export async function mountWorkspace({ request, notice, markdown }) {
       while (index < agentRoster.length) {
         const agent = agentRoster[index++];
         try {
-          const snapshot = await discoverAgent((capability, input) => peerRequest(agent.id, capability, input));
+          const snapshot = keepKnown(agentSnapshots.get(agent.id), await discoverAgent((capability, input) => peerRequest(agent.id, capability, input)));
           agent.features = snapshot.features ?? [];
           agentSnapshots.set(agent.id, snapshot);
-        } catch { agentSnapshots.set(agent.id, { projects: [], streams: [], unavailable: true }); }
+        } catch { const previous = agentSnapshots.get(agent.id); agentSnapshots.set(agent.id, failedSnapshot(previous)); agent.features = previous?.features ?? agent.features ?? []; }
       }
     }));
     renderTree();
+    // An agent that did not answer (load, restart) is asked again, so its panels come back without a page reload.
+    clearTimeout(rediscoverTimer);
+    if (agentRoster.some(agent => agentSnapshots.get(agent.id)?.unavailable || agentSnapshots.get(agent.id)?.incomplete)) rediscoverTimer = setTimeout(() => { if (!document.hidden) void refreshAgents().catch(() => {}); else rediscoverTimer = setTimeout(() => void refreshAgents().catch(() => {}), REDISCOVER_MS); }, REDISCOVER_MS);
   }
   agentPicker.onchange = run(async () => {
     management = false; navigationRevision++;
@@ -230,8 +369,8 @@ export async function mountWorkspace({ request, notice, markdown }) {
     const agent = agentRoster.find(agent => agent.id === id);
     const [snapshot, projects] = await Promise.all([peerRequest(id, 'streams', { action: 'list' }), peerRequest(id, 'projects', { action: 'list' })]);
     if (revision !== navigationRevision) return;
-    if (agent) agent.features = Array.isArray(snapshot.features) ? snapshot.features : [];
-    const projection = { ...snapshot, projects: projects.projects ?? [] };
+    if (agent) agent.features = keepKnown(agentSnapshots.get(id) ?? { features: agent.features }, snapshot).features ?? [];
+    const projection = { ...snapshot, ...(agent ? { features: agent.features } : {}), projects: projects.projects ?? [] };
     agentSnapshots.set(id, projection);
     if (browsingAgent === id) peerState = projection;
     renderTree(); renderTargets();
@@ -239,11 +378,13 @@ export async function mountWorkspace({ request, notice, markdown }) {
   }
   async function refresh() { state = await request('/api/workspace/state'); render(); }
   async function change(kind, id, patch) { await request(`/api/workspace/${kind}/${id}`, patch); await refresh(); }
+  let eventsRetry, eventsDelay = 1000;
   function beginEvents() {
-    events?.close();
+    events?.close(); clearTimeout(eventsRetry);
     const current = events = new EventSource(`/api/workspace/events${streamId ? `?stream=${encodeURIComponent(streamId)}` : ''}`);
     const interrupted = 'Workspace connection interrupted; reconnecting without resubmitting work.';
     const recovered = () => {
+      eventsDelay = 1000;
       if (events === current && errorBox.textContent === interrupted) notice('');
     };
     current.onopen = recovered;
@@ -256,12 +397,19 @@ export async function mountWorkspace({ request, notice, markdown }) {
       if (streamId && next.conversation?.id === streamId) renderConversation(next.conversation);
       else if (!streamId) renderDashboard();
     };
-    current.onerror = () => { if (visible && events === current) notice(interrupted); };
+    // A browser reconnects by itself only after a stream that ended. An ANSWER it refuses (502/503 while the dashboard restarts,
+    // 401, a proxy page) closes the EventSource for good (readyState CLOSED) and the notice would stay forever although everything
+    // else works. So connect again ourselves, with growing pauses; the notice goes when the stream is back.
+    current.onerror = () => {
+      if (!visible || events !== current) return;
+      notice(interrupted, { sticky: true });
+      if (current.readyState === EventSource.CLOSED) { clearTimeout(eventsRetry); eventsRetry = setTimeout(() => { if (visible && events === current) beginEvents(); }, eventsDelay); eventsDelay = Math.min(eventsDelay * 2, 15000); }
+    };
   }
   let treeSignature;
   let treeRevealed = false;
   function renderTree() {
-    const signature = JSON.stringify({ state, hiddenAgents: [...hiddenAgents], agents: agentRoster, snapshots: [...agentSnapshots], query: $('search').value, projectId, streamId, remoteSelection: remoteSelection && { agentId: remoteSelection.agentId, streamId: remoteSelection.streamId }, browsingAgent });
+    const signature = JSON.stringify({ state, hiddenAgents: [...hiddenAgents], pinned: pinnedKeys(), agents: agentRoster, snapshots: [...agentSnapshots], query: $('search').value, projectId, streamId, remoteSelection: remoteSelection && { agentId: remoteSelection.agentId, streamId: remoteSelection.streamId }, browsingAgent });
     if (signature === treeSignature) return;
     treeSignature = signature;
     const scrollTop = tree.scrollTop, scrollLeft = tree.scrollLeft;
@@ -294,6 +442,24 @@ export async function mountWorkspace({ request, notice, markdown }) {
       }
     }
   }
+  // All open orders of one agent in one place (neutral feature `orders-list-v1`): stop, start or finish each one, or open its chat.
+  function openOrders(agentId, name) {
+    const content = openWorkspaceDialog(`Orders · ${name}`, root => { root.classList.add('orders-view'); });
+    const load = () => peerRequest(agentId, 'streams', { action: 'orders' });
+    const draw = async () => {
+      if (!content.open) return;
+      let data; try { data = await load(); } catch { data = undefined; }
+      if (!content.open) return;
+      renderOrders(content, data, {
+        control: (order, op) => peerRequest(agentId, 'messages', { action: 'order', streamId: order.streamId, orderId: order.orderId, op }),
+        confirm: (order, action) => confirmAction({ title: 'Close order', message: ORDER_ASK[action], confirmLabel: 'Close order', destructive: true }),
+        openChat: order => { content.close(); void selectRemote(agentId, order.streamId); },
+        refresh: () => draw(),
+      });
+    };
+    void draw();
+    const timer = setInterval(() => { if (!content.open) clearInterval(timer); else if (!document.hidden) void draw(); }, 5000);
+  }
   function renderAgentTree(source, agentId, name) {
     const fragment = node('section', undefined, 'workspace-agent-group'); fragment.dataset.agentId = agentId ?? 'local';
     const choose = () => { agentPicker.value = agentId ?? 'local'; agentPicker.onchange(); };
@@ -302,6 +468,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
     const add = button('+', () => newAgentChat(agentId ?? 'local')); add.setAttribute('aria-label', `New chat with ${name}`); add.title = `New chat with ${name}`;
     const more = button('⋮', event => popup(event, [
       ...(agentId && source.features?.includes('pi-chat-bindings') ? [['Select PI sessions…', () => selectPiSessions(agentId)]] : []),
+      ...(agentId && (agentSnapshots.get(agentId)?.features ?? agentRoster.find(item => item.id === agentId)?.features ?? source.features ?? []).includes(ORDERS_FEATURE) ? [['Orders…', () => openOrders(agentId, name)]] : []),
       ...(agentId ? [['Refresh chats', () => showAgentStreams(agentId)]] : []),
       ...(agentId && agentRoster.find(item => item.id === agentId)?.features?.includes('stream-lifecycle-v1') ? [['Archived / removed chats…', () => restoreRemoteChats(agentId, source)]] : []),
       ['New chat', () => newAgentChat(agentId ?? 'local')],
@@ -315,6 +482,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
     const query = $('search').value.toLocaleLowerCase();
     const streams = source.streams.filter(s => !s.deleted && !s.archived && !isHidden('chat', agentId, s.id) && !isHidden('project', agentId, s.projectId) && !source.projects.some(p => p.id === s.projectId && (p.deleted || p.archived)));
     const matches = stream => stream.title.toLocaleLowerCase().includes(query);
+    const notPinned = stream => !isPinned(agentId, stream.id);
     function row(stream) {
       const element = node('div', undefined, 'workspace-stream-row'); element.dataset.streamId = stream.id;
       const select = button(`${stream.unread ? '● ' : ''}${stream.title}`, () => agentId ? selectRemote(agentId, stream.id) : selectStream(stream.id));
@@ -324,6 +492,15 @@ export async function mountWorkspace({ request, notice, markdown }) {
       element.append(select, more); element.oncontextmenu = event => { event.preventDefault(); if (agentId) remoteStreamMenu(stream, event, agentId, source); else streamMenu(stream, event); };
       element.draggable = !agentId;
       element.ondragstart = event => event.dataTransfer.setData('application/x-hayate-stream', stream.id);
+      if (isPinned(agentId, stream.id)) {
+        element.classList.add('is-pinned'); element.dataset.pinKey = pinKey(agentId, stream.id);
+        const mark = node('span', undefined, 'workspace-pin-mark'); mark.setAttribute('role', 'img'); mark.setAttribute('aria-label', 'Pinned'); mark.title = 'Pinned';
+        select.prepend(mark);
+        // Drag to reorder (mouse/touch-pen): the list of pinned chats of this agent; the drop line shows where it lands.
+        element.draggable = true;
+        element.ondragstart = event => { event.dataTransfer.setData('application/x-hayate-pin', element.dataset.pinKey); event.dataTransfer.effectAllowed = 'move'; element.classList.add('is-dragging'); if (!agentId) event.dataTransfer.setData('application/x-hayate-stream', stream.id); };
+        element.ondragend = () => { element.classList.remove('is-dragging'); for (const line of tree.querySelectorAll('.is-drop-before, .is-drop-last')) line.classList.remove('is-drop-before', 'is-drop-last'); };
+      }
       return element;
     }
     const activity = project => Math.max(project.updatedAt ?? 0, ...streams.filter(s => s.projectId === project.id).map(s => s.updatedAt ?? s.createdAt ?? 0));
@@ -335,7 +512,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
         const details = node('details'); details.dataset.projectId = project.id;
         const key = `workspace.expand.${agentId ?? 'local'}.${project.id}`;
         details.open = !!query || sessionStorage.getItem(key) !== 'false';
-        const members = streams.filter(s => s.projectId === project.id && matches(s)).sort(newest);
+        const members = streams.filter(s => s.projectId === project.id && matches(s) && notPinned(s)).sort(newest);
         const summary = node('summary');
         const label = button(`${members.some(s => s.unread) ? '● ' : ''}${project.title}`, () => { browsingAgent = agentId; peerState = agentId ? source : undefined; return selectProject(project.id); });
         const toggle = button(details.open ? '▾' : '▸', () => {});
@@ -356,11 +533,32 @@ export async function mountWorkspace({ request, notice, markdown }) {
       return group;
     }
     const standalone = node('section', undefined, 'standalone-chats'); standalone.setAttribute('aria-label', 'Chats without project');
-    standalone.append(...streams.filter(s => !projects.some(p => p.id === s.projectId) && matches(s)).sort(newest).map(row));
+    standalone.append(...streams.filter(s => !projects.some(p => p.id === s.projectId) && matches(s) && notPinned(s)).sort(newest).map(row));
     if (!agentId) {
       standalone.ondragover = event => { if (event.dataTransfer.types.includes('application/x-hayate-stream')) event.preventDefault(); };
       standalone.ondrop = run(async event => { event.preventDefault(); await change('streams', event.dataTransfer.getData('application/x-hayate-stream'), { projectId: null }); });
       if (!standalone.childElementCount) standalone.append(node('p', 'Drop a chat here to remove its project.', 'workspace-context'));
+    }
+    // The pinned chats of this agent, first, in the operator's order. They are shown whatever their project (the project list below keeps them too only when not pinned).
+    const pinnedStreams = pinnedOf(pinnedKeys(), agentId, streams.filter(matches));
+    if (pinnedStreams.length) {
+      const section = node('section', undefined, 'workspace-pinned'); section.setAttribute('aria-label', `Pinned chats of ${name}`); section.dataset.agentId = agentId ?? 'local';
+      section.append(...pinnedStreams.map(row));
+      const clear = () => { for (const line of section.querySelectorAll('.is-drop-before, .is-drop-last')) line.classList.remove('is-drop-before', 'is-drop-last'); };
+      const rects = () => [...section.querySelectorAll('.workspace-stream-row')].map(item => { const box = item.getBoundingClientRect(); return { key: item.dataset.pinKey, top: box.top, bottom: box.bottom, element: item }; });
+      section.ondragover = event => {
+        if (!event.dataTransfer.types.includes('application/x-hayate-pin')) return;
+        event.preventDefault(); event.dataTransfer.dropEffect = 'move'; clear();
+        const list = rects(), before = dropBefore(list, event.clientY, section.querySelector('.is-dragging')?.dataset.pinKey);
+        (list.find(item => item.key === before)?.element ?? section.lastElementChild)?.classList.add(before ? 'is-drop-before' : 'is-drop-last');
+      };
+      section.ondragleave = event => { if (!section.contains(event.relatedTarget)) clear(); };
+      section.ondrop = event => {
+        const key = event.dataTransfer.getData('application/x-hayate-pin'); if (!key) return;
+        event.preventDefault(); const before = dropBefore(rects(), event.clientY, key); clear();
+        const patch = movePatch(pinnedKeys(), key, before); if (patch) savePins(patch);
+      };
+      fragment.append(section);
     }
     fragment.append(children(), standalone); return fragment;
   }
@@ -391,13 +589,14 @@ export async function mountWorkspace({ request, notice, markdown }) {
   }
   function renderConversation(stream) {
     headingText.textContent = stream.title;
+    meterSlot.replaceChildren(...(stream.usage ? [renderContextMeter(stream.usage)] : []));
     const previousScrollTop = body.scrollTop;
     const nearBottom = body.scrollHeight - body.scrollTop - body.clientHeight < 70;
     const fragment = document.createDocumentFragment();
     if (localHistory?.id !== stream.id) {
       clearLocalHistory();
       localHistory = { id: stream.id, viewport: createHistoryViewport({ scroller: body, render: message => {
-        const row = renderChatMessage(message, new Set(), markdown);
+        const row = renderChatMessage(message, new Set(), chatMarkdown);
         hydrateImages(row, imageLoader, { agentId: '', streamId: stream.id });
         if (message.accepted === false) row.append(node('small', 'Acceptance unconfirmed'), button('Retry safely', async () => {
           await request(`/api/workspace/streams/${stream.id}/messages`, { id: message.id, text: message.text });
@@ -408,11 +607,12 @@ export async function mountWorkspace({ request, notice, markdown }) {
     }
     fragment.append(localHistory.viewport.element);
     if (stream.activity) {
-      if (stream.activity.text) { const preview = node('article', undefined, 'message assistant'); preview.append(markdown(stream.activity.text)); fragment.append(preview); }
+      if (visibleLiveText(stream.activity.text)) { const preview = node('article', undefined, 'message assistant'); preview.append(chatMarkdown(visibleLiveText(stream.activity.text))); fragment.append(preview); }
       fragment.append(node('p', Object.entries(stream.activity.tools).filter(([, n]) => n).map(([name, n]) => `${name} ×${n}`).join(' · ') || 'Waiting for agent output…', 'workspace-context'));
     }
     body.replaceChildren(fragment);
-    localHistory.viewport.update(stream.messages);
+    localHistory.messages = chronological(stream.messages); localHistory.viewport.update(localHistory.messages); rail.refresh(), pinned.refresh();
+    stage.update(withLive(localHistory.messages, stream.activity?.text), { key: `local:${stream.id}`, context: { agentId: 'local', streamId: stream.id, request: localToolRequest, startChat: task => startLocalTaskChat(stream, task) } });
     body.scrollTop = nearBottom ? body.scrollHeight : previousScrollTop;
     localHistory.viewport.refresh();
     if (stream.unread) run(() => change('streams', stream.id, { read: true }))();
@@ -543,12 +743,19 @@ export async function mountWorkspace({ request, notice, markdown }) {
       connectionStatus.textContent = 'Connection interrupted · retained history is read-only until the owner reconnects. Draft kept; nothing resubmitted.';
     }
     selection.stale = conversation.stale === true;
-    const isPi = agent?.features?.includes('pi-live-v1');
+    const isPi = canControlTurn(agent?.features);
     piMode.hidden = !isPi; piStop.hidden = !isPi;
     input.disabled = conversation.readOnly === true; send.disabled = sending || conversation.readOnly === true;
+    resumeBar.show(conversation.readOnly === true && !conversation.stale && (agentSnapshots.get(selection.agentId)?.features ?? agentRoster.find(item => item.id === selection.agentId)?.features ?? []).includes(RESUME_FEATURE) && String(selection.streamId).startsWith('disk_'), { agentId: selection.agentId, streamId: selection.streamId });
     chatContext.hidden = !isPi;
-    meterSlot.replaceChildren(...(isPi && conversation.usage ? [renderContextMeter(conversation.usage)] : []));
-    if (isPi) chatContext.textContent = conversation.readOnly ? 'Saved PI history · no live owner connected' : conversation.busy ? 'PI working · steer, follow up or stop' : 'PI connected · idle';
+    const canPick = !conversation.readOnly && (agent?.features ?? []).includes('session-model-v1');
+    const pickModel = canPick ? button => openModelPicker(button, {
+      load: () => peerRequest(selection.agentId, 'messages', { action: 'models', streamId: selection.streamId }),
+      apply: choice => peerRequest(selection.agentId, 'messages', { action: 'model', streamId: selection.streamId, ...choice }),
+      onChanged: result => { if (remoteSelection !== selection || !result?.current) return; const usage = { ...(selection.conversation?.usage ?? {}), model: result.current.model, thinkingLevel: result.current.thinking }; selection.conversation = { ...selection.conversation, usage }; chatCache.set(cacheKey, selection.conversation); meterSlot.replaceChildren(renderContextMeter(usage, pickModel)); },
+    }) : undefined;
+    meterSlot.replaceChildren(...(conversation.usage || pickModel ? [renderContextMeter(conversation.usage, pickModel)] : []));
+    if (isPi) chatContext.textContent = conversation.readOnly ? 'Saved history · no live owner connected' : conversation.busy ? 'Working · steer, follow up or stop' : 'Connected · idle';
     const nearBottom = body.scrollHeight - body.scrollTop - body.clientHeight < 70;
     const oldScrollTop = body.scrollTop;
     const expanded = new Set([...body.querySelectorAll('details[open][data-disclosure-id]')].map(item => item.dataset.disclosureId));
@@ -560,7 +767,11 @@ export async function mountWorkspace({ request, notice, markdown }) {
       const bounded = appendNewer(selection.history, selection.before, conversation.messages);
       conversation.messages = bounded.history; conversation.before = bounded.before;
     }
-    selection.history = conversation.messages;
+    selection.history = conversation.messages; // append order (cursor and cuts depend on it)
+    // The outline of the whole chat is read when the chat is opened (and again on a real re-read after a minute). Live streaming never
+    // fetches it: messages sent meanwhile are merged into the rail from what is loaded (mergeOutline).
+    if (!cached && !warmPage && (!selection.outlineAt || Date.now() - selection.outlineAt > 60000)) loadOutline(selection);
+    conversation.messages = chronological(conversation.messages); // display order
     selection.before = conversation.before;
     const receiptKey = JSON.stringify(['remote', selection.agentId, selection.streamId]);
     const accepted = acceptedMessages.get(receiptKey) ?? [];
@@ -588,7 +799,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
         field.append(button('Cancel question', () => answer({ cancelled: true }))); fragment.append(field);
       }
       // openui blocks in this conversation talk to THIS agent only (read at mount, synchronously inside markdown()).
-      const renderMessage = message => { const row = withDashboardContext({ agentId: selection.agentId, streamId: selection.streamId, request: (capability, input) => peerRequest(selection.agentId, capability, input) }, () => renderChatMessage(message, expanded, markdown)); hydrateImages(row, imageLoader, { agentId: selection.agentId, streamId: selection.streamId }); return row; };
+      const renderMessage = message => { const row = withDashboardContext({ agentId: selection.agentId, streamId: selection.streamId, request: (capability, input) => peerRequest(selection.agentId, capability, input), startChat: task => startTaskChat(selection, task) }, () => renderChatMessage(message, expanded, chatMarkdown)); hydrateImages(row, imageLoader, { agentId: selection.agentId, streamId: selection.streamId }); return row; };
       const loadEarlier = async () => {
         if (!selection.before || selection.loadingEarlier) return;
         selection.loadingEarlier = true;
@@ -598,7 +809,8 @@ export async function mountWorkspace({ request, notice, markdown }) {
         const bounded = prependOlder(selection.history, previous);
         selection.history = bounded.history; selection.before = bounded.before;
         if (bounded.detached && !selection.detached) { selection.detached = true; selection.signature = undefined; await showRemote(selection, true); return; }
-        selection.viewport.update(selection.history);
+        selection.viewport.update(chronological(selection.history)); rail.refresh(), pinned.refresh();
+        if (!selection.detached) stage.update(withLive(chronological(selection.history), selection.liveText), stageChat(selection));
         if (selection.earlier) selection.earlier.hidden = !selection.before;
         } catch (error) { notice(error.message); }
         finally { selection.loadingEarlier = false; }
@@ -613,8 +825,8 @@ export async function mountWorkspace({ request, notice, markdown }) {
       // Chronology: a message sent while the agent works is queued behind the live
       // thinking/tool/text already on screen (steer lands after the running tool).
       if (conversation.activity?.thinking) fragment.append(renderLiveThinking(conversation.activity.thinking, expanded));
-      for (const tool of conversation.activity?.executions ?? []) fragment.append(renderLiveTool(tool));
-      if (conversation.activity?.text) { const row = node('article', undefined, 'message assistant'); row.append(markdown(conversation.activity.text)); fragment.append(row); }
+      // Running tool calls are NOT drawn in the chat: they belong to the Agents panel (the chat holds what a person reads).
+      if (visibleLiveText(conversation.activity?.text)) { const row = node('article', undefined, 'message assistant'); row.append(chatMarkdown(visibleLiveText(conversation.activity.text))); fragment.append(row); }
       for (const receipt of pendingAccepted) {
         const row = node('article', undefined, 'message user ui-chat-message pending-receipt');
         if (receipt.text) row.append(node('p', receipt.text));
@@ -626,11 +838,52 @@ export async function mountWorkspace({ request, notice, markdown }) {
       body.replaceChildren(fragment);
       // Re-attaching the viewport resets scrollTop; restore position only after the
       // rows were measured, otherwise estimates land the view in the middle.
-      selection.viewport.update(selection.history);
+      selection.viewport.update(conversation.messages); rail.refresh(), pinned.refresh();
+      selection.liveText = conversation.activity?.text;
+      if (!selection.detached) stage.update(withLive(conversation.messages, selection.liveText), stageChat(selection));
       if (nearBottom) selection.viewport.scrollToEnd();
       else { body.scrollTop = oldScrollTop; selection.viewport.refresh(); }
     }
     if (conversation.unread && agent?.features?.includes('read-markers')) await peerRequest(selection.agentId, 'messages', { action: 'mark-read', streamId: selection.streamId });
+  }
+  // After a send the chat is NOT opened anew: a new selection rebuilds the history view (scroll position gone, the view lands on an
+  // older message), forgets the outline (the rail shrinks to the loaded messages) and re-reads everything. The open chat is re-read in
+  // place and the reader who just sent goes to the end, where the answer arrives.
+  async function reopenAfterSend(agentId, id) {
+    const selection = remoteSelection;
+    if (!selection || selection.agentId !== agentId || selection.streamId !== id || !selection.viewport) { await selectRemote(agentId, id); return; }
+    if (selection.detached) { selection.history = undefined; selection.before = undefined; selection.detached = false; }
+    selection.signature = undefined; renderTree();
+    await showRemote(selection);
+    if (remoteSelection === selection) { selection.viewport?.scrollToEnd(); input.focus(); }
+  }
+  // A dashboard button starts a task in a NEW chat of the same agent: same project and folder, the task is the first message,
+  // and the new chat opens. A retry of one click reuses its identities, so a lost answer never creates a second chat.
+  const taskAttempts = new Map();
+  // The dashboard's own agent: same folder and project as the chat the dashboard is in.
+  async function startLocalTaskChat(source, { prompt, title }) {
+    const key = JSON.stringify(['local', source.id, prompt]);
+    const attempt = taskAttempts.get(key) ?? { creationKey: crypto.randomUUID(), messageId: crypto.randomUUID() };
+    taskAttempts.set(key, attempt);
+    const stream = await request('/api/workspace/streams', { projectId: source.projectId ?? null, title, idempotencyKey: attempt.creationKey, ...(source.cwd ? { cwd: source.cwd } : {}) });
+    await request(`/api/workspace/streams/${stream.id}/messages`, { id: attempt.messageId, text: prompt });
+    taskAttempts.delete(key);
+    await refresh(); await selectStream(stream.id);
+    return true;
+  }
+  async function startTaskChat(selection, { prompt, title }) {
+    const agentId = selection.agentId, features = agentRoster.find(agent => agent.id === agentId)?.features ?? agentSnapshots.get(agentId)?.features ?? [];
+    if (!features.includes('idempotent-stream-create')) throw Error('This agent cannot start chats from a dashboard yet.');
+    const source = agentSnapshots.get(agentId)?.streams?.find(stream => stream.id === selection.streamId);
+    const sourceProject = source?.projectId ?? undefined, cwd = selection.conversation?.cwd ?? source?.cwd;
+    const key = JSON.stringify([agentId, selection.streamId, prompt]);
+    const attempt = taskAttempts.get(key) ?? { creationKey: crypto.randomUUID(), messageId: crypto.randomUUID() };
+    taskAttempts.set(key, attempt);
+    const stream = await peerRequest(agentId, 'streams', { action: 'create', projectId: sourceProject ?? null, title, idempotencyKey: attempt.creationKey, ...(cwd && canChooseDirectory(features) ? { cwd } : {}) });
+    await peerRequest(agentId, 'messages', { action: 'send', streamId: stream.id, id: attempt.messageId, text: prompt });
+    taskAttempts.delete(key);
+    await showAgentStreams(agentId); await selectRemote(agentId, stream.id);
+    return true;
   }
   async function selectRemote(agentId, id) {
     connectionStatus.hidden = true;
@@ -640,6 +893,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
     projectId = peerState?.streams?.find(s => s.id === id)?.projectId;
     remoteSelection?.viewport?.destroy();
     streamId = undefined; browsingAgent = agentId; remoteSelection = { agentId, streamId: id }; navigation.show({ kind: 'chat', agent: agentId, id }); renderTree(); renderTargets();
+    workPanel.open(`${agentId}\u0000${id}`);
     await showRemote(remoteSelection); input.focus();
   }
   if (capabilities['browser-live-v1'] === 1) {
@@ -685,7 +939,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
   async function selectStream(id) {
     management = false; navigationRevision++;
     const stream = state.streams.find(s => s.id === id); if (!stream) return;
-    projectId = stream.projectId; streamId = id; clearRemote(); browsingAgent = undefined; peerState = undefined; navigation.show({ kind: 'chat', agent: 'local', id }); render(); beginEvents(); input.focus();
+    projectId = stream.projectId; streamId = id; clearRemote(); browsingAgent = undefined; peerState = undefined; navigation.show({ kind: 'chat', agent: 'local', id }); render(); beginEvents(); workPanel.open(`local\u0000${id}`); input.focus();
   }
   function popup(event, items) {
     const anchor = event?.target?.closest('button') ?? event?.target;
@@ -803,14 +1057,12 @@ export async function mountWorkspace({ request, notice, markdown }) {
     const selection = remoteSelection, local = !selection && localHistory ? state.streams.find(stream => stream.id === localHistory.id) : undefined;
     const viewport = selection ? selection.viewport : localHistory?.viewport;
     if (!viewport) return;
-    const messages = () => (selection ? selection.history : local?.messages) ?? [];
+    const messages = () => (selection ? chronological(selection.history ?? []) : local?.messages) ?? [];
     openMyMessages({
       getMessages: messages,
       hasEarlier: () => Boolean(selection?.before),
       loadEarlier: async () => { if (selection?.loadEarlier) await selection.loadEarlier(); },
-      jump: id => {
-        if (!viewport.scrollToMessage(id)) notice('That message is not loaded any more. Use "Load earlier messages" or jump to the latest ones.');
-      },
+      jump: id => { void jumpToMessage(id); },
       copy: async message => { await navigator.clipboard.writeText(message.text ?? ''); },
       // Fork from here: a new, independent chat that ends just before this message. The message text
       // is put in its composer so it can be changed before sending. The original chat stays as it is.
@@ -822,7 +1074,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
     const agentId = selection.agentId;
     // Only the PI gateway checks eligibility (a terminal session may be busy); Hayate agents fork from their own store.
     if ((agentSnapshots.get(agentId)?.features ?? []).includes('fork-eligibility-v1')) {
-      const eligibility = await peerRequest(agentId, 'streams', { action: 'fork-eligibility', streamId: selection.streamId });
+      const eligibility = await peerRequest(agentId, 'streams', { action: 'fork-eligibility', streamId: selection.streamId, entryId: message.id });
       if (!eligibility.eligible) throw Error(eligibility.reason || 'This session cannot be forked yet.');
     }
     const key = `${agentId}:${selection.streamId}:${message.id}`;
@@ -868,6 +1120,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
       ['Convert to project', async () => { const p = await request(`/api/workspace/streams/${stream.id}/convert`, {}); await refresh(); await selectProject(p.id); }],
       ['Archive', () => change('streams', stream.id, { archived: true })],
       ['Delete (recoverable)', async () => { if (await confirmAction({ title: 'Delete chat', message: 'Hide this chat without deleting history or cancelling work?', confirmLabel: 'Delete', destructive: true })) await change('streams', stream.id, { deleted: true }); }],
+      ...pinItems(stream, undefined),
       ['Hide chat from sidebar', () => setAgentHidden(hideKey('chat', undefined, stream.id), true)],
     ]);
   }
@@ -876,11 +1129,12 @@ export async function mountWorkspace({ request, notice, markdown }) {
     dialog('Select PI sessions', d => {
       d.append(node('p', 'Add sessions as chats. Closing, archiving or removing a chat never stops PI or deletes its native history.'));
       const search = node('input'); search.type = 'search'; search.placeholder = 'Search sessions'; search.setAttribute('aria-label', 'Search PI sessions');
-      const list = node('div'); d.append(search, list);
+      const sorter = createSelect({ label: 'Sort sessions', options: SORTS, value: 'recent' });
+      const list = node('div'); d.append(search, sorter.element, list);
       const rows = [];
       const filter = () => { const query = search.value.toLocaleLowerCase(); for (const item of rows) item.row.hidden = !item.text().toLocaleLowerCase().includes(query); };
       search.oninput = filter;
-      for (const session of result.sessions) {
+      for (const session of sortSessions(result.sessions, 'recent')) {
         const { row, name, preview } = createSessionCard(session, {
           rename: () => {
             formDialog('Rename session', (form, renameDialog) => {
@@ -901,6 +1155,8 @@ export async function mountWorkspace({ request, notice, markdown }) {
         const item = { row, session, previewText: '', text: () => `${session.name} ${session.cwd} ${session.id} ${item.previewText}` }; rows.push(item);
         item.preview = preview; list.append(row);
       }
+      // Changing the order moves the cards; their previews keep loading where they are.
+      sorter.addEventListener('change', () => { const order = sortSessions(rows.map(item => item.session), sorter.value); for (const session of order) list.append(rows.find(item => item.session === session).row); });
       let index = 0;
       // Lazy bounded concurrency; names/search remain usable while previews load.
       for (let worker = 0; worker < Math.min(2, rows.length); worker++) void (async () => {
@@ -947,6 +1203,8 @@ export async function mountWorkspace({ request, notice, markdown }) {
     ];
     if (source.features?.includes('chat-fork-v1') || agent?.features?.some(feature => ['chat-fork-v1', 'fork-streams'].includes(feature))) items.push(['Fork chat', () => forkChat(stream, agentId)]);
     if (agent?.features?.includes('pi-chat-bindings')) for (const [label, status] of [['Close chat', 'closed'], ['Archive chat', 'archived'], ['Remove chat (keep PI history)', 'deleted']]) items.push([label, async () => {
+      // One click must not hide a chat unasked (a closed saved copy hid a whole running session): ask first, say what stays.
+      if (status === 'closed' && !await confirmAction({ title: 'Close chat', message: 'Remove this chat from the dashboard list? The PI session and its history are not touched; you can add it again under "Select PI sessions…".', confirmLabel: 'Close chat' })) return;
       await peerRequest(agentId, 'messages', { action: 'pi-chats', operation: 'set', sessionId: stream.id, status });
       if (remoteSelection?.agentId === agentId && remoteSelection.streamId === stream.id) { clearRemote(); streamId = undefined; }
       await showAgentStreams(agentId);
@@ -974,6 +1232,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
       if (remoteSelection?.agentId === agentId && remoteSelection.streamId === stream.id) { clearRemote(); streamId = undefined; }
       await showAgentStreams(agentId);
     }]);
+    items.push(...pinItems(stream, agentId));
     items.push(['Hide chat from sidebar', () => setAgentHidden(hideKey('chat', agentId, stream.id), true)]);
     popup(event, items);
   }
@@ -1213,10 +1472,10 @@ export async function mountWorkspace({ request, notice, markdown }) {
           if (!agent?.features?.includes('idempotent-stream-create')) throw Error('Target does not support safe stream creation');
           const destination = projectId ?? (peerState?.projects?.length === 1 ? peerState.projects[0].id : null);
           if (!destination && !agent.features.includes('standalone-chats')) throw Error('Choose a shared project; this agent has not enabled standalone chats.');
-          if (agent.features.includes('pi-live-v1') && !attempt.cwd) {
-            const cwd = await pickDirectory(path => peerRequest(agentId, 'messages', { action: 'pi', route: path ? `/api/pi/dirs?path=${encodeURIComponent(path)}` : '/api/pi/dirs' }));
-            if (!cwd) return;
-            attempt.cwd = cwd;
+          if (!destination && canChooseDirectory(agent.features) && attempt.cwd === undefined) {
+            const cwd = await pickDirectory(path => peerRequest(agentId, ...directoryRequest(agent.features, path)), canCreateDirectory(agent.features) ? { create: (path, name) => peerRequest(agentId, ...makeDirectoryRequest(path, name)) } : {});
+            if (cwd === undefined) return;            // closed without a choice: nothing is created
+            attempt.cwd = cwd;                         // '' = the host's default folder
             sessionStorage.setItem('workspace.pending', JSON.stringify([...attempts]));
           }
           const stream = await peerRequest(agentId, 'streams', { action: 'create', projectId: destination, title: text.slice(0, 72), idempotencyKey: attempt.creationKey, ...(attempt.cwd ? { cwd: attempt.cwd } : {}) }); remoteId = stream.id;
@@ -1243,8 +1502,20 @@ export async function mountWorkspace({ request, notice, markdown }) {
           for (const item of submittedImages) uploaded.push(await uploadDraftImage(item, chunk => peerRequest(agentId, 'messages', { action: 'media-chunk', streamId: remoteId, chunk })));
           attempt.attachments = uploaded;
         }
-        const delivery = await peerRequest(agentId, 'messages', { action: 'send', streamId: remoteId, id: attempt.id, text, ...(attempt.attachments?.length ? { attachments: attempt.attachments } : {}), ...(agentRoster.find(agent => agent.id === agentId)?.features?.includes('pi-live-v1') && submittedMode ? { mode: submittedMode } : {}) });
-        if (delivery?.operation === 'reload') notice('Reload angenommen. Abschluss erst nach Wiederverbindung des nativen PI bestätigt.');
+        const delivery = await peerRequest(agentId, 'messages', { action: 'send', streamId: remoteId, id: attempt.id, text, ...(attempt.attachments?.length ? { attachments: attempt.attachments } : {}), ...(canControlTurn(agentRoster.find(agent => agent.id === agentId)?.features) && submittedMode ? { mode: submittedMode } : {}) });
+        if (delivery?.refused) {
+          // PI did not take it: nothing was sent, the text stays in the field, sending again is safe.
+          if (receipt) { const kept = acceptedMessages.get(receiptKey)?.filter(item => item !== receipt) ?? []; acceptedMessages.set(receiptKey, kept); }
+          attempts.delete(key); sessionStorage.setItem('workspace.pending', JSON.stringify([...attempts]));
+          throw Error(SEND_REFUSALS[delivery.refused] ?? SEND_REFUSALS.rejected);
+        }
+        if (delivery?.operation === 'reload') {
+          // Admitted, not finished. The notice ends by itself as soon as the chat is listed again.
+          const waiting = 'Reload läuft … PI verbindet sich neu.';
+          notice(waiting, { sticky: true });
+          void watchReload({ list: () => peerRequest(agentId, 'streams', { action: 'list' }), streamId: remoteId, cancelled: () => errorBox.textContent !== waiting })
+            .then(result => { if (errorBox.textContent !== waiting) return; notice(result === 'back' ? '' : 'Reload gesendet, PI hat sich nicht zurückgemeldet. Im Terminal prüfen.'); if (result === 'back' && remoteSelection?.agentId === agentId && remoteSelection.streamId === remoteId) { remoteSelection.signature = undefined; void showRemote(remoteSelection, true).catch(() => {}); } });
+        }
         else if (receipt) receipt.unconfirmed = false;
         attempts.delete(key);
         clearSentDraft(submittedDraft, text);
@@ -1252,7 +1523,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
         if (projectId === submittedProject && navigationRevision === submittedNavigation) {
           if (input.value.trim() === text) input.value = '';
           const snapshot = await peerRequest(agentId, 'streams', { action: 'list' });
-          if (navigationRevision === submittedNavigation) { peerState = mergeSnapshot(agentSnapshots.get(agentId) ?? peerState, snapshot); agentSnapshots.set(agentId, peerState); await selectRemote(agentId, remoteId); }
+          if (navigationRevision === submittedNavigation) { peerState = mergeSnapshot(agentSnapshots.get(agentId) ?? peerState, snapshot); agentSnapshots.set(agentId, peerState); await reopenAfterSend(agentId, remoteId); }
         }
       } finally { sessionStorage.setItem('workspace.pending', JSON.stringify([...attempts])); send.disabled = false; }
       return;

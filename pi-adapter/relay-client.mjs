@@ -1,7 +1,9 @@
 import { WebSocket } from 'ws';
 import { chatBindings } from './chat-bindings.mjs';
+import { createMcpTools } from './mcp-tools.mjs';
 import { readFile, writeFile, mkdir, chmod, lstat, rename } from 'node:fs/promises';
 import path from 'node:path';
+export const INHERIT_CHOICE_MS = 3 * 24 * 60 * 60 * 1000;
 const capabilities = ['projects', 'streams', 'messages', 'activity'];
 // Read-only data a dashboard may query on a PI host. Adding a tool here is a security decision (docs/DASHBOARD-TOOLS.md).
 // Results contain names and flags only: no paths, no message text.
@@ -29,7 +31,10 @@ export async function enrollRelay({ endpoint, code, name, stateFile }) {
 }
 /** Uses the existing authenticated central AgentLink relay, not a public local port.
  * Only explicit PI routes cross the link. Productive requests are never replayed. */
-export async function startRelayClient({ stateFile, endpoint, adapterOrigin, WebSocketClass = WebSocket, reconnectMs = 2000 }) {
+// What every PI host announces (neutral features; see docs/AGENT-PROTOCOL.md). One list for projects, activity and streams.
+const NEUTRAL_FEATURES = ['working-directory-v1', 'directory-create-v1', 'turn-control-v1', 'pi-live-v1', 'work-list-v1', 'work-step-v1', 'session-model-v1'];
+
+export async function startRelayClient({ stateFile, endpoint, adapterOrigin, WebSocketClass = WebSocket, reconnectMs = 2000, mcpTools = createMcpTools() }) {
  const state = JSON.parse(await readFile(stateFile, 'utf8'));
  const url = new URL(endpoint), adapter = new URL(adapterOrigin);
  if (url.protocol !== 'https:' || url.origin !== endpoint || state.endpoint !== endpoint || !UUID.test(state.id) || !/^[A-Za-z0-9_-]{43}$/.test(state.token) || !Number.isSafeInteger(state.expiresAt) || state.expiresAt <= Date.now() || !Array.isArray(state.capabilities) || state.capabilities.some(c => !capabilities.includes(c))) throw Error('Invalid or expired relay enrollment');
@@ -42,7 +47,11 @@ export async function startRelayClient({ stateFile, endpoint, adapterOrigin, Web
  const seenReads = new Set();
  const request = async (route, body) => {
   const response = await fetch(adapterOrigin + route, { method: body === undefined ? 'GET' : 'POST', redirect: 'error', headers: body === undefined ? {} : { origin: adapterOrigin, 'x-hayate-webui': '1', 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(25000) });
-  if (!response.ok) throw Error('Local PI request refused');
+  if (!response.ok) {
+   // Only a fixed machine word of the adapter's refusal travels on (never its text): the browser shows its own wording for it.
+   let code, why; try { const text = await response.text(); const body = JSON.parse(text.slice(0, 2048)); if (typeof body.code === 'string' && /^[a-z-]{1,32}$/.test(body.code)) code = body.code; if (typeof body.reason === 'string' && /^[a-z-]{1,32}$/.test(body.reason)) why = body.reason; } catch { /* no code */ }
+   throw Object.assign(Error('Local PI request refused'), { status: response.status, ...(code ? { code } : {}), ...(why ? { why } : {}) });
+  }
   const chunks = []; let size = 0;
   for await (const chunk of response.body) {
    size += chunk.byteLength;
@@ -114,11 +123,12 @@ export async function startRelayClient({ stateFile, endpoint, adapterOrigin, Web
   if (!capabilities.includes(frame.capability) || !state.capabilities.includes(frame.capability)) throw Error('Scope refused');
   const input = frame.input;
   // Existing central clients can identify this host without backend protocol changes.
-  if (frame.capability === 'projects' && input.action === 'list') return { projects: [], features: ['pi-live-v1'] };
-  if (frame.capability === 'projects' && input.action === 'resolve') return { projectId: null, features: ['pi-live-v1'] };
+  if (frame.capability === 'projects' && input.action === 'list') return { projects: [], features: NEUTRAL_FEATURES };
+  if (frame.capability === 'projects' && input.action === 'resolve') return { projectId: null, features: NEUTRAL_FEATURES };
   if (frame.capability === 'streams' && input.action === 'fork-eligibility') {
     if (!/^[A-Za-z0-9_-]+$/.test(input.streamId)) throw Error('Invalid source session');
-    return request(`/api/pi/sessions/${input.streamId}/fork`);
+    // With a message the fork copies only what is written before it: a running turn does not block that.
+    return request(`/api/pi/sessions/${input.streamId}/fork${input.entryId === undefined ? '' : '?message=1'}`);
   }
   if (frame.capability === 'streams' && input.action === 'fork') {
     if (!UUID.test(input.idempotencyKey) || !/^[A-Za-z0-9_-]+$/.test(input.streamId)) throw Error('Fork requires source and stable creation identity');
@@ -130,7 +140,7 @@ export async function startRelayClient({ stateFile, endpoint, adapterOrigin, Web
     try { await readFile(operation, 'utf8'); }
     catch (error) {
       if (error.code !== 'ENOENT') throw error;
-      const eligibility = await request(`/api/pi/sessions/${input.streamId}/fork`);
+      const eligibility = await request(`/api/pi/sessions/${input.streamId}/fork${input.entryId === undefined ? '' : '?message=1'}`);
       if (eligibility?.eligible === false) throw Error(eligibility.reason || 'Session cannot be forked yet');
     }
     try { await writeFile(operation, JSON.stringify({ fingerprint, pending: true }), { flag: 'wx', mode: 0o600 }); }
@@ -144,6 +154,19 @@ export async function startRelayClient({ stateFile, endpoint, adapterOrigin, Web
     const result = { ...created, projectId: null };
     await writeFile(operation + '.tmp', JSON.stringify({ fingerprint, result }), { mode: 0o600 }); await rename(operation + '.tmp', operation);
     await bindings.set(result.id, 'active'); return result;
+  }
+  if (frame.capability === 'streams' && input.action === 'resume') {
+    // Continue a SAVED session in a PI process of its own (the composer of a saved chat is locked until then). The answer carries the
+    // live id; this chat stays on the dashboard under it. Asking twice returns the same live session.
+    if (!/^disk_[A-Za-z0-9_-]+$/.test(input.streamId)) throw Error('Only a saved session can be continued');
+    let result;
+    try { result = await request(`/api/pi/sessions/${input.streamId}/resume`, { acknowledged: input.acknowledged === true }); }
+    catch (error) { if (error?.message === 'Local PI request refused' && error.status === 409 && error.code) return { refused: error.code }; throw error; }
+    if (!/^[A-Za-z0-9_-]+$/.test(result?.id ?? '')) throw Error('PI did not continue the session');
+    const selected = await bindings.list();
+    // The saved chat was on the dashboard: the live one replaces it there, an archived or removed one stays that way.
+    if (selected[input.streamId]?.status === 'active') await bindings.set(result.id, 'active');
+    return { id: result.id, projectId: null };
   }
   if (frame.capability === 'streams' && input.action === 'create') {
     if (!UUID.test(input.idempotencyKey) || input.projectId != null) throw Error('Choose a standalone PI workspace');
@@ -169,10 +192,20 @@ export async function startRelayClient({ stateFile, endpoint, adapterOrigin, Web
   if (frame.capability === 'streams' && input.action === 'list') {
     const result = await request('/api/pi/sessions');
     const selected = await bindings.list();
-    for (const session of result.sessions) knownChats.set(session.id, { id: session.id, projectId: null, title: session.name, readOnly: session.owner === 'disk', features: session.features ?? [], cwd: session.cwd });
-    for (const id of knownChats.keys()) if (selected[id]?.status !== 'active') knownChats.delete(id);
+    // A chat is chosen under the id it had when it was live (the native session id). Once its PI process is gone (gateway restart, crash)
+    // the same session is listed as a SAVED one under another id: it keeps the choice of the native id, so it stays on the dashboard
+    // (read-only, with "Continue here") instead of vanishing. A choice made for the saved id itself wins.
+    // Only for a session that ended RECENTLY: an old choice for the native id must not bring back every long-finished session (it stays
+    // reachable through "Select PI sessions…", which chooses the saved id itself).
+    const recent = session => Date.now() - (session.updatedAt ?? session.mtime ?? 0) <= INHERIT_CHOICE_MS;
+    const chosen = session => selected[session.id] ?? (session.nativeId ?? session.native ? (session.owner === 'disk' && !recent(session) ? undefined : selected[session.nativeId ?? session.native]) : undefined);
+    for (const session of result.sessions) knownChats.set(session.id, { id: session.id, projectId: null, title: session.name, readOnly: session.owner === 'disk', features: session.features ?? [], cwd: session.cwd, ...(session.nativeId ? { native: session.nativeId } : {}) });
+    for (const session of result.sessions) if (chosen(session)?.status !== 'active') knownChats.delete(session.id);
+    for (const id of [...knownChats.keys()]) if (!result.sessions.some(session => session.id === id) && selected[id]?.status !== 'active') knownChats.delete(id);
     const connected = new Set(result.sessions.map(session => session.id));
-    return { streams: [...knownChats.values()].filter(session => selected[session.id]?.status === 'active').map(session => ({ ...session, unavailable: !connected.has(session.id) })), features: ['pi-live-v1', 'standalone-chats', 'idempotent-stream-create', 'pi-chat-bindings', 'chat-fork-v1', 'fork-eligibility-v1', 'fork-from-message-v1'] };
+    // A saved session that a PI process has opened now is listed ONCE, as the live one (its saved entry is no second chat).
+    for (const [id, session] of knownChats) if (session.native && connected.has(session.native)) knownChats.delete(id);
+    return { streams: [...knownChats.values()].filter(session => chosen(session)?.status === 'active').map(({ native, ...session }) => ({ ...session, unavailable: !connected.has(session.id) })), features: [...NEUTRAL_FEATURES, 'standalone-chats', 'idempotent-stream-create', 'pi-chat-bindings', 'chat-fork-v1', 'fork-eligibility-v1', 'fork-from-message-v1', 'timeline-outline-v1', 'resume-saved-v1'] };
   }
   if (frame.capability === 'messages' && input.action === 'pi-chats') {
     if (input.operation === 'list') { const result = await request('/api/pi/sessions'); const selected = await bindings.list(); return { sessions: result.sessions.map(session => ({ ...session, chatStatus: selected[session.id]?.status ?? 'unselected' })) }; }
@@ -191,6 +224,20 @@ export async function startRelayClient({ stateFile, endpoint, adapterOrigin, Web
   if (frame.capability === 'messages' && input.action === 'read' && /^[A-Za-z0-9_-]+$/.test(input.streamId)) {
     const result = await request(`/api/pi/sessions/${input.streamId}?view=remote${input.before ? '&before=' + encodeURIComponent(input.before) : ''}`);
     return { ...result, id: input.streamId, title: 'PI conversation', activity: result.busy || result.liveText ? { text: result.liveText, thinking: result.liveThinking, executions: result.liveTools, tools: {} } : null };
+  }
+  if (frame.capability === 'messages' && input.action === 'outline' && /^[A-Za-z0-9_-]+$/.test(input.streamId)) return request(`/api/pi/sessions/${input.streamId}/outline`);
+  if (frame.capability === 'messages' && input.action === 'work' && /^[A-Za-z0-9_-]+$/.test(input.streamId)) return request(`/api/pi/sessions/${input.streamId}/work`);
+  if (frame.capability === 'messages' && input.action === 'work-step' && /^[A-Za-z0-9_-]+$/.test(input.streamId) && typeof input.callId === 'string' && input.callId.length <= 80) return request(`/api/pi/sessions/${input.streamId}/step?call=${encodeURIComponent(input.callId)}`);
+  // Model and reasoning of one chat (`session-model-v1`): `models` is a read, `model` a command with only the two known fields.
+  if (frame.capability === 'messages' && input.action === 'models' && /^[A-Za-z0-9_-]+$/.test(input.streamId)) return request(`/api/pi/sessions/${input.streamId}/models`);
+  if (frame.capability === 'messages' && input.action === 'model' && /^[A-Za-z0-9_-]+$/.test(input.streamId)) {
+    const text = value => value === undefined || typeof value === 'string' && value.length <= 200;
+    if (Object.keys(input).some(key => !['action', 'streamId', 'model', 'thinking'].includes(key)) || !text(input.model) || !text(input.thinking) || input.model === undefined && input.thinking === undefined) throw Error('Unsupported PI capability');
+    return request(`/api/pi/sessions/${input.streamId}/model`, { ...(input.model !== undefined ? { model: input.model } : {}), ...(input.thinking !== undefined ? { thinking: input.thinking } : {}) });
+  }
+  if (frame.capability === 'messages' && input.action === 'around' && /^[A-Za-z0-9_-]+$/.test(input.streamId) && typeof input.messageId === 'string' && input.messageId.length <= 128) {
+    const result = await request(`/api/pi/sessions/${input.streamId}/around?message=${encodeURIComponent(input.messageId)}`);
+    return { ...result, id: input.streamId };
   }
   if (frame.capability === 'messages' && input.action === 'changes' && /^[A-Za-z0-9_-]+$/.test(input.streamId) && Number.isSafeInteger(input.since) && input.since >= 0) {
     return request(`/api/pi/sessions/${input.streamId}/changes?since=${input.since}${typeof input.epoch === 'string' && input.epoch.length <= 64 ? '&epoch=' + encodeURIComponent(input.epoch) : ''}`);
@@ -214,21 +261,43 @@ export async function startRelayClient({ stateFile, endpoint, adapterOrigin, Web
     }
     if (submissions.size >= 4096) throw Error('Submission ledger full; reconcile before restarting bridge');
     const submission = { status: 'unknown', fingerprint }; submissions.set(key, submission);
-    const result = await request(`/api/pi/sessions/${input.streamId}/prompt`, { text: input.text, ...(input.attachments ? { attachments: input.attachments } : {}), ...(input.mode ? { mode: input.mode } : {}) });
+    let result;
+    // PI said the message never reached its session (rejected, busy, gone): the attempt is NOT unknown, so the same message can be sent again
+    // (otherwise every retry would be answered "already submitted" and the operator could never get it through).
+    try { result = await request(`/api/pi/sessions/${input.streamId}/prompt`, { text: input.text, ...(input.attachments ? { attachments: input.attachments } : {}), ...(input.mode ? { mode: input.mode } : {}) }); }
+    catch (error) {
+      // Not an error of the relay: the answer names the reason and the browser shows it; the draft stays and can be sent again.
+      if (error?.code === 'not-delivered') { submissions.delete(key); return { refused: error.why ?? 'rejected' }; }
+      throw error;
+    }
     submission.status = 'accepted';
     return result;
   }
-  // Dashboard tools (docs/DASHBOARD-TOOLS.md). A PI host offers none: the list is empty and a call is refused,
-  // so dashboards in PI chats render layout and static values only. A real tool source plugs in here.
+  // Dashboard tools (docs/DASHBOARD-TOOLS.md): list_sessions plus the MCP servers configured for PI on this host
+  // (mcp.json), by default. Same names, read/write marks and limits as every Hayate agent (pi-adapter/mcp-tools.mjs).
   if (frame.capability === 'messages' && input.action === 'dashboard-tools') {
     if (typeof input.streamId !== 'string' || !/^[A-Za-z0-9_-]+$/.test(input.streamId)) throw Error('Dashboard tools need a conversation');
-    if (input.op === 'list') return { tools: DASHBOARD_TOOLS.map(({ name, kind }) => ({ name, kind })) };
-    // Only tools from the fixed list below, only read-only, only chats the operator selected for this relay.
-    const tool = input.op === 'call' ? DASHBOARD_TOOLS.find(entry => entry.name === input.tool) : undefined;
-    if (!tool) throw Error('Unknown dashboard tool');
-    return { result: await tool.run({ request, bindings }) };
+    if (input.op === 'list') return { tools: [...DASHBOARD_TOOLS.map(({ name, kind }) => ({ name, kind })), ...(await mcpTools.list()).map(({ name, kind, description }) => ({ name, kind, ...(description ? { description } : {}) }))] };
+    if (input.op !== 'call' || typeof input.tool !== 'string') throw Error('Unknown dashboard tool');
+    const builtin = DASHBOARD_TOOLS.find(entry => entry.name === input.tool);
+    if (builtin) return { result: await builtin.run({ request, bindings }) };
+    return { result: await mcpTools.call(input.tool, input.args ?? {}, { readOnly: input.readOnly === true }) };
   }
-  if (frame.capability === 'activity' && input.action === 'list') return { streams: [], features: ['pi-live-v1'] };
+  if (frame.capability === 'activity' && input.action === 'list') return { streams: [], features: NEUTRAL_FEATURES };
+  // Neutral protocol (dashboard side): folders and stopping, translated to PI's own routes.
+  if (frame.capability === 'streams' && input.action === 'directories') {
+    // The path is URL-encoded below, so spaces and # in folder names are safe; control characters are not.
+    if (input.path !== undefined && (typeof input.path !== 'string' || input.path.length > 1024 || /[\u0000-\u001f\u007f]/.test(input.path))) throw Error('PI route refused');
+    return request('/api/pi/dirs' + (input.path ? '?path=' + encodeURIComponent(input.path) : ''));
+  }
+  // New folder (neutral feature `directory-create-v1`): a plain name inside a listed folder; the gateway checks the roots again.
+  if (frame.capability === 'streams' && input.action === 'make-directory') {
+    if (typeof input.path !== 'string' || input.path.length > 1024 || typeof input.name !== 'string' || input.name.length > 128) throw Error('PI route refused');
+    // A refusal is an ANSWER the dialog can show (name taken, not allowed), not a broken connection.
+    try { return await request('/api/pi/dirs', { path: input.path, name: input.name }); }
+    catch (error) { if (error?.message === 'Local PI request refused') return { error: error.status === 409 ? 'exists' : error.status === 403 || error.status === 404 ? 'not-allowed' : 'invalid-name' }; throw error; }
+  }
+  if (frame.capability === 'messages' && input.action === 'stop' && /^[A-Za-z0-9_-]+$/.test(input.streamId)) return request(`/api/pi/sessions/${input.streamId}/abort`, {});
   if (frame.capability !== 'messages' || input.action !== 'pi') throw Error('Unsupported PI capability');
   const route = input.route;
   const dirs = typeof route === 'string' && /^\/api\/pi\/dirs(?:\?path=[^#\s]{1,1024})?$/.test(route) && input.body === undefined;
@@ -251,9 +320,9 @@ export async function startRelayClient({ stateFile, endpoint, adapterOrigin, Web
    if (!binary && frame?.type === 'features' && Array.isArray(frame.features)) { if (frame.features.includes('stream-delta-v1')) streaming = current; return; }
    try { if (binary || !UUID.test(frame.id) || frame.type !== 'request' || !frame.input || typeof frame.input !== 'object' || seen.has(frame.id) || seenReads.has(frame.id)) throw Error(); }
    catch { current.close(1008, 'Invalid request'); return; }
-   const readOnly = ['list', 'read', 'resolve', 'submission-status', 'fork-eligibility', 'changes', 'image-read'].includes(frame.input.action) || frame.input.action === 'pi-chats' && ['list', 'preview'].includes(frame.input.operation) || frame.input.action === 'pi' && frame.input.body === undefined
+   const readOnly = ['list', 'read', 'resolve', 'submission-status', 'fork-eligibility', 'changes', 'image-read', 'outline', 'around', 'work', 'work-step', 'models', 'directories'].includes(frame.input.action) || frame.input.action === 'pi-chats' && ['list', 'preview'].includes(frame.input.operation) || frame.input.action === 'pi' && frame.input.body === undefined
     // Dashboards poll: listing tools and calling a read tool must not fill the (non-evicting) mutation ledger.
-    || frame.input.action === 'dashboard-tools' && (frame.input.op === 'list' || frame.input.op === 'call' && DASHBOARD_TOOLS.some(tool => tool.name === frame.input.tool && tool.kind === 'read'));
+    || frame.input.action === 'dashboard-tools' && (frame.input.op === 'list' || frame.input.op === 'call' && (DASHBOARD_TOOLS.some(tool => tool.name === frame.input.tool && tool.kind === 'read') || frame.input.readOnly === true));
    if (readOnly) {
     if (seenReads.size >= 4096) seenReads.delete(seenReads.values().next().value);
     seenReads.add(frame.id);
@@ -274,8 +343,10 @@ export async function startRelayClient({ stateFile, endpoint, adapterOrigin, Web
     try { response = { type: 'response', id: frame.id, ok: true, result: await dispatch(frame) }; }
     catch (error) {
       const category = error?.message === 'PI response too large' ? 'response-size' : error?.message === 'Local PI request refused' ? 'adapter-refused' : error?.name === 'TimeoutError' ? 'timeout' : 'dispatch-failed';
-      console.error('PI relay request failed:', category);
-      response = { type: 'response', id: frame.id, ok: false };
+      console.error('PI relay request failed:', category, error?.status ?? '');
+      // The reason travels with the refusal (a fixed word, never the message): "not found" is not "older connector".
+      const reason = category === 'adapter-refused' ? ({ 400: 'invalid', 403: 'forbidden', 404: 'not-found', 409: 'conflict', 413: 'too-large' }[error.status] ?? 'unavailable') : category === 'response-size' ? 'too-large' : category === 'timeout' ? 'timeout' : 'unavailable';
+      response = { type: 'response', id: frame.id, ok: false, reason };
     }
     const text = JSON.stringify(response);
     if (Buffer.byteLength(text) > 250000 || current.bufferedAmount > 500000) current.close(1009, 'Response limit');
@@ -285,5 +356,5 @@ export async function startRelayClient({ stateFile, endpoint, adapterOrigin, Web
   });
  };
  connect();
- return { async stop() { stopped = true; eventAbort.abort(); clearTimeout(eventRetry); eventRetryDone?.(); clearTimeout(eventTimer); clearTimeout(timer); clearTimeout(heartbeat); socket?.terminate(); await Promise.allSettled([...inFlight, events]); } };
+ return { async stop() { stopped = true; await mcpTools.stop(); eventAbort.abort(); clearTimeout(eventRetry); eventRetryDone?.(); clearTimeout(eventTimer); clearTimeout(timer); clearTimeout(heartbeat); socket?.terminate(); await Promise.allSettled([...inFlight, events]); } };
 }
