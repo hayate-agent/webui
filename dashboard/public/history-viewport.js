@@ -133,6 +133,8 @@ export function createHistoryViewport({ render, scroller, onEarlier, windowSize 
       }
     },
     refresh: () => paint(true),
+    // Id of the first row that is at least partly visible (the reader's position in the history).
+    firstVisibleId() { const top = scroller.getBoundingClientRect().top; return [...rows.children].find(node => node.getBoundingClientRect().bottom > top)?.dataset.historyId; },
     // Brings one loaded message to the top of the view and settles while rows are measured.
     // Returns false when the message is not in the loaded window.
     scrollToMessage(id) {

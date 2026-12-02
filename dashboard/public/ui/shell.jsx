@@ -17,7 +17,6 @@ function Shell() {
       <Button id="new" type="button" className="w-full justify-start">＋ New conversation</Button>
       <Input id="search" type="search" placeholder="Find a conversation" aria-label="Find a conversation" />
       <nav id="chats" aria-label="Conversation list" />
-      <footer>No external services or browser-side keys.</footer>
     </aside>
     <main>
       <header>

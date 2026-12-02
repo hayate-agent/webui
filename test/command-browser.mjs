@@ -6,7 +6,7 @@ import { createDashboard } from '../server/server.mjs';
 // Browser commands: healthy WS sends send/stop as acknowledged command frames
 // (no POST). A lost acknowledgement falls back to POST with the same opId.
 const posts = [], frames = [], clients = new Set(); let dropNextAck = false;
-const agents = [{ id: 'peer', name: 'Remote PI', features: ['pi-live-v1'] }];
+const agents = [{ id: 'peer', name: 'Remote PI', features: ['pi-host-v1', 'pi-live-v1'] }];
 const backend = createServer(async (req, res) => {
  const url = new URL(req.url, 'http://fixture');
  const json = value => { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(value)); };
@@ -19,7 +19,7 @@ const backend = createServer(async (req, res) => {
  if (url.pathname === '/api/workspace/agents/peer/read') {
   const input = JSON.parse(url.searchParams.get('input'));
   if (url.searchParams.get('capability') === 'projects') return json({ projects: [] });
-  if (input.action === 'list') return json({ streams: [{ id: 'chat', title: 'Live chat', projectId: null }], features: ['pi-live-v1'] });
+  if (input.action === 'list') return json({ streams: [{ id: 'chat', title: 'Live chat', projectId: null }], features: ['pi-host-v1', 'pi-live-v1'] });
   if (input.action === 'submission-status') return json({ status: 'unknown' });
   return json({ id: 'chat', title: 'Live chat', busy: true, messages: [{ id: 'hello', role: 'assistant', text: 'History' }] });
  }

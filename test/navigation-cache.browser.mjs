@@ -16,7 +16,7 @@ const backend = createServer(async (req, res) => {
  if (req.url === '/api/workspace/agents/pi-host/request') {
   let raw = ''; for await (const chunk of req) raw += chunk;
   const { capability, input } = JSON.parse(raw);
-  if (capability === 'projects') return out({ projects: [], features: ['pi-live-v1'] });
+  if (capability === 'projects') return out({ projects: [], features: ['pi-host-v1', 'pi-live-v1'] });
   if (capability === 'activity') return out({ streams: [] });
   if (capability === 'streams' && input.action === 'fork') { forkRequest = input; chats.push({ id: 'forked-session', title: 'Chosen PI session · Fork', projectId: null }); return out({ id: 'forked-session', title: 'Chosen PI session · Fork', projectId: null }); }
   if (capability === 'streams' && input.action === 'create') { created = input; return out({ id: 'session', projectId: null, title: input.title }); }
@@ -25,7 +25,7 @@ const backend = createServer(async (req, res) => {
   if (input.action === 'pi-chats' && input.operation === 'preview') return out({ messages: [{ role: 'user', text: 'Investigate build warnings' }, { role: 'assistant', text: 'Found the compiler issue' }] });
   if (input.action === 'pi-chats' && input.operation === 'rename') { renamed = input.name; return out({ renamed: true }); }
   if (input.action === 'pi-chats' && input.operation === 'set') { if (input.status === 'active') added = true; else archived = true; return out({ updated: true }); }
-  if (capability === 'streams') return out({ streams: [...chats, ...(!archived ? [{ id: 'session', title: 'Existing PI conversation', projectId: null }] : []), ...(added ? [{ id: 'chosen', title: 'Chosen PI session', projectId: null }] : [])], features: ['pi-live-v1', 'standalone-chats', 'idempotent-stream-create', 'pi-chat-bindings', 'chat-fork-v1'] });
+  if (capability === 'streams') return out({ streams: [...chats, ...(!archived ? [{ id: 'session', title: 'Existing PI conversation', projectId: null }] : []), ...(added ? [{ id: 'chosen', title: 'Chosen PI session', projectId: null }] : [])], features: ['pi-host-v1', 'pi-live-v1', 'standalone-chats', 'idempotent-stream-create', 'pi-chat-bindings', 'chat-fork-v1'] });
   if (input.action === 'read' && delivered) return out({ id: 'session', title: 'Existing PI conversation', messages: [{ id: 'delivered-followup', role: 'user', text: 'Continue in the same session' }] });
   if (input.action === 'read' && input.streamId !== 'session') return out({ id: input.streamId, title: 'Other chat', busy: false, before: null, messages: [{ id: 'other-1', role: 'assistant', text: 'Body of the other chat' }] });
   if (input.action === 'read' && !input.before && globalThis.slowReads) await new Promise(resolve => setTimeout(resolve, 2500));

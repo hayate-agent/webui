@@ -17,7 +17,7 @@ const backend = createServer(async (req, res) => {
  if (req.url === '/api/workspace/agents/pi-host/request') {
   let raw = ''; for await (const chunk of req) raw += chunk;
   const { capability, input } = JSON.parse(raw);
-  if (capability === 'projects') return out({ projects: [], features: ['pi-live-v1'] });
+  if (capability === 'projects') return out({ projects: [], features: ['pi-host-v1', 'pi-live-v1'] });
   if (capability === 'activity') return out({ streams: [] });
   if (capability === 'streams') return out({ streams: [{ id: 'session', title: 'Picture chat', projectId: null }] });
   if (input.action === 'image-read') { chunkRequests++; try { return out(imageChunk([entry], input.messageId, input.index, input.offset)); } catch (error) { res.statusCode = error.status ?? 500; return out({ error: error.message }); } }

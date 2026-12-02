@@ -111,3 +111,43 @@ test('a connector started before image history existed still shows images in the
   old.destroy(); fresh.destroy();
  } finally { await pi.stop(); await rm(directory, { recursive: true, force: true }); await rm(sessions, { recursive: true, force: true }); }
 });
+
+test('outline and around: a new connector answers itself, an old one is read from the saved session, other sessions are not reachable', async () => {
+ const { mkdir, writeFile, realpath } = await import('node:fs/promises');
+ const directory = await mkdtemp(path.join(os.tmpdir(), 'pi-outline-'));
+ const sessions = await mkdtemp(path.join(os.tmpdir(), 'pi-outline-sessions-'));
+ const cwd = await realpath(directory);
+ const oldId = 'aaaaaaaa-2222-4222-8333-bbbbbbbbbbbb', newId = 'cccccccc-2222-4222-8333-bbbbbbbbbbbb';
+ await mkdir(path.join(sessions, 'dir'), { recursive: true });
+ const lines = sessionId => [{ type: 'session', version: 3, id: sessionId, cwd, timestamp: '2026-01-01T00:00:00Z' },
+  ...Array.from({ length: 300 }, (_, i) => ({ type: 'message', id: `x${i}`, parentId: i ? `x${i - 1}` : null, timestamp: new Date(1.7e12 + i * 1000).toISOString(), message: { role: i % 20 === 0 ? 'user' : 'assistant', content: [{ type: 'text', text: i % 20 === 0 ? `ask ${i}` : 'answer' }], timestamp: 1.7e12 + i * 1000 } }))].map(line => JSON.stringify(line)).join('\n') + '\n';
+ await writeFile(path.join(sessions, 'dir', `2026_${oldId}.jsonl`), lines(oldId));
+ const pi = await createPiService({ directory, roots: [directory], sessionRoots: [sessions] });
+ const origin = `http://127.0.0.1:${pi.server.address().port}`;
+ const connect = async (sessionId, features) => {
+  const peer = net.createConnection(pi.owners.socketPath); peer.setEncoding('utf8'); await once(peer, 'connect');
+  const registered = once(peer, 'data'); peer.write(JSON.stringify({ type: 'register', sessionId, cwd, name: 'T', features }) + '\n'); await registered; return peer;
+ };
+ try {
+  // Old connector (no history-outline-v1): the service reads the saved session read-only.
+  const old = await connect(oldId, ['history-page-v1', 'image-prompt-v1', 'history-images-v1']);
+  const outline = await (await fetch(`${origin}/api/pi/sessions/${oldId}/outline`)).json();
+  assert.equal(outline.total, 300); assert.equal(outline.marks.length, 15); assert.equal(outline.marks[1].text, 'ask 20');
+  const around = await (await fetch(`${origin}/api/pi/sessions/${oldId}/around?message=x100`)).json();
+  assert.ok(around.messages.some(message => message.id === 'x100')); assert.equal(around.newer, true);
+  assert.equal((await fetch(`${origin}/api/pi/sessions/${oldId}/around?message=missing`)).status, 404);
+  old.destroy();
+  // New connector: the running PI process answers, over its owner socket.
+  const fresh = await connect(newId, ['history-page-v1', 'image-prompt-v1', 'history-images-v1', 'history-outline-v1']);
+  const command = once(fresh, 'data'); const reply = fetch(`${origin}/api/pi/sessions/${newId}/outline`);
+  const request = JSON.parse((await command)[0]); assert.equal(request.command, 'history-outline');
+  fresh.write(JSON.stringify({ type: 'response', id: request.id, success: true, data: { marks: [{ id: 'q', at: 1, index: 0, text: 'from the owner' }], total: 9, truncated: false } }) + '\n');
+  assert.equal((await (await reply).json()).marks[0].text, 'from the owner');
+  const command2 = once(fresh, 'data'); const reply2 = fetch(`${origin}/api/pi/sessions/${newId}/around?message=q`);
+  const request2 = JSON.parse((await command2)[0]); assert.equal(request2.command, 'history-around'); assert.equal(request2.data.id, 'q');
+  fresh.write(JSON.stringify({ type: 'response', id: request2.id, success: true, data: { messages: [{ id: 'q', role: 'user', text: 'hi' }], before: null, newer: false } }) + '\n');
+  assert.equal((await (await reply2).json()).messages[0].id, 'q');
+  fresh.destroy();
+  assert.equal((await fetch(`${origin}/api/pi/sessions/unknown-session/outline`)).status, 404);
+ } finally { await pi.stop(); await rm(directory, { recursive: true, force: true }); await rm(sessions, { recursive: true, force: true }); }
+});

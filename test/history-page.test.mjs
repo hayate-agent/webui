@@ -1,14 +1,24 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { historyPage, projectMessage } from '../pi-adapter/history-page.mjs';
-test('tool call arguments stay structured so clients can show the command, not JSON', () => {
- const entry = { id: 'a', type: 'message', message: { role: 'assistant', content: [{ type: 'toolCall', id: 't', name: 'bash', arguments: { command: 'ls -la', timeout: 5, big: 'x'.repeat(5000) } }] } };
- const [call] = projectMessage(entry).toolCalls;
- assert.equal(call.arguments.command, 'ls -la');
- assert.equal(call.arguments.timeout, '5');
- const late = projectMessage({ id: 'b', type: 'message', message: { role: 'assistant', content: [{ type: 'toolCall', id: 't', name: 'bash', arguments: { ...Object.fromEntries(Array.from({ length: 12 }, (_, i) => ['k' + i, i])), command: 'echo late' } }] } }).toolCalls[0];
- assert.equal(late.arguments.command, 'echo late', 'command survives the key limit');
- assert.ok(call.arguments.big.length <= 1000 && !('preview' in call.arguments), 'bounded, not wrapped JSON text');
+import { historyPage, projectMessage, quiet } from '../pi-adapter/history-page.mjs';
+test('the chat holds only what a person reads: tool calls are not part of an answer, an answer that only called tools is not shown', () => {
+ const call = { type: 'toolCall', id: 't', name: 'bash', arguments: { command: 'ls -la' } };
+ const entries = [
+  { id: 'u', type: 'message', parentId: null, message: { role: 'user', content: 'list it' } },
+  { id: 'a1', type: 'message', parentId: 'u', message: { role: 'assistant', content: [call] } },
+  { id: 'r1', type: 'message', parentId: 'a1', message: { role: 'toolResult', toolCallId: 't', toolName: 'bash', content: [{ type: 'text', text: 'big output' }] } },
+  { id: 'a2', type: 'message', parentId: 'r1', message: { role: 'assistant', content: [{ type: 'thinking', thinking: 'hm' }, call] } },
+  { id: 'a3', type: 'message', parentId: 'a2', message: { role: 'assistant', content: [{ type: 'text', text: 'Done: 3 files' }, call] } },
+  { id: 'a4', type: 'message', parentId: 'a3', message: { role: 'assistant', content: [], stopReason: 'error', errorMessage: 'boom' } },
+  { id: 'a5', type: 'message', parentId: 'a4', message: { role: 'assistant', content: [{ type: 'text', text: '   ' }] } },
+  { id: 'a6', type: 'message', parentId: 'a5', message: { role: 'assistant', content: [{ type: 'image', mimeType: 'image/png', data: 'QUJD' }, call] } },
+ ];
+ const page = historyPage(entries, 'a6');
+ assert.deepEqual(page.messages.map(message => message.id), ['u', 'a2', 'a3', 'a4', 'a6'], 'tool-only answers, tool results and blank answers are gone; reasoning, text, errors and an answer that is only an image stay');
+ assert.ok(page.messages.every(message => !('toolCalls' in message)), 'no tool call travels with an answer');
+ assert.ok(!JSON.stringify(page).includes('big output') && !JSON.stringify(page).includes('ls -la'), 'neither the output nor the command');
+ assert.equal(quiet([{ id: 'x', role: 'toolResult', text: 'o' }, { id: 'y', role: 'assistant', text: '', toolCalls: [{}] }, { id: 'z', role: 'assistant', text: 'hi', toolCalls: [{}] }, { id: 'w', role: 'user', text: 'q' }]).map(message => [message.id, 'toolCalls' in message]).join(), 'z,false,w,false', 'an older connector\'s page is cleaned the same way');
+ assert.deepEqual(quiet(undefined), []);
 });
 test('native history pages stay bounded and cover10Kmessages without overlap', () => {
  const entries = Array.from({ length: 10000 }, (_, i) => ({ id: String(i), parentId: i ? String(i - 1) : null, type: 'message', message: { role: 'user', content: `Message${i}` } }));
@@ -29,14 +39,14 @@ test('large message and tool arguments are capped before owner socket serializat
  assert.ok(Buffer.byteLength(JSON.stringify(page)) < 16000);
 });
 
-test('pages carry tool duration, timestamps and image metadata without image bytes', () => {
+test('pages carry timestamps and image metadata without image bytes', () => {
  const entries = [
   { id: 'u', type: 'message', parentId: null, timestamp: '2026-11-20T10:00:00.000Z', message: { role: 'user', content: [{ type: 'text', text: 'see' }, { type: 'image', mimeType: 'image/png', data: 'A'.repeat(4000) }] } },
-  { id: 'r', type: 'message', parentId: 'u', timestamp: '2026-11-20T10:00:05.000Z', message: { role: 'toolResult', toolCallId: 't', toolName: 'bash', isError: false, durationMs: 4200, content: [{ type: 'text', text: 'ok' }] } },
+  { id: 'r', type: 'message', parentId: 'u', timestamp: '2026-11-20T10:00:05.000Z', message: { role: 'toolResult', toolCallId: 't', toolName: 'bash', isError: false, durationMs: 4200, content: [{ type: 'text', text: 'ok' }] } }
  ];
  const page = historyPage(entries, 'r');
+ assert.equal(page.messages.length, 1, 'the tool result is not a chat message');
  assert.equal(page.messages[0].timestamp, '2026-11-20T10:00:00.000Z');
  assert.deepEqual(page.messages[0].images, [{ mimeType: 'image/png', bytes: 3000 }]);
  assert.ok(!JSON.stringify(page).includes('AAAA'));
- assert.equal(page.messages[1].durationMs, 4200);
 });

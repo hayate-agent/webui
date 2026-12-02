@@ -9,8 +9,8 @@ async function pickOption(page, label, option) {
 }
 const shownValue = async (page, label) => (await page.getByRole('combobox', { name: label, exact: true }).textContent()).trim();
 const dirRequests = [];
-let submitted, created, forkRequest, archived = false, aborted = false;
-let added = false, renamed, rolled = false, releaseSend, delivered = false;
+let submitted, created, forkRequest, archived = false, setStatuses = [], aborted = false;
+let added = false, renamed, rolled = false, releaseSend, delivered = false, reloadAdmittedAt = 0;
 const chats = Array.from({ length: 45 }, (_, index) => ({ id: `session-${index}`, title: `PI session ${index}`, projectId: null }));
 const backend = createServer(async (req, res) => {
  res.setHeader('content-type', 'application/json');
@@ -23,7 +23,7 @@ const backend = createServer(async (req, res) => {
  if (req.url === '/api/workspace/agents/pi-host/request') {
   let raw = ''; for await (const chunk of req) raw += chunk;
   const { capability, input } = JSON.parse(raw);
-  if (capability === 'projects') return out({ projects: [], features: ['pi-live-v1'] });
+  if (capability === 'projects') return out({ projects: [], features: ['pi-host-v1', 'pi-live-v1'] });
   if (capability === 'activity') return out({ streams: [] });
   if (capability === 'streams' && input.action === 'fork') { forkRequest = input; chats.push({ id: 'forked-session', title: 'Chosen PI session · Fork', projectId: null }); return out({ id: 'forked-session', title: 'Chosen PI session · Fork', projectId: null }); }
   if (capability === 'streams' && input.action === 'create') { created = input; return out({ id: 'session', projectId: null, title: input.title }); }
@@ -33,11 +33,13 @@ const backend = createServer(async (req, res) => {
   if (input.action === 'pi-chats' && input.operation === 'list') return out({ sessions: [{ id: 'chosen', name: 'Chosen PI session', cwd: '/fixture/project', owner: 'tui', chatStatus: 'unselected' }] });
   if (input.action === 'pi-chats' && input.operation === 'preview') return out({ messages: [{ role: 'user', text: 'Investigate build warnings' }, { role: 'assistant', text: 'Found the compiler issue' }] });
   if (input.action === 'pi-chats' && input.operation === 'rename') { renamed = input.name; return out({ renamed: true }); }
-  if (input.action === 'pi-chats' && input.operation === 'set') { if (input.status === 'active') added = true; else archived = true; return out({ updated: true }); }
-  if (capability === 'streams') return out({ streams: [...chats, ...(!archived ? [{ id: 'session', title: 'Existing PI conversation', projectId: null }] : []), ...(added ? [{ id: 'chosen', title: 'Chosen PI session', projectId: null }] : [])], features: ['pi-live-v1', 'standalone-chats', 'idempotent-stream-create', 'pi-chat-bindings', 'chat-fork-v1'] });
+  if (input.action === 'pi-chats' && input.operation === 'set') { setStatuses.push(input.status); if (input.status === 'active') added = true; else archived = true; return out({ updated: true }); }
+  if (capability === 'streams' && reloadAdmittedAt && Date.now() - reloadAdmittedAt < 3000) return out({ streams: [...chats, { id: 'session', title: 'Existing PI conversation', projectId: null, unavailable: true }] });
+  if (capability === 'streams') return out({ streams: [...chats, ...(!archived ? [{ id: 'session', title: 'Existing PI conversation', projectId: null }] : []), ...(added ? [{ id: 'chosen', title: 'Chosen PI session', projectId: null }] : [])], features: ['pi-host-v1', 'pi-live-v1', 'standalone-chats', 'idempotent-stream-create', 'pi-chat-bindings', 'chat-fork-v1'] });
   if (input.action === 'read' && delivered) return out({ id: 'session', title: 'Existing PI conversation', messages: [{ id: 'delivered-followup', role: 'user', text: 'Continue in the same session' }] });
-  if (input.action === 'read') return out({ id: 'session', title: 'Existing PI conversation', busy: false, ...(globalThis.working ? { busy: true, activity: { text: 'Running the test suite', thinking: '', tools: {}, executions: [{ id: 'live', name: 'bash', arguments: '{"command":"npm test","timeout":60}', status: 'running' }] } } : {}), usage: input.before ? undefined : { tokens: globalThis.usedTokens ?? 90000, contextWindow: 200000, percent: (globalThis.usedTokens ?? 90000) / 2000, model: 'claude-test', thinkingLevel: 'high', totals: { input: 1200, output: 340, cacheRead: 50000, cacheWrite: 0, cost: 0.123 } }, before: input.before ? null : 'call', messages: rolled ? [{ id: 'latest', role: 'assistant', text: 'New output after context window rolled' }] : input.before ? [{ id: 'old', role: 'user', text: 'Earlier question' }] : [{ id: 'call', role: 'assistant', timestamp: '2026-11-20T10:15:00.000Z', text: 'Inspecting your project\n\n## Findings\n\n- First finding\n- Second finding\n\n```js\nconst answer = 42;\n```\n\n| Item | Status |\n| --- | --- |\n| Build | Ready |', thinking: 'Checking project dependencies first', toolCalls: [{ id: 'tool', name: 'read', arguments: { path: 'README.md' } }, { id: 'tool2', name: 'bash', arguments: { preview: JSON.stringify({ command: 'ls -la /tmp', timeout: 5 }) } }] }, { id: 'result', role: 'toolResult', toolName: 'read', toolCallId: 'tool', text: 'README contents', durationMs: 4200 }, { id: 'pic', role: 'user', timestamp: '2026-11-20T10:16:00.000Z', text: 'look', images: [{ mimeType: 'image/png', bytes: 20480 }] }] });
+  if (input.action === 'read') return out({ id: 'session', title: 'Existing PI conversation', busy: false, ...(globalThis.working ? { busy: true, activity: { text: 'Running the test suite', thinking: '', tools: {}, executions: [{ id: 'live', name: 'bash', arguments: '{"command":"npm test","timeout":60}', status: 'running' }] } } : {}), usage: input.before ? undefined : { tokens: globalThis.usedTokens ?? 90000, contextWindow: 200000, percent: (globalThis.usedTokens ?? 90000) / 2000, model: 'claude-test', thinkingLevel: 'high', totals: { input: 1200, output: 340, cacheRead: 50000, cacheWrite: 0, cost: 0.123 } }, before: input.before ? null : 'call', messages: rolled ? [{ id: 'latest', role: 'assistant', text: 'New output after context window rolled' }] : input.before ? [{ id: 'old', role: 'user', text: 'Earlier question' }] : [{ id: 'call', role: 'assistant', timestamp: '2026-11-20T10:15:00.000Z', text: 'Inspecting your project\n\n## Findings\n\n- First finding\n- Second finding\n\n```js\nconst answer = 42;\n```\n\n| Item | Status |\n| --- | --- |\n| Build | Ready |', thinking: 'Checking project dependencies first' }, { id: 'pic', role: 'user', timestamp: '2026-11-20T10:16:00.000Z', text: 'look', images: [{ mimeType: 'image/png', bytes: 20480 }] }] });
   if (input.action === 'submission-status') return out({ status: input.streamId === 'session-0' ? 'accepted' : 'unknown' });
+ if (input.action === 'send' && input.text === '/reload') { reloadAdmittedAt = Date.now(); return out({ accepted: true, operation: 'reload', completion: 'reconnect-required' }); }
  if (input.action === 'send') { submitted = input; if (input.text === 'Delayed followup acknowledgement') await new Promise(resolve => { releaseSend = resolve; }); if (!input.mode) { res.statusCode = 409; return out({ error: 'PI busy: choose steer or followUp explicitly' }); } return out({ disposition: 'started' }); }
   if (input.action === 'pi' && input.route.endsWith('/abort')) { aborted = true; return out({ stopped: true }); }
  }
@@ -88,17 +90,11 @@ try {
  // Transcript follows PI's TUI: assistant text flows (no card), tool calls are compact mono lines.
  const flow = await formatted.evaluate(element => { const style = getComputedStyle(element); return { radius: style.borderRadius, border: style.borderTopWidth, background: style.backgroundColor }; });
  assert.deepEqual(flow, { radius: '0px', border: '0px', background: 'rgba(0, 0, 0, 0)' }, 'assistant output flows like the TUI, without a card');
- const toolLine = await page.locator('.tui-tool').first().evaluate(element => { const style = getComputedStyle(element); return { font: style.fontFamily.includes('monospace') || style.fontFamily.includes('Menlo'), height: Math.round(element.getBoundingClientRect().height), text: element.textContent }; });
- assert.ok(toolLine.font && toolLine.height < 32 && /read/.test(toolLine.text), `tool call is one compact monospace line (${JSON.stringify(toolLine)})`);
-const toolTexts = await page.locator('.tui-tool').allTextContents();
- assert.ok(toolTexts.some(text => /bash\s*\$ ls -la \/tmp/.test(text)), `bash call shows its command (${JSON.stringify(toolTexts)})`);
- assert.ok(!toolTexts.some(text => /[{"]command|"timeout"/.test(text)), 'no JSON in tool lines');
+ // The chat holds what a person reads: the gateway sends no tool calls or outputs (they are in the Agents panel).
+ assert.equal(await page.locator('.tui-tool, .tui-result').count(), 0, 'no tool line or tool output in the chat');
  // PI parity: every message shows its time, a finished tool shows `Took 4.2s` in a tinted result box, images are announced.
  const times = await page.locator('time.tui-time').evaluateAll(items => items.filter(item => { const box = item.getBoundingClientRect(); return box.width > 0 && box.height > 0 && getComputedStyle(item).visibility === 'visible'; }).map(item => item.textContent));
  assert.ok(times.length >= 2 && times.every(text => /\d{1,2}:\d{2}/.test(text)), `messages show their time (${JSON.stringify(times)})`);
- assert.equal((await page.locator('.tui-took').first().textContent()).trim(), 'Took 4.2s', 'finished tool shows its duration');
- const resultBg = await page.locator('.tui-result.ok').first().evaluate(element => getComputedStyle(element).backgroundColor);
- assert.notEqual(resultBg, 'rgba(0, 0, 0, 0)', 'tool result sits in a tinted box');
  assert.match(await page.locator('.tui-image').first().textContent(), /image\/png · 20 KB/, 'images are shown as attachments, not silently dropped');
  assert.equal(await page.locator('.ui-message-disclosure').count(), 0, 'no collapsed cards: calls and results are plain transcript lines');
  const userBlock = await page.locator('.ui-chat-message.user').first().evaluate(element => getComputedStyle(element).backgroundColor).catch(() => null);
@@ -147,13 +143,13 @@ const toolTexts = await page.locator('.tui-tool').allTextContents();
  const reveal = await page.evaluate(() => { const tree = document.querySelector('.workspace-tree'), row = tree.querySelector('[aria-current="true"]'); const t = tree.getBoundingClientRect(), r = row?.getBoundingClientRect(); return { found: !!row, inside: !!r && r.top >= t.top - 1 && r.bottom <= t.bottom + 1, scrollable: tree.scrollHeight > tree.clientHeight }; });
  assert.ok(reveal.found && reveal.inside, `reload on #/chat reveals the open chat in the sidebar (${JSON.stringify(reveal)})`);
  await page.setViewportSize({ width: 1280, height: 800 });
- assert.ok(await page.getByText('README contents', { exact: true }).isVisible(), 'tool output is visible without clicking');
+ assert.equal(await page.getByText('README contents', { exact: true }).count(), 0, 'tool output is not in the chat');
  assert.ok(await page.getByText('Checking project dependencies first').first().isVisible(), 'thinking is visible without clicking');
  rolled = true;
  await page.getByText('New output after context window rolled', { exact: true }).waitFor();
  assert.ok(await page.getByText('Inspecting your project', { exact: true }).isVisible(), 'previously displayed message stays when latest page changes');
  assert.ok(await page.getByText('Checking project dependencies first', { exact: true }).isVisible(), 'thinking expansion survives refresh');
- assert.ok(await page.getByText('README contents', { exact: true }).isVisible(), 'tool result expansion survives refresh');
+ assert.equal(await page.getByText('README contents', { exact: true }).count(), 0, 'tool output stays out of the chat after a refresh');
  rolled = false;
  const earlierButton = page.getByRole('button', { name: 'Load earlier messages', exact: true });
  if (await earlierButton.isVisible()) await earlierButton.click();
@@ -190,12 +186,21 @@ const toolTexts = await page.locator('.tui-tool').allTextContents();
  const followupRow = page.getByRole('article').filter({ hasText: 'Continue in the same session' });
 await followupRow.getByText('Follow-up eingereiht · wartet auf PI', { exact: true }).waitFor();
  // Chronology + TUI look: the queued message comes AFTER the running bash output, whose command is not JSON.
- await page.locator('.tui-tool', { hasText: 'npm test' }).waitFor({ timeout: 8000 });
- const order = await page.evaluate(() => { const rows = [...document.querySelectorAll('article, .tui-tool')]; const at = pattern => rows.findIndex(row => pattern.test(row.textContent)); return { tool: at(/bash\s*\$ npm test/), live: at(/Running the test suite/), queued: at(/Continue in the same session/), json: rows.some(row => /"command"/.test(row.textContent)) }; });
- assert.ok(order.tool >= 0 && order.live >= 0 && order.queued > order.tool && order.queued > order.live, `queued message follows live output ${JSON.stringify(order)}`);
- assert.equal(order.json, false, 'live bash call shows its command, not JSON');
+ await page.getByText('Running the test suite').waitFor({ timeout: 8000 });
+ const order = await page.evaluate(() => { const rows = [...document.querySelectorAll('article, .message')]; const at = pattern => rows.findIndex(row => pattern.test(row.textContent)); return { live: at(/Running the test suite/), queued: at(/Continue in the same session/), tool: document.querySelectorAll('.tui-tool').length, json: rows.some(row => /"command"/.test(row.textContent)) }; });
+ assert.ok(order.live >= 0 && order.queued > order.live && order.tool === 0, `queued message follows the live text and no tool line is drawn ${JSON.stringify(order)}`);
+ assert.equal(order.json, false, 'no tool JSON in the chat');
  globalThis.working = false;
+ // /reload: admitted is not finished. The notice shows while PI reconnects and ends by itself when the chat is back.
  delivered = true;
+ await page.getByLabel('Next project step').fill('/reload');
+ await page.getByRole('button', { name: 'Send ↑', exact: true }).click();
+ const reloadNotice = page.getByRole('alert').filter({ hasText: 'Reload läuft' });
+ await reloadNotice.waitFor({ timeout: 5000 });
+ assert.equal(await page.getByText('Abschluss erst nach Wiederverbindung').count(), 0, 'the old "confirmed after reconnect" text is gone');
+ await reloadNotice.waitFor({ state: 'hidden', timeout: 20000 });
+ assert.equal(await page.getByRole('alert').filter({ hasText: 'Reload' }).count(), 0, 'no reload notice stays once PI is back');
+
  await page.waitForFunction(() => [...document.querySelectorAll('article')].filter(row => row.textContent.includes('Continue in the same session')).every(row => !row.textContent.includes('eingereiht')));
  assert.equal(await page.getByText('Continue in the same session', { exact: true }).count(), 1, 'native history replaces queued bubble without duplicate');
  delivered = false;
@@ -239,6 +244,13 @@ await followupRow.getByText('Follow-up eingereiht · wartet auf PI', { exact: tr
  await page.waitForFunction(() => true); for (let i = 0; i < 50 && renamed !== 'Renamed from chat menu'; i++) await new Promise(resolve => setTimeout(resolve, 100));
  assert.equal(renamed, 'Renamed from chat menu', 'chat menu renames the native PI session');
  renamed = undefined;
+ await page.getByRole('button', { name: 'Settings for Existing PI conversation', exact: true }).click();
+ // "Close chat" hides the chat from the list: it asks first; cancelling changes nothing, confirming sets it.
+ await page.getByRole('menuitem', { name: 'Close chat', exact: true }).click();
+ const closeAsk = page.getByRole('dialog', { name: 'Close chat' }); await closeAsk.waitFor();
+ await closeAsk.getByRole('button', { name: 'Cancel', exact: true }).click(); await closeAsk.waitFor({ state: 'hidden' });
+ assert.deepEqual(setStatuses, [], 'cancelling "Close chat" changes nothing');
+ assert.ok(await page.getByRole('button', { name: /Existing PI conversation/ }).first().isVisible(), 'the chat is still listed');
  await page.getByRole('button', { name: 'Settings for Existing PI conversation', exact: true }).click();
  await page.getByRole('menuitem', { name: 'Archive chat', exact: true }).click();
  await page.getByRole('button', { name: /Existing PI conversation/ }).first().waitFor({ state: 'hidden' });
@@ -296,5 +308,5 @@ await followupRow.getByText('Follow-up eingereiht · wartet auf PI', { exact: tr
  assert.equal(await page.locator('.workspace-screen h1').evaluate(element => getComputedStyle(element).fontSize), '18px', 'mobile title hierarchy applies');
  await page.screenshot({ path: '/tmp/hayate-main-chat-mobile.png' });
  assert.deepEqual(errors, []);
- console.log('PI main chat: existing session, earlier messages, tool calls/results, steer and stop passed without modal');
+ console.log('PI main chat: existing session, earlier messages, no tool lines, steer and stop passed without modal');
 } finally { await browser.close(); await dashboard.stop(); backend.closeAllConnections(); await new Promise(resolve => backend.close(resolve)); }

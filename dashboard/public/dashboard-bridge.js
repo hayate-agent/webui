@@ -24,7 +24,9 @@ export async function connectDashboardTools({ request, agentId, streamId }) {
   try { tools = cleanToolList(await request('messages', { action: 'dashboard-tools', op: 'list', streamId })); } catch { tools = []; }
   const call = async (tool, args) => {
     if (!tools.some(entry => entry.name === tool)) throw new Error(`Unknown dashboard tool ${tool}`);
-    const response = await request('messages', { action: 'dashboard-tools', op: 'call', streamId, tool, args: args ?? {} });
+    // `readOnly` lets the call travel the polling read path; the agent refuses it unless the tool is a declared read.
+    const readOnly = tools.find(entry => entry.name === tool)?.kind === 'read';
+    const response = await request('messages', { action: 'dashboard-tools', op: 'call', streamId, tool, args: args ?? {}, ...(readOnly ? { readOnly: true } : {}) });
     return response?.result;
   };
   return { tools, call };

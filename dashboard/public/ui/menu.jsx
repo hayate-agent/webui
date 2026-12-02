@@ -22,11 +22,17 @@ export function openActionMenu(anchor, items, onError, pointer, align = 'start')
   let disposed = false;
   const dispose = () => {
     if (disposed) return; disposed = true;
-    queueMicrotask(() => { root.unmount(); host.remove(); anchor?.focus(); });
+    queueMicrotask(() => { root.unmount(); host.remove(); if (anchor?.isConnected) anchor.focus(); });
     if (disposeCurrent === dispose) disposeCurrent = undefined;
   };
   disposeCurrent = dispose;
-  const virtualAnchor = pointer ? { getBoundingClientRect: () => new DOMRect(pointer.x, pointer.y, 0, 0) } : anchor;
+  // The anchor element may be replaced while the menu is open (the sidebar is redrawn whenever an agent works): a detached element has
+  // no position, which threw the menu to the top of the page. The menu keeps the last position the anchor had while it was in the page.
+  let last = anchor?.getBoundingClientRect?.();
+  const virtualAnchor = pointer ? { getBoundingClientRect: () => new DOMRect(pointer.x, pointer.y, 0, 0) } : {
+    getBoundingClientRect: () => { if (anchor?.isConnected) last = anchor.getBoundingClientRect(); return last ?? new DOMRect(0, 0, 0, 0); },
+    contextElement: anchor,
+  };
   root.render(
     <Menu.Root open onOpenChange={open => { if (!open) dispose(); }}>
       <Menu.Portal>

@@ -1,7 +1,8 @@
 import net from 'node:net';
 import { validatePromptImages } from './media.mjs';
-import { historyPage } from './history-page.mjs';
+import { historyPage, historyOutline, historyAround } from './history-page.mjs';
 import { OPENUI_GUIDE } from './openui-guide.mjs';
+import { choices as modelChoices, currentChoice, checkChoice } from './model-choice.mjs';
 
 // A session counts as shown in the WebUI while the bridge is connected, plus a grace period so a gateway
 // restart does not flip the system prompt (and lose the prompt cache) twice.
@@ -45,7 +46,7 @@ export default function piWebUIConnector(pi) {
       const peer = net.createConnection(path.join(directory, 'owners.sock'));
       socket = peer; peer.setEncoding('utf8'); let buffer = '';
       peer.on('connect', () => { connected = true; lastConnected = Date.now(); });
-      peer.on('connect', () => send({ type: 'register', sessionId: ctx.sessionManager.getSessionId(), cwd: ctx.cwd, name: ctx.sessionManager.getSessionName(), features: ['reload-v1', 'history-page-v1', 'image-prompt-v1', 'history-images-v1'] }));
+      peer.on('connect', () => send({ type: 'register', sessionId: ctx.sessionManager.getSessionId(), cwd: ctx.cwd, name: ctx.sessionManager.getSessionName(), features: ['reload-v1', 'history-page-v1', 'image-prompt-v1', 'history-images-v1', 'history-outline-v1', 'session-model-v1'] }));
       peer.on('error', () => {});
       peer.on('close', () => { if (socket === peer) { socket = undefined; if (connected) lastConnected = Date.now(); connected = false; } if (active) retry = setTimeout(connect, 5000); });
       peer.on('data', chunk => {
@@ -62,6 +63,8 @@ export default function piWebUIConnector(pi) {
           void Promise.resolve().then(async () => {
             const { command, data = {} } = record;
             if (command === 'snapshot-page') return { ...historyPage(ctx.sessionManager.getBranch(), ctx.sessionManager.getLeafId(), data.before), busy: !ctx.isIdle(), sessionFile: ctx.sessionManager.getSessionFile?.() };
+            if (command === 'history-outline') return historyOutline(ctx.sessionManager.getBranch(), ctx.sessionManager.getLeafId());
+            if (command === 'history-around') return historyAround(ctx.sessionManager.getBranch(), ctx.sessionManager.getLeafId(), String(data.id));
             if (command === 'snapshot') return { entries: ctx.sessionManager.getBranch(), busy: !ctx.isIdle(), leafId: ctx.sessionManager.getLeafId(), sessionFile: ctx.sessionManager.getSessionFile?.() };
             if (command === 'reload') {
               if (!ctx.isIdle() || promptReserved) throw Error('Reload requires an idle session');
@@ -74,6 +77,18 @@ export default function piWebUIConnector(pi) {
               return { accepted: true, operation: 'reload', completion: 'reconnect-required' };
             }
             if (command === 'abort') { await ctx.abort(); return { requested: true }; }
+            // Model and reasoning of this session (`session-model-v1`): what PI's own picker offers (scoped models when configured), and the same checks as the gateway.
+            if (command === 'models' || command === 'choose-model') {
+              const scoped = ctx.scopedModels?.length ? ctx.scopedModels.map(item => item.model) : ctx.modelRegistry.getAvailable();
+              const models = modelChoices(scoped), current = () => currentChoice(ctx.model, pi.getThinkingLevel());
+              if (command === 'models') return { models, current: current() };
+              if (!ctx.isIdle() || promptReserved) throw Error('Busy: stop the session or wait');
+              const checked = checkChoice(models, current(), { model: data.model, thinking: data.thinking });
+              if (checked.refused) throw Error('Model choice refused');
+              if (checked.model) { const found = ctx.modelRegistry.find(...checked.model.split('/', 1), checked.model.slice(checked.model.indexOf('/') + 1)); if (!found || !(await pi.setModel(found))) throw Error('Model choice refused'); }
+              if (checked.thinking) pi.setThinkingLevel(checked.thinking);
+              return { current: current() };
+            }
             if (command === 'rename' && typeof data.name === 'string' && data.name.length <= 300) { pi.setSessionName(data.name); return {}; }
             if (command === 'prompt' && typeof data.text === 'string' && (data.text.trim() || data.images?.length) && data.text.length <= 100000) {
               if (data.mode !== undefined && !['steer', 'followUp'].includes(data.mode)) throw Error('Invalid delivery mode');
@@ -90,7 +105,11 @@ export default function piWebUIConnector(pi) {
               return { accepted: true };
             }
             throw Error('Unsupported command');
-          }).then(data => { if (socket === peer) send({ type: 'response', id: record.id, success: true, data }); }, () => { if (socket === peer) send({ type: 'response', id: record.id, success: false }); });
+          }).then(data => { if (socket === peer) send({ type: 'response', id: record.id, success: true, data }); }, error => {
+            // WHY it was refused travels as one fixed word (never the message): the dashboard words it for the operator.
+            const reason = /^Busy:/.test(error?.message) ? 'busy' : /^Use native PI controls/.test(error?.message) ? 'slash-command' : /^Invalid delivery mode/.test(error?.message) ? 'invalid-mode' : 'rejected';
+            if (socket === peer) send({ type: 'response', id: record.id, success: false, reason });
+          });
         }
       });
     };

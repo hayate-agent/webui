@@ -28,6 +28,21 @@ to that API's canonical HTTPS origin. The upstream connection URL may be an
 internal service address, but its certificate remains verified against the
 configured canonical name. No identity or access-token logic is copied here. No permissive CORS or remote HTTP.
 
+## Connect PI and browsers
+
+- **PI sessions:** use the [local adapter](docs/PI-ADAPTER.md) on your workstation,
+  or [pair a PI host](docs/CENTRAL-PI.md) with the central dashboard through the
+  authenticated outbound AgentLink connection. The adapter keeps PI's native
+  runtime and history; remote use does not expose a local PI HTTP port.
+- **Live conversations:** compatible backends deliver workspace updates through
+  WebSocket deltas, with bounded HTTP recovery/fallback. The separate Local PI
+  panel uses SSE; older compatibility views can still poll.
+- **Browser automation:** the separate [Hayate Browser Extension](https://github.com/hayate-agent/browser-extension)
+  has a [v0.1.0 pre-release](https://github.com/hayate-agent/browser-extension/releases/tag/v0.1.0)
+  with Chromium and Firefox ZIPs and checksums. Install manually and pair it with
+  an agent's `browser-bridge` plugin. This is not a Chrome Web Store or signed
+  Firefox/AMO release; the dashboard itself is not a browser extension.
+
 ## Tests and deployment
 
 ```sh
@@ -38,8 +53,11 @@ npm run test:browser
 ```
 
 `Dockerfile` builds and runs only this dashboard. GitHub CI tests builds, HTTP
-security and the browser independently of Core. Tagged releases publish
-`ghcr.io/hayate-agent/webui:<tag>` plus the operator-selectable `stable` channel;
+security and the browser independently of Core. The tag-triggered release
+workflow builds `ghcr.io/hayate-agent/webui:<tag>` plus the operator-selectable
+`stable` channel; a published source snapshot is not itself a tagged release.
+See [GitHub releases](https://github.com/hayate-agent/webui/releases) for available
+versions. For deployment,
 `compose.yaml` shows explicit TLS/backend configuration. It is published and deployed
 independently from Core and backend plugins; an agent does not require a new Core
 image just to receive a frontend fix. Dependency lockfiles make builds reproducible;
@@ -49,8 +67,20 @@ The frontend checks API/service capabilities. Backend state, approvals and histo
 remain with their owning agent. A disconnected or incompatible API must fail
 explicitly; productive requests are never automatically retried.
 
-## Backend plugins
+## Messaging and backend integrations
+
+Hayate also supports Matrix and an optional [Slack Socket Mode gateway](https://github.com/hayate-agent/plugins/blob/main/docs/slack-gateway.md).
+Slack provides DMs, mention-engaged channel threads and file/image transfer;
+Matrix supports DMs/rooms and encrypted conversations. These gateways run on the
+agent, not inside this dashboard. Configure their credentials and conversation/access
+policies on that host. Installing the WebUI neither enables a messaging gateway
+nor imports its history into the dashboard; Slack does not implement history import
+or interactive approvals.
 
 AgentLink, AgentHub, workspace, identity and credentials are installed on the
-agent from the Plugins project. This dashboard references their APIs rather than
-bundling their implementations. See [project boundaries](docs/BOUNDARIES.md).
+agent from the [Plugins project](https://github.com/hayate-agent/plugins).
+AgentLink supports separately paired Hayate agents and the outbound connection
+used by the PI adapter; PI's runtime and history remain owned by its host.
+Browser automation additionally needs Plugins' `browser-bridge` and the separate
+extension. This dashboard references backend APIs rather than bundling their
+implementations. See [project boundaries](docs/BOUNDARIES.md).

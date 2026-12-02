@@ -83,8 +83,18 @@ test('connected sessions are told that the WebUI renders openui blocks; unconnec
   assert.ok(result.systemPrompt.includes('Metric(label: string'), 'lists the real components');
   assert.equal(hook({ systemPrompt: result.systemPrompt }), undefined, 'never appended twice');
   assert.equal(hook({}), undefined); assert.equal(hook({ systemPrompt: 7 }), undefined);
-  assert.ok(OPENUI_GUIDE.length < 8000, 'guide stays small');
-  assert.doesNotMatch(OPENUI_GUIDE, /Button\(|@Run|Btn\(/, 'chat blocks are data-only: no buttons, queries or actions are advertised');
+  assert.ok(OPENUI_GUIDE.length < 14000, 'guide stays bounded (it is part of every connected turn)');
+  // Blocks in the chat reach the dashboard tools, so the agent must be told how; it must never be told they cannot.
+  assert.doesNotMatch(OPENUI_GUIDE, /cannot fetch data or call tools/, 'the guide must not deny the tools');
+  assert.match(OPENUI_GUIDE, /Query\("<tool>"/); assert.match(OPENUI_GUIDE, /Mutation\("<tool>"/); assert.match(OPENUI_GUIDE, /mcp__<server>__<tool>/);
+  assert.match(OPENUI_GUIDE, /Btn\(label: string, action\?: ActionExpression\)/, 'the button is advertised under its real name');
+  assert.match(OPENUI_GUIDE, /never offer to build one/);
+  assert.match(OPENUI_GUIDE, /## Query — Live Data Fetching/); assert.match(OPENUI_GUIDE, /## Mutation — Write Operations/); assert.match(OPENUI_GUIDE, /## Action — Button Behavior/, 'the generated sections for tools are present');
+  assert.doesNotMatch(OPENUI_GUIDE, /Interactive Filters|## Forms/, 'no sections for components this library does not have');
+  // Every example in the guide must be something the chat can render: no components/steps/variables of a bigger kit.
+  assert.doesNotMatch(OPENUI_GUIDE.replaceAll('NOT `$metrics = Query(...)`', '').replaceAll('NOT `$result`', ''), /Button\(|TextContent\(|@Reset|@Set\b|@ToAssistant|@OpenUrl|\$\w+ = |, \$\w+[,}\)]/, 'no unsupported example syntax');
+  const rules = OPENUI_GUIDE.slice(OPENUI_GUIDE.indexOf('## Syntax Rules'), OPENUI_GUIDE.indexOf('## Component Signatures')).match(/^\d+\. /gm).map(item => parseInt(item));
+  assert.deepEqual(rules, rules.map((_, index) => index + 1), 'syntax rules are numbered without gaps');
   // Gateway gone: still told during the grace period (a restart must not flip the prompt), not after it.
   await server.close();
   await new Promise(resolve => setTimeout(resolve, 100));

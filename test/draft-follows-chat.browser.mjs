@@ -23,10 +23,10 @@ const backend = createServer(async (req, res) => {
  if (req.url === '/api/workspace/agents/pi-host/request') {
   let raw = ''; for await (const chunk of req) raw += chunk;
   const { capability, input } = JSON.parse(raw);
-  if (capability === 'projects') return out({ projects: [], features: ['pi-live-v1'] });
+  if (capability === 'projects') return out({ projects: [], features: ['pi-host-v1', 'pi-live-v1'] });
   if (capability === 'activity') return out({ streams: [] });
   if (capability === 'streams' && input.action === 'create') { if (failCreate) { res.statusCode = 503; return out({ error: 'The agent is not connected right now; nothing was sent.' }); } return out({ id: 'created', projectId: null, title: input.title }); }
-  if (capability === 'streams') return out({ streams: [{ id: 'old', title: 'Existing PI conversation', projectId: null }], features: ['pi-live-v1', 'standalone-chats', 'idempotent-stream-create'] });
+  if (capability === 'streams') return out({ streams: [{ id: 'old', title: 'Existing PI conversation', projectId: null }], features: ['pi-host-v1', 'pi-live-v1', 'standalone-chats', 'idempotent-stream-create'] });
   if (input.action === 'pi' && input.route?.startsWith('/api/pi/dirs')) return out(input.route === '/api/pi/dirs' ? { roots: ['/fixture'] } : { directory: '/fixture', parent: null, entries: [] });
   if (input.action === 'pi' && input.route === '/api/pi/sessions') return out({ roots: ['/fixture'], sessions: [] });
   if (input.action === 'send') { sends.push(input); return out({ accepted: true }); }

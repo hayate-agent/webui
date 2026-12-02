@@ -10,8 +10,12 @@ import { createAccountMenu } from './account-menu.js';
 import { styleAuthDialogs } from './auth-style.js';
 import { mountPi } from './pi-client.js';
 import { setupMobileNavigation } from './mobile-nav.js';
+import { createViewportFit } from './viewport-fit.js';
 import { preferences, applyToPage } from './preferences.js';
 import { openAppearance } from './appearance.js';
+import { createVersionWatch } from './version-watch.js';
+// The keyboard must never cover the composer (see viewport-fit.js).
+createViewportFit();
 
 mountShell();
 const $ = id => document.getElementById(id);
@@ -61,7 +65,8 @@ async function copy(text, node) {
   setTimeout(() => { if (node.isConnected) node.textContent = 'Copy'; }, 1400);
 }
 // `live: false` (user text) keeps ```openui as plain code: only assistant output may become live UI.
-function markdown(text, { live = true } = {}) {
+// `chip(source)`: in a chat with a dashboard stage the openui program is not drawn here but replaced by a small chip (see dashboard-stage.js).
+function markdown(text, { live = true, chip } = {}) {
   const body = element('div', undefined, 'body');
   // No raw HTML, images, SVG, styles, event handlers or model-defined UI controls.
   const html = marked.parse(text, { async: false });
@@ -79,6 +84,7 @@ function markdown(text, { live = true } = {}) {
   }
   for (const pre of body.querySelectorAll('pre')) {
     const code = pre.querySelector('code');
+    if (live && chip && isOpenUIFence(code)) { pre.replaceWith(chip(code.textContent)); continue; }
     if (live && isOpenUIFence(code)) {
       mountOpenUIBlock(pre, code.textContent, { confirm: confirmDashboardWrite, showCode: (host, source) => { const stand = document.createElement('pre'); const inner = document.createElement('code'); inner.textContent = source; stand.append(inner); host.append(stand); mountBeautifulCode(stand, 'openui'); } });
       continue;
@@ -282,4 +288,16 @@ fetch('/build-info.json', { cache: 'no-store' }).then(response => response.ok ? 
   const title = ok && info.revision ? `Hayate WebUI revision ${info.revision}` : 'Hayate WebUI (revision unknown)';
   const fill = () => { for (const label of document.querySelectorAll('[data-webui-version]')) { if (label.textContent !== text) label.textContent = text; if (label.title !== title) label.title = title; } };
   fill(); new MutationObserver(fill).observe(document.body, { childList: true, subtree: true });
+  // A deployment while this tab is open: say so, one click reloads (nothing is reloaded unasked: drafts stay until the operator decides).
+  const watch = createVersionWatch({
+    fetchInfo: () => fetch('/build-info.json', { cache: 'no-store' }).then(response => response.ok ? response.json() : Promise.reject(new Error(String(response.status)))),
+    onNewer: () => {
+      const bar = document.createElement('div'); bar.className = 'version-notice'; bar.setAttribute('role', 'status');
+      const text = document.createElement('span'); text.textContent = 'A newer version of the WebUI is available.';
+      const reload = document.createElement('button'); reload.type = 'button'; reload.textContent = 'Reload now'; reload.onclick = () => location.reload();
+      const later = document.createElement('button'); later.type = 'button'; later.textContent = 'Later'; later.onclick = () => bar.remove();
+      bar.append(text, reload, later); document.body.append(bar);
+    },
+  }).start(ok ? info.revision : undefined);
+  document.addEventListener('visibilitychange', () => { void watch.check(); });
 }).catch(() => { for (const label of document.querySelectorAll('[data-webui-version]')) label.textContent = 'WebUI version unavailable'; });

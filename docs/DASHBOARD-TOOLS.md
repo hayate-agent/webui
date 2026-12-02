@@ -79,12 +79,22 @@ Agent contract, carried by the existing `messages` capability (no relay re-enrol
 
 - The **agent** marks what is read-only. Anything not marked `read` is a write. Names must match
   `[A-Za-z0-9_.:-]{1,80}`, at most 64 tools.
-- **PI hosts** (`pi-adapter/relay-client.mjs`, fixed list `DASHBOARD_TOOLS`) offer one read-only tool:
-  `list_sessions` returns `{ sessions: [{ id, name, busy }], count }` for the chats the operator selected
-  for this relay (max 200). No working directory, owner or message text. Adding a tool there is a
-  security decision and needs its own test that no private data leaks.
-- **Hayate agents** (Peter, example, Akira, Che, Randy) do not implement this action yet. Until they do,
-  `list` fails and the dashboard has **no tools at all** (never "all tools").
+- **PI hosts** (`pi-adapter/relay-client.mjs`, `pi-adapter/mcp-tools.mjs`) offer, by default and without any
+  setting: `list_sessions` (read; `{ sessions: [{ id, name, busy }], count }` for the chats the operator
+  selected for this relay, max 200, no working directory, owner or message text) **plus the tools of the MCP
+  servers in the host's `~/.pi/agent/mcp.json`** (`PI_CODING_AGENT_DIR` respected). Same rules as every Hayate
+  agent: names `mcp__<server>__<tool>` (or `mcph_<hash>_…` when that form is ambiguous), `read` only when the
+  server declares `readOnlyHint` (checked against the server again at execution), everything else is a write,
+  disabled/`hidden` servers and tools are not offered, results above 150 000 bytes are refused. `${NAME}`
+  in `headers`/`env` is resolved from the gateway environment or the login shell; `!command` values are
+  never run (that server is skipped). A server that cannot connect is skipped, never fatal.
+- **Every Hayate agent** (Peter, example, Akira, Che, Randy) offers this action by default: the
+  tools of its own MCP servers. The agent side is the plugin `workspace` (`dashboard-tools-setting.mjs`).
+  A Core without MCP tools, or `"dashboardTools": "off"` in the agent's `workspace.json`, offers none:
+  then `list` returns nothing and the dashboard has **no tools at all** (never "all tools").
+  `workspace.json` can only narrow the default: `"read"` (only tools the MCP server marks read-only) or `"off"`.
+  A peer that is paired directly with an agent (not the operator's own dashboard) gets reads only from the
+  default; writes for such a peer need `"dashboardTools": "all"` written in `workspace.json`.
 - A tool that is not in the agent's list is refused in the browser; the call never leaves it.
 - In `strict` mode a write opens a dialog with the tool name and its arguments. "Run once" runs
   that single call; "Cancel", Escape and closing the dialog refuse it.
@@ -93,5 +103,6 @@ Agent contract, carried by the existing `messages` capability (no relay re-enrol
 ## Not covered by this switch
 
 The switch governs what a dashboard may call. It does not decide which tools an agent offers or
-which of them are marked read-only. That mark comes from the agent and must be reviewed per agent
-before dashboards are enabled for it.
+which of them are marked read-only. That mark comes from the MCP server (`readOnlyHint`) and is
+checked again at the agent when a tool runs; a tool without the mark is a write and, in `strict`
+mode, needs the operator's confirmation for every call.

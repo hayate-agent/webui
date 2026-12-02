@@ -84,3 +84,8 @@ body .workspace-screen button:active,body .workspace-dialog button:active{transf
 .my-messages-button{font-size:0}.my-messages-button::before{content:"☰";font-size:1rem}
 .my-messages-fork{flex:none}
 @media (max-width:640px){.my-messages-item{flex-wrap:wrap}.my-messages-open{flex-basis:100%}}
+/* The conversation list folded away (wide screens). Here, not in components.css: the older unlayered rules for the grid and the aside beat any layered rule. */
+@media(min-width:1000px){
+body[data-side-collapsed]:has(.workspace-screen:not([hidden])){grid-template-columns:minmax(0,1fr)}
+body[data-side-collapsed]:has(.workspace-screen:not([hidden])) aside{display:none}
+}

@@ -10,6 +10,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { WebSocket } from 'ws';
 import { startRelayClient } from '../pi-adapter/relay-client.mjs';
+import { createMcpTools } from '../pi-adapter/mcp-tools.mjs';
 const plugins = process.env.PI_WEBUI_PLUGINS_ROOT;
 test('actual AgentRelay pairs, approves, forwards PI requests and revokes connection', { skip: !plugins, timeout: 20000 }, async () => {
  const temp = await mkdtemp(path.join(os.tmpdir(), 'pi-real-relay-'));
@@ -45,11 +46,11 @@ test('actual AgentRelay pairs, approves, forwards PI requests and revokes connec
   await new Promise(resolve => adapter.listen(0, '127.0.0.1', resolve));
   const stateFile = path.join(temp, 'enrollment.json'); await writeFile(stateFile, JSON.stringify(enrollment));
   class TestSocket extends WebSocket { constructor(url, protocol, options) { super(url, protocol, { ...options, rejectUnauthorized: false }); } }
-  client = await startRelayClient({ endpoint, stateFile, adapterOrigin: `http://127.0.0.1:${adapter.address().port}`, WebSocketClass: TestSocket });
+  client = await startRelayClient({ endpoint, stateFile, adapterOrigin: `http://127.0.0.1:${adapter.address().port}`, WebSocketClass: TestSocket, mcpTools: createMcpTools({ configFile: '/nonexistent/mcp.json', env: {} }) });
   // Wait for the concrete relay connection, with a bounded event-driven timeout.
   await new Promise((resolve, reject) => { const deadline = setTimeout(() => { clearInterval(poll); reject(Error('Relay did not connect')); }, 3000); const poll = setInterval(() => { if (relay.list('operator')[0].connected) { clearInterval(poll); clearTimeout(deadline); resolve(); } }, 10); });
   const query = { endpoint: endpoint + '/agents/' + enrollment.id, token: paired.token };
-  assert.deepEqual(await relay.request({ ...query, capability: 'projects', input: { action: 'list' } }), { projects: [], features: ['pi-live-v1'] });
+  assert.deepEqual(await relay.request({ ...query, capability: 'projects', input: { action: 'list' } }), { projects: [], features: ['working-directory-v1', 'directory-create-v1', 'turn-control-v1', 'pi-live-v1'] });
   assert.equal((await relay.request({ ...query, capability: 'messages', input: { action: 'pi', route: '/api/pi/sessions/existing/prompt', body: { text: 'Live' } } })).disposition, 'started'); assert.equal(calls, 1);
   await assert.rejects(relay.request({ ...query, capability: 'messages', input: { action: 'pi', route: '/api/credentials' } })); assert.equal(calls, 1);
   // Streaming: the actual relay negotiates stream-delta-v1 and fans the

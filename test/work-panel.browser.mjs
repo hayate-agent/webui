@@ -1,0 +1,235 @@
+// The agent's work (steps, router and subagent runs) stands to the RIGHT of the open chat. It appears only for agents that announce
+// `work-list-v1`, shows active runs first, follows the chat that is open (never a stale answer), and is below the chat on narrow screens.
+import { chromium } from 'playwright';
+import { createServer } from 'node:http';
+import assert from 'node:assert/strict';
+import { createDashboard } from '../server/server.mjs';
+
+const mode = process.argv.includes('--legacy') ? 'legacy' : process.argv.includes('--nostep') ? 'nostep' : 'work';
+const records = { s1: [
+  { id: 'r1', source: 'main', state: 'active', goal: 'Fix the keyboard overlap', updatedAt: 3, hiddenTasks: 0, tasks: [{ id: 'a', label: 'Reproduce on 673px', state: 'completed' }, { id: 'b', label: 'Write the fix', state: 'running', model: 'homelab/gpt-6.1-sol', reasoning: 'high' }, { id: 'c', label: 'Ship', state: 'pending' }] },
+  { id: 'long', source: 'subagent', state: 'active', goal: 'Investigate why every saved session of the whole workstation shows a locked composer after it was reopened from the dashboard and what the adapter must check before it may start a second process for it', updatedAt: 2.5, hiddenTasks: 0, tasks: [{ id: 'l', label: 'Read the adapter, the relay, the browser client and every test that touches the resume path before changing anything at all', state: 'failed' }] },
+  { id: 'many', source: 'main', state: 'active', goal: 'Nine steps', updatedAt: 2.2, hiddenTasks: 2, model: 'homelab/claude-sonnet-5-5', reasoning: 'high', tasks: Array.from({ length: 9 }, (_, i) => ({ id: 'm' + i, label: 'Step number ' + (i + 1), state: i < 7 ? 'completed' : i === 7 ? 'running' : 'pending' })) },
+  { id: 'r2', source: 'subagent', state: 'returned', updatedAt: 2, hiddenTasks: 0, tasks: [{ id: 'x', label: 'Read the logs', state: 'completed' }] },
+  ...Array.from({ length: 5 }, (_, i) => ({ id: 'old' + i, source: 'router', state: 'returned', updatedAt: 1, hiddenTasks: 0, tasks: [{ id: 'o', label: 'Old run ' + i, state: 'completed' }] })),
+], s2: [] };
+const stepAsks = [];
+let workCalls = 0, delaySlow = false, held = 0;
+const backend = createServer(async (req, res) => {
+ res.setHeader('content-type', 'application/json'); const out = value => res.end(JSON.stringify(value));
+ if (req.url === '/api/auth') return out({ required: false, authenticated: true });
+ if (req.url === '/api/state') return out({ agent: 'Central', backends: { workspaces: 1 }, chats: [] });
+ if (req.url === '/api/preferences') return out({ theme: 'green', mode: 'system', hidden: [], name: '' });
+ if (req.url === '/api/workspace/capabilities') return out({ workspaces: 1, 'agent-hub': 1, 'local-agent': false, 'project-creation': false });
+ if (req.url === '/api/workspace/state') return out({ agent: 'Central', projects: [], streams: [], settings: {} });
+ if (req.url === '/api/workspace/agents') return out({ agents: [{ id: 'h', name: 'PI host', capabilities: ['projects', 'streams', 'messages', 'activity'] }] });
+ if (req.url === '/api/workspace/agents/h/request') {
+  let raw = ''; for await (const chunk of req) raw += chunk;
+  const { capability, input } = JSON.parse(raw);
+  if (capability === 'projects') return out({ projects: [], features: [] });
+  if (capability === 'activity') return out({ streams: [] });
+  if (capability === 'streams') return out({ streams: [{ id: 's1', title: 'Busy chat', projectId: null }, { id: 's2', title: 'Quiet chat', projectId: null }], features: mode === 'legacy' ? [] : mode === 'nostep' ? ['work-list-v1'] : ['work-list-v1', 'work-step-v1'] });
+  if (input.action === 'work') { workCalls++; if (mode === 'legacy') { res.statusCode = 403; return out({ error: 'not supported' }); } if (input.streamId === 's1' && delaySlow) { held++; await new Promise(r => setTimeout(r, 1500)); } return out({ records: records[input.streamId] ?? [], total: (records[input.streamId] ?? []).length }); }
+  if (input.action === 'work-step') { stepAsks.push(input); if (input.callId === 'gone') { res.statusCode = 404; return out({ error: 'Step not found' }); } return out({ id: input.callId, label: 'x', state: 'completed', input: 'npm test -- --reporter=dot', output: '<b>12 passed</b>\nline two', truncated: input.callId === 'cut' }); }
+  if (input.action === 'read') return out({ id: input.streamId, title: 'chat', busy: false, messages: [{ id: 'm1', role: 'user', text: 'hello', timestamp: 1000 }], before: null, historyTruncated: false });
+  return out({});
+ }
+ if (req.url.includes('events')) { res.writeHead(200, { 'content-type': 'text/event-stream' }); return res.write(': ready\n\n'); }
+ res.writeHead(404); res.end('{}');
+});
+await new Promise(resolve => backend.listen(0, '127.0.0.1', resolve));
+const reserve = createServer(); await new Promise(resolve => reserve.listen(0, '127.0.0.1', resolve)); const port = reserve.address().port; await new Promise(resolve => reserve.close(resolve));
+const origin = `http://127.0.0.1:${port}`;
+const dashboard = await createDashboard({ origin, upstream: `http://127.0.0.1:${backend.address().port}` });
+const browser = await chromium.launch({ headless: true });
+try {
+ const page = await browser.newPage({ viewport: { width: 1280, height: 820 } }); const errors = []; page.on('pageerror', error => errors.push(error.message));
+ await page.goto(origin);
+ const panel = page.locator('.work-panel');
+ if (mode === 'nostep') {
+  // An agent that lists work but does not announce `work-step-v1` is never asked for a step, and offers no "Show output".
+  records.s1.unshift({ id: 'tools', source: 'turn', state: 'active', goal: 'The turn', updatedAt: 9, hiddenTasks: 0, tasks: [{ id: 'call1', label: 'bash: npm test', state: 'completed' }] });
+  await page.getByRole('button', { name: 'Busy chat', exact: true }).first().click();
+  await page.locator('.work-card[data-work-id="tools"]').waitFor({ timeout: 9000 });
+  await page.locator('.work-card[data-work-id="tools"]').click();
+  const detail = page.getByRole('dialog'); await detail.waitFor({ state: 'visible', timeout: 4000 });
+  assert.equal(await detail.locator('.work-detail-step').count(), 1, 'the step is listed');
+  assert.equal(await detail.locator('.work-detail-step-open').count(), 0, 'but cannot be opened');
+  assert.equal(stepAsks.length, 0, 'and nothing was asked');
+  console.log('work panel: step output only for agents that announce it'); process.exit(0);
+ }
+ if (mode === 'legacy') {
+  await page.getByRole('button', { name: 'Busy chat', exact: true }).first().click();
+  await page.locator('.workspace-content').first().waitFor();
+  await page.waitForTimeout(600);
+  assert.equal(workCalls, 0, 'an agent without work-list-v1 is never asked');
+  assert.equal(await panel.isHidden(), true, 'and no panel is shown');
+  assert.deepEqual(errors, []); console.log('legacy ok'); process.exitCode = 0;
+ } else {
+  // A chat without work: no panel at all.
+  await page.getByRole('button', { name: 'Quiet chat', exact: true }).first().click();
+  await page.locator('.workspace-content').first().waitFor(); await page.waitForTimeout(400);
+  assert.equal(await panel.isHidden(), true, 'no work, no panel');
+  // A chat with work: the panel appears to the RIGHT of the chat, active run first.
+  await page.getByRole('button', { name: 'Busy chat', exact: true }).first().click();
+  await panel.waitFor({ state: 'visible', timeout: 8000 });
+  const geometry = () => page.evaluate(() => { const r = selector => { const box = document.querySelector(selector).getBoundingClientRect(); return { left: box.left, right: box.right, top: box.top, bottom: box.bottom, height: box.height }; }; return { panel: r('.work-panel'), chat: r('.workspace-chat-column') }; });
+  if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT });
+  let box = await geometry();
+  assert.ok(box.chat.right <= box.panel.left + 1, `the panel is right of the chat ${JSON.stringify(box)}`);
+  assert.ok(box.chat.height > 300 && box.panel.height > 150, `usable heights ${JSON.stringify(box)}`);
+  assert.equal(await page.locator('.work-card').first().getAttribute('data-state'), 'active', 'the running run is first');
+  // The main thread stands out and comes first; the subagent ('long', listed by the agent BEFORE 'many') follows it.
+  assert.deepEqual(await page.locator('.work-card[data-state="active"]').evaluateAll(cards => cards.map(card => card.dataset.workId)), ['r1', 'many', 'long'], 'main runs first, the subagent after them');
+  assert.deepEqual(await page.locator('.work-card-role').evaluateAll(tags => tags.map(tag => tag.closest('.work-card').dataset.workId)), ['r1', 'many', 'old0', 'old1'], 'exactly the main-thread cards carry the star (finished ones too; the 3 newest finished runs are shown, r2 is a subagent)');
+  assert.equal(await page.locator('.work-card[data-work-id="r1"] .work-card-role').getAttribute('aria-label'), 'Main thread', 'the star is named for screen readers');
+  assert.equal(await page.locator('.work-card[data-work-id="long"] .work-card-role').count(), 0, 'a subagent has no star');
+  const edge = await page.evaluate(() => ['r1', 'long'].map(id => { const style = getComputedStyle(document.querySelector(`.work-card[data-work-id="${id}"]`)); return [parseFloat(style.borderLeftWidth), style.backgroundColor]; }));
+  assert.equal(edge[0][0], 3, 'the main card has an accent bar'); assert.equal(edge[1][0], 1, 'a subagent card keeps the plain border'); assert.notEqual(edge[0][1], edge[1][1], 'and a different background');
+  assert.equal(await page.locator('.work-card').first().locator('.work-card-goal').textContent(), 'Fix the keyboard overlap');
+  assert.equal(await page.locator('.work-card[data-work-id="r1"] .work-task[data-state="running"] .work-task-label').textContent(), 'Write the fix');
+  assert.equal(await page.locator('.work-card[data-work-id="r1"] .work-task[data-state="running"]').getAttribute('title'), 'Write the fix · running · gpt-6.1-sol · high', 'the model is in the tooltip, not a line of its own');
+  // Status is a SYMBOL per step and per run, not a word; a different symbol for each state.
+  assert.equal(await page.locator('.work-task-mark, .work-task .work-card-state').count(), 0, 'a step has no status word or glyph character, only its symbol (the head of a run names its state)');
+  const icons = await page.locator('.work-card[data-work-id="r1"] .work-task').evaluateAll(rows => rows.map(row => [row.dataset.state, row.querySelector('svg.work-icon').dataset.icon]));
+  assert.deepEqual(icons.slice(0, 2), [['completed', 'check'], ['running', 'spinner']], `symbols follow the state ${JSON.stringify(icons)}`);
+  assert.equal(await page.locator('.work-card[data-work-id="long"] .work-task > svg.work-icon').getAttribute('data-icon'), 'cross', 'a failed step has its own symbol');
+  assert.equal(await page.locator('.work-card[data-work-id="r1"] .work-task[data-state="pending"] > svg.work-icon').getAttribute('data-icon'), 'circle', 'a waiting step an empty circle');
+  assert.equal(await page.locator('.work-card[data-state="active"] > .work-card-head > svg.work-icon').first().getAttribute('data-icon'), 'spinner');
+  assert.equal(await page.locator('.work-card[data-state="returned"] > .work-card-head > svg.work-icon').first().getAttribute('data-icon'), 'check');
+  // The head of a run is TWO lines: model / reasoning + state, then the task summary (one line each, cut with an ellipsis).
+  const head = await page.locator('.work-card[data-work-id="many"] .work-card-head').evaluate(node => { const lh = n => parseFloat(getComputedStyle(n).lineHeight); const t = s => node.querySelector(s); return { model: t('.work-card-model').textContent, state: t('.work-card-state').textContent, goal: t('.work-card-goal').textContent, modelLines: t('.work-card-model').getBoundingClientRect().height / lh(t('.work-card-model')), goalLines: t('.work-card-goal').getBoundingClientRect().height / lh(t('.work-card-goal')), top: t('.work-card-meta').getBoundingClientRect().bottom <= t('.work-card-goal').getBoundingClientRect().top + 1 }; });
+  assert.deepEqual([head.model, head.state, head.goal, head.top], ['claude-sonnet-5-5 · high', 'running', 'Nine steps', true], `model/reasoning and state above the task ${JSON.stringify(head)}`);
+  assert.ok(head.modelLines <= 1.05 && head.goalLines <= 1.05, `each head line is one line ${JSON.stringify(head)}`);
+  // A run without a model of its own shows the model of its running step; one without any names its source.
+  assert.equal(await page.locator('.work-card[data-work-id="r1"] .work-card-model').textContent(), 'gpt-6.1-sol · high');
+  assert.equal(await page.locator('.work-card[data-work-id="r2"] .work-card-model').textContent(), 'Subagent');
+  assert.equal(await page.locator('.work-card[data-work-id="r2"] .work-card-goal').textContent(), 'No task summary', 'the source is not said twice');
+  for (const width of [1024, 1280]) {
+    await page.setViewportSize({ width, height: 820 });
+    const model = page.locator('.work-card[data-work-id="many"] .work-card-model');
+    const metrics = await model.evaluate(n => ({ scroll: n.scrollWidth, client: n.clientWidth }));
+    assert.ok(metrics.scroll <= metrics.client, `model and reasoning fit at ${width}px: ${JSON.stringify(metrics)}`);
+  }
+  // An overlong goal stays ONE line in the head (the full text is in the detail).
+  assert.equal(await page.locator('.work-card[data-work-id="long"] .work-card-goal').evaluate(n => n.getBoundingClientRect().height / parseFloat(getComputedStyle(n).lineHeight) <= 1.05), true, 'a long goal is one line');
+  // At most six step lines under the head; the running step stays among them; the rest is one "+N more" line that opens the detail.
+  const many = page.locator('.work-card[data-work-id="many"]');
+  assert.deepEqual(await many.locator('.work-task-label').allTextContents(), ['Step number 3', 'Step number 4', 'Step number 5', 'Step number 6', 'Step number 7', 'Step number 8'], 'six steps, the running one (8) included');
+  assert.equal((await many.locator('.work-task-more-button').textContent()).trim(), '+5 more · show all', 'three hidden by the panel + two the agent did not send');
+  assert.equal(await page.locator('.work-task').evaluateAll(rows => Math.max(...rows.map(n => n.getBoundingClientRect().height / parseFloat(getComputedStyle(n).lineHeight)))) <= 1.05, true, 'a step is one line');
+  assert.equal((await page.locator('.work-panel-count').textContent()).trim(), '2 running · 8/13');
+  // A finished run (no step running, nothing waiting) shows how it ENDED: its newest steps, not its first ones.
+  records.s1.unshift({ id: 'fin', source: 'turn', state: 'returned', goal: 'Finished with many calls', updatedAt: 9, hiddenTasks: 0, tasks: Array.from({ length: 10 }, (_, i) => ({ id: 'f' + i, label: 'Call ' + (i + 1), state: 'completed' })) });
+  await page.locator('.work-card[data-work-id="fin"]').waitFor({ timeout: 9000 });
+  assert.deepEqual(await page.locator('.work-card[data-work-id="fin"] .work-task-label').allTextContents(), ['Call 5', 'Call 6', 'Call 7', 'Call 8', 'Call 9', 'Call 10'], 'the newest six of a finished run');
+  records.s1.shift();
+  await page.locator('.work-card[data-work-id="fin"]').waitFor({ state: 'detached', timeout: 9000 });   // the next poll no longer lists it
+  // "+5 more · show all" opens the detail with EVERY step of that run (not only the six of the column).
+  await many.locator('.work-task-more-button').click();
+  const everything = page.getByRole('dialog'); await everything.waitFor({ state: 'visible', timeout: 4000 });
+  assert.equal(await everything.locator('.work-detail-step').count(), 9, 'all nine steps are in the detail');
+  assert.match(await everything.locator('.work-detail-head').textContent(), /claude-sonnet-5-5 · high/, 'the detail names the model too');
+  await page.keyboard.press('Escape'); await everything.waitFor({ state: 'detached', timeout: 3000 });
+  // The detail of the agent's own turn opens a step: what it was asked and what it ANSWERED (the chat no longer shows tool output).
+  records.s1.unshift({ id: 'tools', source: 'turn', state: 'active', goal: 'The turn', updatedAt: 9, hiddenTasks: 0, tasks: [{ id: 'call1', label: 'bash: npm test', state: 'completed' }, { id: 'cut', label: 'bash: long', state: 'completed' }, { id: 'gone', label: 'bash: old', state: 'completed' }] });
+  await page.locator('.work-card[data-work-id="tools"]').waitFor({ timeout: 9000 });
+  await page.locator('.work-card[data-work-id="tools"]').click();
+  const turn = page.getByRole('dialog'); await turn.waitFor({ state: 'visible', timeout: 4000 });
+  assert.equal(await turn.locator('.work-detail-step-open').count(), 3, 'every step of the turn can be opened');
+  await turn.locator('.work-detail-step-open').first().click();
+  await turn.locator('.work-detail-output-text').first().waitFor({ timeout: 4000 });
+  assert.deepEqual(await turn.locator('.work-detail-output-text').allTextContents(), ['npm test -- --reporter=dot', '<b>12 passed</b>\nline two'], 'the command and the real output, shown as TEXT (no markup)');
+  assert.equal(await turn.locator('.work-detail-output b').count(), 0, 'output is never interpreted as HTML');
+  if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT.replace('.png', '-step.png') });
+  assert.deepEqual([stepAsks.at(-1).streamId, stepAsks.at(-1).callId, stepAsks.at(-1).runId], ['s1', 'call1', 'tools'], 'the right step of the right chat is asked');
+  await page.waitForTimeout(4500);   // two polls redraw the detail: the opened step stays open
+  assert.equal(await turn.locator('.work-detail-output-text').count(), 2, 'an opened step stays open after the detail was redrawn by a poll');
+  assert.equal(await turn.locator('.work-detail-step-open').first().getAttribute('aria-expanded'), 'true');
+  await turn.locator('.work-detail-step-open').nth(1).click(); await turn.getByText('The output was cut off.').waitFor({ timeout: 4000 });
+  await turn.locator('.work-detail-step-open').nth(2).click(); await turn.getByText('The agent no longer has this step.').waitFor({ timeout: 4000 });
+  await turn.locator('.work-detail-step-open').first().click();
+  assert.equal(await turn.locator('.work-detail-step-open').first().getAttribute('aria-expanded'), 'false', 'a second click closes it');
+  await page.keyboard.press('Escape'); await turn.waitFor({ state: 'detached', timeout: 3000 });
+  records.s1.shift();
+  await page.locator('.work-card[data-work-id="tools"]').waitFor({ state: 'detached', timeout: 9000 });
+  // Finished runs: only the newest three are listed, the rest is counted.
+  assert.equal(await page.locator('.work-card[data-state="returned"]').count(), 3, 'three finished runs are shown');
+  assert.match(await page.locator('.work-panel-more').textContent(), /\+3 older/);
+  // A click on a run opens its DETAIL: the full goal, every step in full with state and model - what the narrow column cuts off.
+  await page.locator('.work-card[data-work-id="long"]').click();
+  const dialog = page.getByRole('dialog');
+  await dialog.waitFor({ state: 'visible', timeout: 4000 });
+  const full = await dialog.evaluate(node => ({ goal: node.querySelector('.work-detail-goal')?.textContent, steps: [...node.querySelectorAll('.work-detail-step')].map(step => ({ label: step.querySelector('.work-detail-step-label').textContent, meta: step.querySelector('.work-detail-step-meta').textContent, state: step.dataset.state, icon: step.querySelector('svg.work-icon')?.dataset.icon })), state: node.querySelector('.work-detail')?.dataset.state, truncated: [...node.querySelectorAll('.work-detail-goal, .work-detail-step-label')].some(n => n.scrollWidth > n.clientWidth + 1 || n.getBoundingClientRect().height < 18) }));
+  assert.ok(full.goal.endsWith('a second process for it'), `the detail shows the goal in FULL: ${full.goal}`);
+  assert.deepEqual(full.steps.map(step => [step.label.endsWith('before changing anything at all'), step.meta, step.state, step.icon]), [[true, 'failed', 'failed', 'cross']], `every step in full with state ${JSON.stringify(full.steps)}`);
+  assert.equal(full.state, 'active');
+  if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT.replace('.png', '-detail.png') });
+  // The model of a step is readable there (not only in a tooltip).
+  await page.keyboard.press('Escape'); await dialog.waitFor({ state: 'detached', timeout: 3000 });
+  await page.locator('.work-card[data-work-id="r1"] .work-card-head').focus(); await page.keyboard.press('Enter');   // the keyboard opens it too
+  await dialog.waitFor({ state: 'visible' });
+  assert.match(await dialog.locator('.work-detail-step[data-state="running"] .work-detail-step-meta').textContent(), /running · gpt-6\.1-sol · high/, 'the model is shown in the detail');
+  assert.equal(await dialog.locator('.work-detail-step').count(), 3, 'all steps of the run');
+  // While open it follows the agent: a new step arrives without reopening.
+  records.s1[0].tasks.push({ id: 'z', label: 'Appeared while the detail was open', state: 'running' });
+  await dialog.locator('.work-detail-step-label', { hasText: 'Appeared while the detail was open' }).waitFor({ timeout: 9000 });
+  // A run that disappears says so instead of showing stale data.
+  const keep = records.s1.splice(0, 1)[0];
+  await dialog.locator('.work-detail-gone').waitFor({ timeout: 9000 });
+  records.s1.unshift(keep); records.s1[0].tasks.pop();
+  await page.keyboard.press('Escape'); await dialog.waitFor({ state: 'detached', timeout: 3000 });
+  // The backdrop closes it; and a detail whose chat is left (another chat opened underneath) is closed by the panel itself.
+  await page.locator('.work-card[data-work-id="r1"]').click(); await dialog.waitFor({ state: 'visible' });
+  await page.evaluate(() => document.querySelector('.ui-dialog-backdrop')?.click()); await dialog.waitFor({ state: 'detached', timeout: 3000 });
+  await page.locator('.work-card[data-work-id="r1"]').click(); await dialog.waitFor({ state: 'visible' });
+  await page.evaluate(() => document.getElementById('new').click());           // leaves the chat WITHOUT touching the dialog
+  await dialog.waitFor({ state: 'detached', timeout: 3000 });
+  await page.getByRole('button', { name: 'Busy chat', exact: true }).first().click(); await panel.waitFor({ state: 'visible', timeout: 8000 });
+  // The panel can be folded; the chat gets the room back.
+  await panel.getByRole('button', { name: 'Hide' }).click();
+  assert.equal(await page.locator('.work-card').count(), 0); box = await geometry();
+  assert.ok(await page.locator('.work-panel-body').count() === 1 && await page.locator('.work-card').count() === 0, 'folded: only the bar remains');
+  await panel.getByRole('button', { name: 'Show' }).click(); assert.ok(await page.locator('.work-card').count() > 0);
+  // Updates arrive without reload: a new task on the next poll.
+  records.s1[0].tasks.push({ id: 'd', label: 'Verify live', state: 'pending' });
+  await page.locator('.work-task-label', { hasText: 'Verify live' }).waitFor({ timeout: 9000 });
+  // Switching to the quiet chat while a slow answer for the busy chat is outstanding must NOT show the old chat's work.
+  delaySlow = true; records.s1[0].tasks.push({ id: 'e', label: 'LATE ANSWER', state: 'pending' });
+  // Wait until a (slow) request for the busy chat is really in flight, only then switch away.
+  for (let i = 0; i < 80 && held === 0; i++) await page.waitForTimeout(100);
+  assert.ok(held > 0, 'a slow request for the busy chat is in flight');
+  await page.getByRole('button', { name: 'Quiet chat', exact: true }).first().click();
+  await page.waitForTimeout(2500);
+  assert.equal(await panel.isHidden(), true, 'the quiet chat shows no panel');
+  assert.equal(await page.locator('.work-task-label', { hasText: 'LATE ANSWER' }).count(), 0, 'a late answer of the previous chat is dropped');
+  // No polling while the chat is closed (home).
+  const before = workCalls; await page.waitForTimeout(5000); assert.ok(workCalls - before <= 2, `quiet chat polls rarely: ${workCalls - before}`);
+  // Narrow screen: below the chat, not squeezed beside it.
+  delaySlow = false; held = 0; await page.getByRole('button', { name: 'Busy chat', exact: true }).first().click(); await panel.waitFor({ state: 'visible' });
+  await page.setViewportSize({ width: 760, height: 820 }); await page.waitForTimeout(250);
+  box = await geometry();
+  assert.ok(box.panel.left >= 0 && box.panel.right <= 760 + 1, `narrow: the panel is on screen ${JSON.stringify(box)}`);
+  assert.ok(box.panel.bottom <= box.chat.top + 1 || box.panel.top >= box.chat.bottom - 1, `narrow: the panel is above or below the chat, not beside it ${JSON.stringify(box)}`);
+  assert.ok(box.chat.height > 250, `narrow: the chat keeps a usable height ${JSON.stringify(box)}`);
+  // Leaving the chat for the new-chat view closes the panel and stops polling.
+  await page.setViewportSize({ width: 1280, height: 820 }); await page.waitForTimeout(250);
+  await page.evaluate(() => document.getElementById('new').click());
+  await page.waitForTimeout(300); assert.equal(await panel.isHidden(), true, 'no panel outside a chat');
+  const left = workCalls; await page.waitForTimeout(5500); assert.equal(workCalls, left, 'no polling outside a chat');
+  // A narrow screen from the start: the panel is folded (only its bar), sits ABOVE the chat and leaves the chat most of the height.
+  const narrow = await browser.newPage({ viewport: { width: 390, height: 780 } }); narrow.on('pageerror', error => errors.push(error.message));
+  await narrow.goto(origin); await narrow.locator('.workspace-screen .nav-toggle:visible').first().click(); await narrow.getByRole('button', { name: 'Busy chat', exact: true }).first().click();
+  await narrow.locator('.work-panel').waitFor({ state: 'visible', timeout: 8000 });
+  assert.equal(await narrow.locator('.work-card').count(), 0, 'narrow: folded at first');
+  const nb = await narrow.evaluate(() => { const r = s => document.querySelector(s).getBoundingClientRect(); return { panel: r('.work-panel'), chat: r('.workspace-chat-column'), inner: innerHeight }; });
+  assert.ok(nb.panel.bottom <= nb.chat.top + 1, `narrow: panel above the chat ${JSON.stringify(nb)}`);
+  assert.ok(nb.panel.height < 70, `narrow: only the bar ${nb.panel.height}`);
+  assert.ok(nb.chat.bottom <= nb.inner + 1 && nb.chat.height > 450, `narrow: chat fully on screen with room ${JSON.stringify(nb)}`);
+  await narrow.locator('.work-panel').getByRole('button', { name: 'Show' }).click();
+  assert.ok(await narrow.locator('.work-card').count() > 0, 'narrow: can be unfolded');
+  const open = await narrow.evaluate(() => { const r = s => document.querySelector(s).getBoundingClientRect(); return { panel: r('.work-panel'), chat: r('.workspace-chat-column'), inner: innerHeight }; });
+  assert.ok(open.chat.bottom <= open.inner + 1 && open.chat.height > 250, `narrow, unfolded: chat still on screen ${JSON.stringify(open)}`);
+  assert.deepEqual(errors, []); console.log('work panel ok');
+ }
+} catch (error) { console.error(error); process.exitCode = 1; } finally { await browser.close(); await dashboard.close?.(); backend.closeAllConnections?.(); backend.close(); process.exit(process.exitCode ?? 0); }

@@ -8,12 +8,12 @@ import { EventEmitter } from 'node:events';
 export class RpcOwner extends EventEmitter {
   pending = new Map();
   dialogs = new Map();
-  constructor({ cwd, executable = 'pi', spawnProcess = spawn, sessionDir, forkFrom, shutdownTimeoutMs = 30000 }) {
+  constructor({ cwd, executable = 'pi', spawnProcess = spawn, sessionDir, forkFrom, resume, shutdownTimeoutMs = 30000 }) {
     super();
     this.cwd = cwd;
     this.shutdownTimeoutMs = shutdownTimeoutMs;
     this.exitPromise = new Promise(resolve => { this.resolveExit = resolve; });
-    this.child = spawnProcess(executable, ['--mode', 'rpc', ...(sessionDir ? ['--session-dir', sessionDir] : []), ...(forkFrom ? ['--fork', forkFrom] : [])], { cwd, stdio: ['pipe', 'pipe', 'pipe'] });
+    this.child = spawnProcess(executable, ['--mode', 'rpc', ...(sessionDir ? ['--session-dir', sessionDir] : []), ...(forkFrom ? ['--fork', forkFrom] : []), ...(resume ? ['--session', resume] : [])], { cwd, stdio: ['pipe', 'pipe', 'pipe'] });
     const decoder = new StringDecoder('utf8'); let buffer = '';
     const consume = text => {
       buffer += text;
