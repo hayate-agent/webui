@@ -227,12 +227,15 @@ await followupRow.getByText('Follow-up eingereiht · wartet auf PI', { exact: tr
  await pickOption(page, 'Active agent', 'My PI host');
  await page.getByLabel('Next project step').fill('Start a new PI conversation');
  let nativePrompt = false; page.on('dialog', dialog => { nativePrompt = true; void dialog.dismiss(); });
- const createResponse = page.waitForResponse(response => response.request().postData()?.includes('"action":"create"'));
- await page.getByRole('button', { name: 'Send ↑', exact: true }).click();
+ // Folder selection is optional: choose explicitly before sending, never as
+ // a side effect of Send (the ordinary default-cwd path has its own coverage).
+ await page.getByRole('button', { name: 'Choose working directory (optional)', exact: true }).click();
  const folders = page.getByRole('dialog', { name: 'Choose working directory' });
  await folders.getByRole('button', { name: 'project/', exact: true }).click();
  await folders.locator('.dir-picker-current', { hasText: '/fixture/project' }).waitFor();
- await folders.getByRole('button', { name: 'Use this folder', exact: true }).click(); await createResponse;
+ await folders.getByRole('button', { name: 'Use this folder', exact: true }).click();
+ const createResponse = page.waitForResponse(response => response.request().postData()?.includes('"action":"create"'));
+ await page.getByRole('button', { name: 'Send ↑', exact: true }).click(); await createResponse;
  assert.equal(nativePrompt, false); assert.deepEqual(dirRequests, ['/fixture', '/fixture/project']);
  assert.equal(created.cwd, '/fixture/project'); assert.ok(created.idempotencyKey);
  // Rename from the conversation's own menu: PI hosts rename through the native session name.

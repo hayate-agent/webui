@@ -30,6 +30,7 @@ body .ui-composer-host{background:var(--panel);width:100%;max-width:none;padding
 body .workspace-screen .bui-composer{background:var(--bg);border:1px solid var(--line);border-radius:20px;padding:16px 18px;margin:0;box-shadow:0 6px 24px #00000008}
 .bui-composer-caption{display:flex;justify-content:space-between;gap:12px;font-size:10px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);padding-bottom:10px}
 .bui-composer-caption span:last-child{font-weight:400;letter-spacing:0;text-transform:none}
+.bui-composer-caption .ui-folder-choice{margin-left:auto;max-width:50%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;border:0;background:none;padding:0;font:inherit;font-weight:400;letter-spacing:0;text-transform:none;color:var(--muted);cursor:pointer}.bui-composer-caption .ui-folder-choice:hover,.bui-composer-caption .ui-folder-choice[data-chosen=true]{color:inherit;text-decoration:underline}
 body .bui-composer textarea{min-height:76px;padding:4px 0;font-size:15px}
 body .bui-composer .ui-composer-toolbar{border-top:1px solid var(--line);padding-top:12px;margin-top:8px}
 body .bui-composer button[type=submit]{height:36px;min-width:44px;padding:0 12px;border-radius:10px;gap:8px}

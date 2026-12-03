@@ -24,7 +24,8 @@ import { createTimelineRail } from './timeline-rail.js';
 import { createPinnedMessage } from './pinned-message.js';
 import { pinKey, pinnedOf, unpinnedOf, dropBefore, movePatch, stepPatch } from './pin-order.js';
 import { createWorkPanel, WORK_FEATURE, ORDER_FEATURE, ORDER_ASK } from './work-panel.js';
-import { renderOrders, ORDERS_FEATURE } from './orders-view.js';
+import { renderOrders } from './orders-view.js';
+import { createAgentControls } from './agent-controls.js';
 import { renderWorkDetail } from './work-detail.js';
 import { sharedLayout } from './layout-state.js';
 import { renderRunList } from './work-history.js';
@@ -200,6 +201,37 @@ export async function mountWorkspace({ request, notice, markdown }) {
   }
   const addImages = selected => { if (sending) { notice('A message is being sent; add images afterwards.'); return; } if (!supportsImages()) { notice('This agent does not yet support image uploads. Your files were not sent.'); return; } try { mediaDrafts.add(activeDraftKey, selected); renderAttachments(); } catch (error) { notice(error.message); } };
   attach.onclick = () => files.click();
+  // Folder choice for a NEW chat is optional: without one the agent works in its own working directory (cwd).
+  let attempts = new Map();
+  try { attempts = new Map(JSON.parse(sessionStorage.getItem('workspace.pending') ?? '[]')); } catch { /* Corrupt browser preferences do not alter domain state. */ }
+  // Sending never opens a dialog; the operator can pick a folder beforehand with this button.
+  let folderChoice; // { agentId, cwd } for the next new chat with that agent; cwd '' = explicitly the agent's own cwd; undefined = no choice
+  const folder = button('📁', async () => {
+    const agentId = browsingAgent, agent = agentRoster.find(item => item.id === agentId);
+    if (!agent || !canChooseDirectory(agent.features)) return;
+    const cwd = await pickDirectory(path => peerRequest(agentId, ...directoryRequest(agent.features, path)), canCreateDirectory(agent.features) ? { create: (path, name) => peerRequest(agentId, ...makeDirectoryRequest(path, name)) } : {});
+    if (cwd === undefined) return;
+    folderChoice = { agentId, cwd }; renderFolder();
+  });
+  folder.type = 'button'; folder.className = 'ui-folder-choice'; folder.setAttribute('aria-label', 'Choose working directory (optional)');
+  composer.querySelector('.bui-composer-caption')?.append(folder);
+  // One rule for the visible folder choice and the send path: a new chat whose destination is a project
+  // (the chosen one, or an agent's only shared project) runs in that project's folder, never in a chosen one.
+  const newChatDestination = () => projectId ?? (peerState?.projects?.length === 1 ? peerState.projects[0].id : null);
+  function renderFolder() {
+    const agent = !remoteSelection && browsingAgent ? agentRoster.find(item => item.id === browsingAgent) : undefined;
+    folder.hidden = !agent || !canChooseDirectory(agent.features) || !!newChatDestination();
+    if (folderChoice && folderChoice.agentId !== browsingAgent) folderChoice = undefined;
+    // After a reload the choice of an unresolved submission is restored from that persisted attempt, so an
+    // unchanged retry is recognised as the same submission (same creation key), never a duplicate chat.
+    if (!folderChoice && agent && !newChatDestination()) {
+      const pending = attempts.get(`remote:${projectId}:${browsingAgent}:new`)?.cwd;
+      if (pending) folderChoice = { agentId: browsingAgent, cwd: pending };
+    }
+    folder.textContent = folderChoice?.cwd ? `📁 ${folderChoice.cwd}` : '📁 Arbeitsverzeichnis des Agenten';
+    folder.title = folderChoice?.cwd ? `Ordner: ${folderChoice.cwd} (ändern)` : 'Ordner wählen (optional; sonst das Arbeitsverzeichnis des Agenten)';
+    folder.dataset.chosen = folderChoice?.cwd ? 'true' : 'false';
+  }
   files.onchange = () => { addImages(files.files); files.value = ''; };
   input.addEventListener('paste', event => { const images = [...event.clipboardData.files]; if (images.length) { event.preventDefault(); addImages(images); } });
   composer.addEventListener('dragover', event => { if (event.dataTransfer.types.includes('Files')) event.preventDefault(); });
@@ -279,6 +311,8 @@ export async function mountWorkspace({ request, notice, markdown }) {
   // The dashboard of a chat stands NEXT to the chat (wide screens) or above it (narrow ones): the chat column keeps its own composer.
   const split = node('div', undefined, 'workspace-split'), chatColumn = node('div', undefined, 'workspace-chat-column');
   // The agent's work (steps, router and subagent runs) stands to the RIGHT of the chat; it only exists for agents that announce `work-list-v1`.
+  const featuresOf = agentId => agentSnapshots.get(agentId)?.features ?? agentRoster.find(item => item.id === agentId)?.features;
+  const controls = createAgentControls({ featuresOf, capabilities: () => capabilities, peerRequest: (...args) => peerRequest(...args), request });
   const workPanel = createWorkPanel({
     onChange: () => syncDock(),
     layout: { get: key => layout.panelCollapsed(key), set: (key, flag) => layout.setPanelCollapsed(key, flag) },
@@ -286,11 +320,11 @@ export async function mountWorkspace({ request, notice, markdown }) {
     supported: key => { const [agentId] = String(key ?? '').split('\u0000'); return agentId === 'local' ? capabilities['local-work-v1'] === 1 : (agentSnapshots.get(agentId)?.features ?? agentRoster.find(item => item.id === agentId)?.features ?? []).includes(WORK_FEATURE); },
     fetchWork: key => { const [agentId, id] = key.split('\u0000'); return agentId === 'local' ? request(`/api/workspace/streams/${encodeURIComponent(id)}/work`) : peerRequest(agentId, 'messages', { action: 'work', streamId: id }); },
     // Start / Stop of one operator order (neutral feature `order-control-v1`): the agent sends its own `/orders start|stop` as the operator.
-    canControlOrders: key => { const [agentId] = String(key ?? '').split('\u0000'); return (agentSnapshots.get(agentId)?.features ?? agentRoster.find(item => item.id === agentId)?.features ?? []).includes(ORDER_FEATURE); },
+    canControlOrders: key => controls.canControlOrders(String(key ?? '').split('\u0000')[0]),
     // Stop of the running turn from its card: the same request as the composer's Stop, for every agent that can stop turns.
-    canStopTurn: key => { const [agentId] = String(key ?? '').split('\u0000'); return canControlTurn(agentSnapshots.get(agentId)?.features ?? agentRoster.find(item => item.id === agentId)?.features); },
-    stopTurn: async key => { const [agentId, id] = key.split('\u0000'); await peerRequest(agentId, ...stopRequest(agentSnapshots.get(agentId)?.features ?? agentRoster.find(item => item.id === agentId)?.features, id)); },
-    controlOrder: (key, orderId, op) => { const [agentId, id] = key.split('\u0000'); return peerRequest(agentId, 'messages', { action: 'order', streamId: id, orderId, op }); },
+    canStopTurn: key => controls.canStop(String(key ?? '').split('\u0000')[0]),
+    stopTurn: async key => { const [agentId, id] = key.split('\u0000'); await controls.stop(agentId, id); },
+    controlOrder: (key, orderId, op) => { const [agentId, id] = key.split('\u0000'); return controls.controlOrder(agentId, id, orderId, op); },
     // "+N older": every finished run the agent still lists, newest first; a click opens that run.
     showOlder: (records, pick) => { const content = openWorkspaceDialog('Finished runs', root => renderRunList(root, records, record => { content.close(); pick(record); })); },
     confirmOrder: (record, action) => confirmAction({ title: 'Close order', message: ORDER_ASK[action], confirmLabel: 'Close order', destructive: true }),
@@ -328,9 +362,8 @@ export async function mountWorkspace({ request, notice, markdown }) {
       items.push({ id: 'agents', icon: 'agents', pressed: !work.collapsed, status: work.status, label: `${work.collapsed ? 'Show' : 'Hide'} the Agents panel${state ? ` (${state})` : ''}`, onClick: () => workPanel.setCollapsed(!work.collapsed) });
       if (work.finished) items.push({ id: 'runs', icon: 'runs', label: `Finished runs (${work.finished})`, onClick: () => workPanel.showFinished() });
     }
-    const features = agentId && agentId !== 'local' ? (agentSnapshots.get(agentId)?.features ?? agentRoster.find(item => item.id === agentId)?.features ?? []) : [];
     // Orders belong to the agent, not to the chat: they join the dock only when the chat has something to switch anyway (the agent's menu always has them).
-    if (items.length && features.includes(ORDERS_FEATURE)) items.push({ id: 'orders', icon: 'orders', label: 'Orders', onClick: () => openOrders(agentId, agentRoster.find(item => item.id === agentId)?.name ?? agentId) });
+    if (items.length && controls.canListOrders(agentId ?? 'local')) items.push({ id: 'orders', icon: 'orders', label: 'Orders', onClick: () => openOrders(agentId ?? 'local', agentRoster.find(item => item.id === agentId)?.name ?? agentId ?? 'local') });
     dock.set(items);
   };
   syncDock();
@@ -473,13 +506,13 @@ export async function mountWorkspace({ request, notice, markdown }) {
   // All open orders of one agent in one place (neutral feature `orders-list-v1`): stop, start or finish each one, or open its chat.
   function openOrders(agentId, name) {
     const content = openWorkspaceDialog(`Orders · ${name}`, root => { root.classList.add('orders-view'); });
-    const load = () => peerRequest(agentId, 'streams', { action: 'orders' });
+    const load = () => controls.listOrders(agentId);
     const draw = async () => {
       if (!content.open) return;
       let data; try { data = await load(); } catch { data = undefined; }
       if (!content.open) return;
       renderOrders(content, data, {
-        control: (order, op) => peerRequest(agentId, 'messages', { action: 'order', streamId: order.streamId, orderId: order.orderId, op }),
+        control: (order, op) => controls.controlOrder(agentId, order.streamId, order.orderId, op),
         confirm: (order, action) => confirmAction({ title: 'Close order', message: ORDER_ASK[action], confirmLabel: 'Close order', destructive: true }),
         openChat: order => { content.close(); void selectRemote(agentId, order.streamId); },
         refresh: () => draw(),
@@ -496,8 +529,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
     const add = button('+', () => newAgentChat(agentId ?? 'local')); add.setAttribute('aria-label', `New chat with ${name}`); add.title = `New chat with ${name}`;
     const more = button('⋮', event => popup(event, [
       ...(agentId && canBindSessions(source.features) ? [[source.features?.includes('session-bindings-v1') ? 'Select sessions…' : 'Select PI sessions…', () => selectPiSessions(agentId)]] : []),
-      ...(agentId && (agentSnapshots.get(agentId)?.features ?? agentRoster.find(item => item.id === agentId)?.features ?? source.features ?? []).includes(ORDERS_FEATURE) ? [['Orders…', () => openOrders(agentId, name)]] : []),
-
+      ...(controls.canListOrders(agentId ?? 'local') ? [['Orders…', () => openOrders(agentId ?? 'local', name)]] : []),
       ...(agentId ? [['Refresh chats', () => showAgentStreams(agentId)]] : []),
       ...(agentId && agentRoster.find(item => item.id === agentId)?.features?.includes('stream-lifecycle-v1') ? [['Archived / removed chats…', () => restoreRemoteChats(agentId, source)]] : []),
       ['New chat', () => newAgentChat(agentId ?? 'local')],
@@ -592,6 +624,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
     fragment.append(children(), standalone); return fragment;
   }
   function renderTargets() {
+    renderFolder();
     syncDraft();
     composer.hidden = management;
     if (management) { agentLabel.hidden = true; projectLabel.hidden = true; chatContext.hidden = true; return; }
@@ -618,7 +651,13 @@ export async function mountWorkspace({ request, notice, markdown }) {
   }
   function renderConversation(stream) {
     headingText.textContent = stream.title;
-    meterSlot.replaceChildren(...(stream.usage ? [renderContextMeter(stream.usage)] : []));
+    // The same model picker as a relayed agent's chat (feature `local-model-v1` of this dashboard's own agent).
+    const pickLocal = !stream.readOnly && controls.canPickModel('local') ? button => openModelPicker(button, {
+      load: () => controls.models('local', stream.id),
+      apply: choice => controls.chooseModel('local', stream.id, choice),
+      onChanged: result => { if (streamId !== stream.id || !result?.current) return; const usage = { ...(stream.usage ?? {}), model: result.current.model, thinkingLevel: result.current.thinking }; stream.usage = usage; meterSlot.replaceChildren(renderContextMeter(usage, pickLocal)); },
+    }) : undefined;
+    meterSlot.replaceChildren(...(stream.usage || pickLocal ? [renderContextMeter(stream.usage, pickLocal)] : []));
     const previousScrollTop = body.scrollTop;
     const nearBottom = body.scrollHeight - body.scrollTop - body.clientHeight < 70;
     const fragment = document.createDocumentFragment();
@@ -795,10 +834,10 @@ export async function mountWorkspace({ request, notice, markdown }) {
     input.disabled = conversation.readOnly === true; send.disabled = sending || conversation.readOnly === true;
     resumeBar.show(conversation.readOnly === true && !conversation.stale && (agentSnapshots.get(selection.agentId)?.features ?? agentRoster.find(item => item.id === selection.agentId)?.features ?? []).includes(RESUME_FEATURE) && String(selection.streamId).startsWith('disk_'), { agentId: selection.agentId, streamId: selection.streamId });
     chatContext.hidden = !isPi;
-    const canPick = !conversation.readOnly && (agent?.features ?? []).includes('session-model-v1');
+    const canPick = !conversation.readOnly && controls.canPickModel(selection.agentId);
     const pickModel = canPick ? button => openModelPicker(button, {
-      load: () => peerRequest(selection.agentId, 'messages', { action: 'models', streamId: selection.streamId }),
-      apply: choice => peerRequest(selection.agentId, 'messages', { action: 'model', streamId: selection.streamId, ...choice }),
+      load: () => controls.models(selection.agentId, selection.streamId),
+      apply: choice => controls.chooseModel(selection.agentId, selection.streamId, choice),
       onChanged: result => { if (remoteSelection !== selection || !result?.current) return; const usage = { ...(selection.conversation?.usage ?? {}), model: result.current.model, thinkingLevel: result.current.thinking }; selection.conversation = { ...selection.conversation, usage }; chatCache.set(cacheKey, selection.conversation); meterSlot.replaceChildren(renderContextMeter(usage, pickModel)); },
     }) : undefined;
     meterSlot.replaceChildren(...(conversation.usage || pickModel ? [renderContextMeter(conversation.usage, pickModel)] : []));
@@ -1530,8 +1569,6 @@ export async function mountWorkspace({ request, notice, markdown }) {
       })();
     });
   }
-  let attempts = new Map();
-  try { attempts = new Map(JSON.parse(sessionStorage.getItem('workspace.pending') ?? '[]')); } catch { /* Corrupt browser preferences do not alter domain state. */ }
   composer.onsubmit = event => { event.preventDefault(); if (sending || remoteSelection?.stale) return; sending = true; send.disabled = true; renderAttachments(); run(async () => {
     try {
     if (!input.value.trim() && !mediaDrafts.list(activeDraftKey).length) return;
@@ -1579,14 +1616,17 @@ export async function mountWorkspace({ request, notice, markdown }) {
         if (!remoteId) {
           const agent = agentRoster.find(agent => agent.id === agentId);
           if (!agent?.features?.includes('idempotent-stream-create')) throw Error('Target does not support safe stream creation');
-          const destination = projectId ?? (peerState?.projects?.length === 1 ? peerState.projects[0].id : null);
+          const destination = newChatDestination();
           if (!destination && !agent.features.includes('standalone-chats')) throw Error('Choose a shared project; this agent has not enabled standalone chats.');
-          if (!destination && canChooseDirectory(agent.features) && attempt.cwd === undefined) {
-            const cwd = await pickDirectory(path => peerRequest(agentId, ...directoryRequest(agent.features, path)), canCreateDirectory(agent.features) ? { create: (path, name) => peerRequest(agentId, ...makeDirectoryRequest(path, name)) } : {});
-            if (cwd === undefined) return;            // closed without a choice: nothing is created
-            attempt.cwd = cwd;                         // '' = the host's default folder
-            sessionStorage.setItem('workspace.pending', JSON.stringify([...attempts]));
+          // Optional folder: only what the operator chose beforehand; otherwise the agent's own cwd (no cwd sent).
+          const cwd = !destination && canChooseDirectory(agent.features) && folderChoice?.agentId === agentId ? folderChoice.cwd : '';
+          if (attempt.cwd !== undefined && attempt.cwd !== cwd) {
+            // Like a changed draft: a different folder is a NEW submission, never a replay of the earlier
+            // (possibly already created) chat in the old folder. The shown choice is what is sent.
+            attempt = { id: crypto.randomUUID(), creationKey: crypto.randomUUID(), text, imageDraftIdentity: attempt.imageDraftIdentity };
+            attempts.set(key, attempt);
           }
+          if (attempt.cwd === undefined) { attempt.cwd = cwd; sessionStorage.setItem('workspace.pending', JSON.stringify([...attempts])); }
           const stream = await peerRequest(agentId, 'streams', { action: 'create', projectId: destination, title: text.slice(0, 72), idempotencyKey: attempt.creationKey, ...(attempt.cwd ? { cwd: attempt.cwd } : {}) }); remoteId = stream.id;
         }
         const previousIds = remoteSelection?.agentId === agentId && remoteSelection.streamId === remoteId ? (remoteSelection.history ?? []).map(message => message.id) : [];
@@ -1628,6 +1668,9 @@ export async function mountWorkspace({ request, notice, markdown }) {
         }
         else if (receipt) receipt.unconfirmed = false;
         attempts.delete(key);
+        // The folder choice belongs to this submission until it is delivered: a retry after a failed or
+        // unconfirmed first message stays the SAME attempt (same creation key, same chat, same folder).
+        if (folderChoice?.agentId === agentId) { folderChoice = undefined; renderFolder(); }
         clearSentDraft(submittedDraft, text);
         for (const item of submittedImages) mediaDrafts.remove(submittedDraft, item.id); renderAttachments();
         if (projectId === submittedProject && navigationRevision === submittedNavigation) {

@@ -8,12 +8,12 @@ import { createRunsService, RUN_FEATURES } from '../hermes-adapter/runs-service.
 const native = JSON.parse(await readFile(new URL('./fixtures/hermes-kalliope-native-run.json', import.meta.url)));
 const flags = { runs_idempotency: { durable: true }, ...Object.fromEntries(['run_submission','run_status','run_events_sse','run_stop','run_steer','run_approval_response','session_resources'].map(k => [k,true])) };
 class API {
- rows = new Map(); calls=[]; state='running'; fail=false;
+ rows = new Map(); calls=[]; state='running'; fail=false; messages=[];
  async json(method,route,body) {
   this.calls.push({method,route,body});
   if(route==='/v1/capabilities')return {features:flags};
   if(route==='/api/sessions'){this.rows.set(body.id,{id:body.id,title:body.title});return {session:this.rows.get(body.id)};}
-  if(route.endsWith('/messages?order=latest&limit=40&offset=0'))return {data:[]};
+  if(route.endsWith('/messages?order=latest&limit=40&offset=0'))return {data:this.messages};
   if(route.startsWith('/api/sessions/'))return {session:this.rows.get(route.split('/')[3])};
   if(route==='/v1/runs'){if(this.fail)throw Error('lost ACK');this.session=body.session_id;return {run_id:native.run_id,status:'queued'};}
   if(route.endsWith('/steer'))return {run_id:native.run_id,accepted:true};
@@ -25,6 +25,16 @@ class API {
  async stop(){}
 }
 async function setup(t){const directory=await mkdtemp(path.join(os.tmpdir(),'native-runs-'));const api=new API();const config={api,directory,nativeUrl:'http://127.0.0.1:8642/p/test'};let service=await createRunsService(config);t.after(async()=>{await service.stop();await rm(directory,{recursive:true,force:true});});return {api,config,get service(){return service},async restart(){await service.stop();service=await createRunsService(config);}};}
+test('native session history and picker preview expose WebUI millisecond timestamps', async t => {
+ const s=await setup(t);const call=(cap,input)=>s.service.dispatch(cap,input,randomUUID());
+ const {id}=await call('streams',{action:'create',idempotencyKey:randomUUID(),title:'Native time'});
+ const at=Date.parse('2026-12-03T10:11:12.125Z');
+ s.api.messages=[{id:1,role:'assistant',content:'Timestamp regression',timestamp:at/1000}];
+ const history=await call('messages',{action:'read',streamId:id});
+ const preview=await call('messages',{action:'sessions',operation:'preview',sessionId:id});
+ assert.equal(history.messages[0].timestamp,at);
+ assert.equal(preview.messages[0].timestamp,at);
+});
 test('native runs created sessions, durable receipt, actual event board and exact run controls',async t=>{
  const s=await setup(t);const call=(cap,input)=>s.service.dispatch(cap,input,randomUUID());
  assert.ok(!RUN_FEATURES.includes('turn-control-v1'));assert.ok(RUN_FEATURES.includes('run-control-v1'));

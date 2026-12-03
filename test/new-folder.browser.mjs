@@ -56,8 +56,10 @@ const start = async (page, name, text) => {
  await page.getByRole('combobox', { name: 'Active agent', exact: true }).click();
  await page.getByRole('option', { name, exact: true }).click();
  await page.getByLabel('Next project step').fill(text);
- await page.getByRole('button', { name: 'Send ↑', exact: true }).click();
+ // The folder is optional and chosen BEFORE sending with the composer's folder button; sending never asks.
+ await page.getByRole('button', { name: 'Choose working directory (optional)', exact: true }).click();
 };
+const sendNow = page => page.getByRole('button', { name: 'Send ↑', exact: true }).click();
 try {
  const page = await browser.newPage(); const errors = []; page.on('pageerror', error => errors.push(error.message));
  const dialog = page.getByRole('dialog', { name: 'Choose working directory' });
@@ -85,6 +87,7 @@ try {
  assert.ok(request && request.capability === 'streams' && request.path === '/work', 'neutral request: path + plain name');
  assert.equal(await dialog.getByRole('alert').isVisible(), false, 'the old error is gone');
  await dialog.getByRole('button', { name: 'Use this folder' }).click();
+ await sendNow(page);
  for (let i = 0; i < 40 && !calls.some(c => c.action === 'create'); i++) await new Promise(resolve => setTimeout(resolve, 100));
  assert.equal(calls.find(c => c.agent === 'akira' && c.action === 'create')?.cwd, '/work/Neuer Ordner', 'the chat starts in the new folder');
  assert.ok(!calls.some(c => String(c.route ?? '').startsWith('/api/pi/')), 'nothing is requested from /api/pi/*');

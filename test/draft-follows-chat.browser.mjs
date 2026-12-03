@@ -53,11 +53,12 @@ try {
  await pickOption(page, 'Active agent', 'My PI host');
  assert.equal(await editor.inputValue(), text, 'picking the agent keeps the typed text');
  page.on('dialog', dialog => void dialog.dismiss());
- await page.getByRole('button', { name: 'Send ↑', exact: true }).click();
+ await page.getByRole('button', { name: 'Choose working directory (optional)', exact: true }).click();
  const folders = page.getByRole('dialog', { name: 'Choose working directory' });
  await folders.getByRole('button', { name: 'Use this folder', exact: true }).waitFor();
  await page.waitForFunction(() => !document.querySelector('.dir-picker-use')?.disabled);
  await folders.getByRole('button', { name: 'Use this folder', exact: true }).click();
+ await page.getByRole('button', { name: 'Send ↑', exact: true }).click();
  await page.locator('.workspace-error').filter({ hasText: 'not connected' }).waitFor();
  assert.equal(await editor.inputValue(), text, 'a failed send keeps the text in the new-chat draft');
  // Switch to another chat: its composer must be empty, not carry the unsent text.

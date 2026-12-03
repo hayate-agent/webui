@@ -7,7 +7,7 @@ import { createDashboard } from '../server/server.mjs';
 //  - Akira-like agent: working-directory-v1 + turn-control-v1 (a Hayate agent, no PI marker): folder choice, steer/follow-up, stop all work
 //    through the neutral requests (`streams/directories`, `messages/stop`), never through /api/pi/*.
 //  - Randy-like agent: an older Hayate agent that announces neither (and the old, wrong `pi-live-v1`): no dialog, no controls, nothing hangs.
-const calls = [];
+const calls = []; let failCreates = 0, failSends = 0;
 const NEW = ['idempotent-stream-create', 'standalone-chats', 'timeline-outline-v1', 'fork-streams', 'working-directory-v1', 'turn-control-v1'];
 const OLD = ['idempotent-stream-create', 'standalone-chats', 'timeline-outline-v1', 'fork-streams', 'pi-live-v1'];
 const backend = createServer(async (req, res) => {
@@ -20,17 +20,19 @@ const backend = createServer(async (req, res) => {
  if (req.url === '/api/workspace/state') return out({ agent: 'Central', projects: [], streams: [], settings: {} });
  if (req.url === '/api/workspace/agents') return out({ agents: [
   { id: 'akira', name: 'Akira Test', capabilities: ['projects', 'streams', 'messages', 'activity'], features: NEW },
-  { id: 'randy', name: 'Randy Waterhouse', capabilities: ['projects', 'streams', 'messages', 'activity'], features: OLD }] });
- const match = /^\/api\/workspace\/agents\/(akira|randy)\/request$/.exec(req.url);
+  { id: 'randy', name: 'Randy Waterhouse', capabilities: ['projects', 'streams', 'messages', 'activity'], features: OLD },
+  { id: 'solo', name: 'Solo Project', capabilities: ['projects', 'streams', 'messages', 'activity'], features: NEW }] });
+ const match = /^\/api\/workspace\/agents\/(akira|randy|solo)\/request$/.exec(req.url);
  if (match) {
-  const agent = match[1], features = agent === 'akira' ? NEW : OLD;
+  const agent = match[1], features = agent === 'randy' ? OLD : NEW;
   let raw = ''; for await (const chunk of req) raw += chunk;
   const { capability, input } = JSON.parse(raw); calls.push({ agent, capability, ...input });
-  if (capability === 'projects') return out({ projects: [], features });
+  if (capability === 'projects') return out({ projects: agent === 'solo' ? [{ id: 'p1', title: 'Only project' }] : [], features });
   if (capability === 'activity') return out({ streams: [] });
   if (capability === 'streams' && input.action === 'directories') return out(input.path ? { directory: input.path, parent: '/work', entries: [{ name: 'sub', path: input.path + '/sub' }] } : { roots: ['/work'] });
-  if (capability === 'streams' && input.action === 'create') return out({ id: 'r1', title: input.title, projectId: null });
+  if (capability === 'streams' && input.action === 'create') { if (failCreates > 0) { failCreates--; res.writeHead(502); return res.end('{"error":"transient"}'); } return out({ id: 'r1', title: input.title, projectId: null }); }
   if (capability === 'streams') return out({ streams: calls.some(c => c.agent === agent && c.action === 'create') ? [{ id: 'r1', title: 'Hallo', projectId: null }] : [], features });
+  if (input.action === 'send' && failSends > 0) { failSends--; res.writeHead(502); return res.end('{"error":"transient"}'); }
   if (input.action === 'send' || input.action === 'stop') return out({ accepted: true, stopped: true });
   if (input.action === 'read') return out({ id: 'r1', title: 'Hallo', busy: true, messages: [{ id: 'm1', role: 'user', text: 'Hallo', at: 1 }] });
   return out({});
@@ -55,12 +57,14 @@ try {
  // 1) Hayate agent WITH the neutral features: folder dialog, optional; controls visible; stop goes through the neutral request.
  await start(page, 'Akira Test');
  await page.getByLabel('Next project step').fill('Hallo');
- await page.getByRole('button', { name: 'Send ↑', exact: true }).click();
+ // The folder is optional: chosen beforehand with the composer's folder button, never forced by sending.
+ await page.getByRole('button', { name: 'Choose working directory (optional)', exact: true }).click();
  const dialog = page.getByRole('dialog', { name: 'Choose working directory' });
  await dialog.waitFor({ timeout: 8000 });
  await dialog.getByRole('button', { name: 'Use this folder' }).waitFor({ state: 'visible' });
  await dialog.getByRole('button', { name: 'sub/', exact: true }).click();
  await dialog.getByRole('button', { name: 'Use this folder' }).click();
+ await page.getByRole('button', { name: 'Send ↑', exact: true }).click();
  await page.getByText('Hallo').first().waitFor({ timeout: 8000 });
  const created = calls.find(c => c.agent === 'akira' && c.action === 'create');
  assert.ok(created, 'the chat was created'); assert.equal(created.cwd, '/work/sub', 'the chosen folder is sent');
@@ -76,14 +80,89 @@ try {
  assert.equal(calls.find(c => c.agent === 'akira' && c.action === 'send' && c.text === 'Noch was')?.mode, 'steer', 'the delivery mode is sent');
  assert.ok(!calls.some(c => String(c.route ?? '').startsWith('/api/pi/')), 'nothing is requested from /api/pi/*');
 
- // 2) The folder is optional: "Use the default folder" sends no cwd.
+ // 2) The folder is optional: sending WITHOUT a choice opens no dialog and sends no cwd (the agent uses its own cwd).
  calls.length = 0;
  await start(page, 'Akira Test');
  await page.getByLabel('Next project step').fill('Hallo 2');
  await page.getByRole('button', { name: 'Send ↑', exact: true }).click();
- await dialog.getByRole('button', { name: 'Use the default folder' }).click();
  for (let i = 0; i < 40 && !calls.some(c => c.agent === 'akira' && c.action === 'create'); i++) await new Promise(resolve => setTimeout(resolve, 100));
- assert.equal(calls.find(c => c.agent === 'akira' && c.action === 'create')?.cwd, undefined, 'default folder: no cwd is sent');
+ assert.equal(await dialog.count(), 0, 'sending never asks for a folder');
+ assert.ok(calls.some(c => c.agent === 'akira' && c.action === 'create'), 'the chat is created right away');
+ assert.equal(calls.find(c => c.agent === 'akira' && c.action === 'create')?.cwd, undefined, 'no choice: no cwd is sent');
+ assert.ok(!calls.some(c => c.agent === 'akira' && c.action === 'directories'), 'folders are not even listed without a choice');
+
+ // 2a) Retry after a failed create with a DIFFERENT folder: the shown choice is sent, as a new submission
+ //     (own creation key), never the earlier folder.
+ calls.length = 0; failCreates = 1;
+ await start(page, 'Akira Test');
+ await page.getByLabel('Next project step').fill('Hallo Retry');
+ await page.getByRole('button', { name: 'Choose working directory (optional)', exact: true }).click();
+ await dialog.getByRole('button', { name: 'Use this folder' }).waitFor({ state: 'visible' });
+ await dialog.getByRole('button', { name: 'sub/', exact: true }).click();
+ await dialog.getByRole('button', { name: 'Use this folder' }).click();
+ await page.getByRole('button', { name: 'Send ↑', exact: true }).click();
+ for (let i = 0; i < 40 && !calls.some(c => c.agent === 'akira' && c.action === 'create'); i++) await new Promise(resolve => setTimeout(resolve, 100));
+ await page.waitForFunction(() => !document.querySelector('button[aria-label="Send ↑"], .ui-send')?.disabled, null, { timeout: 8000 }).catch(() => {});
+ await page.getByRole('button', { name: 'Choose working directory (optional)', exact: true }).click();
+ await dialog.getByRole('button', { name: 'Use this folder' }).waitFor({ state: 'visible' });
+ await dialog.getByRole('button', { name: 'Use this folder' }).click();
+ await page.getByRole('button', { name: 'Send ↑', exact: true }).click();
+ for (let i = 0; i < 40 && calls.filter(c => c.agent === 'akira' && c.action === 'create').length < 2; i++) await new Promise(resolve => setTimeout(resolve, 100));
+ const [failed, retried] = calls.filter(c => c.agent === 'akira' && c.action === 'create');
+ assert.equal(failed?.cwd, '/work/sub'); assert.equal(retried?.cwd, '/work', 'the retry sends the folder now shown');
+ assert.notEqual(retried?.idempotencyKey, failed?.idempotencyKey, 'a different folder is a new submission, not a replay');
+
+ // 2a') Chat created, first message failed: the unchanged retry stays the SAME submission — same creation
+ //      key and folder, so the already created chat is reused, never a second one in another folder.
+ calls.length = 0; failSends = 1;
+ await start(page, 'Akira Test');
+ await page.getByLabel('Next project step').fill('Hallo Zweitversuch');
+ await page.getByRole('button', { name: 'Choose working directory (optional)', exact: true }).click();
+ await dialog.getByRole('button', { name: 'Use this folder' }).waitFor({ state: 'visible' });
+ await dialog.getByRole('button', { name: 'sub/', exact: true }).click();
+ await dialog.getByRole('button', { name: 'Use this folder' }).click();
+ await page.getByRole('button', { name: 'Send ↑', exact: true }).click();
+ for (let i = 0; i < 40 && !calls.some(c => c.agent === 'akira' && c.action === 'send'); i++) await new Promise(resolve => setTimeout(resolve, 100));
+ await new Promise(resolve => setTimeout(resolve, 300));
+ await page.getByRole('button', { name: 'Send ↑', exact: true }).click();
+ for (let i = 0; i < 40 && calls.filter(c => c.agent === 'akira' && c.action === 'send').length < 2; i++) await new Promise(resolve => setTimeout(resolve, 100));
+ const creates = calls.filter(c => c.agent === 'akira' && c.action === 'create');
+ assert.ok(creates.every(c => c.cwd === '/work/sub' && c.idempotencyKey === creates[0].idempotencyKey), 'every create of this submission is the same idempotent creation in the chosen folder');
+ const sends = calls.filter(c => c.agent === 'akira' && c.action === 'send');
+ assert.equal(sends.length, 2); assert.equal(sends[1].id, sends[0].id, 'the retry is the same message, not a new one');
+
+ // 2a'') Reload while the create is unconfirmed: the pending submission's folder is shown again and an unchanged
+ //       retry is the same submission (same creation key, same folder) — no duplicate chat.
+ calls.length = 0; failCreates = 1;
+ await start(page, 'Akira Test');
+ await page.getByLabel('Next project step').fill('Hallo Reload');
+ await page.getByRole('button', { name: 'Choose working directory (optional)', exact: true }).click();
+ await dialog.getByRole('button', { name: 'Use this folder' }).waitFor({ state: 'visible' });
+ await dialog.getByRole('button', { name: 'sub/', exact: true }).click();
+ await dialog.getByRole('button', { name: 'Use this folder' }).click();
+ await page.getByRole('button', { name: 'Send ↑', exact: true }).click();
+ for (let i = 0; i < 40 && !calls.some(c => c.agent === 'akira' && c.action === 'create'); i++) await new Promise(resolve => setTimeout(resolve, 100));
+ await new Promise(resolve => setTimeout(resolve, 300));
+ await start(page, 'Akira Test');   // full page load: in-memory choice is gone, sessionStorage keeps the attempt
+ await page.waitForFunction(() => document.querySelector('.ui-folder-choice')?.textContent === '📁 /work/sub', null, { timeout: 8000 });
+ await page.getByLabel('Next project step').fill('Hallo Reload');
+ await page.getByRole('button', { name: 'Send ↑', exact: true }).click();
+ for (let i = 0; i < 40 && calls.filter(c => c.agent === 'akira' && c.action === 'create').length < 2; i++) await new Promise(resolve => setTimeout(resolve, 100));
+ const reloadCreates = calls.filter(c => c.agent === 'akira' && c.action === 'create');
+ assert.equal(reloadCreates.length, 2); assert.equal(reloadCreates[1].idempotencyKey, reloadCreates[0].idempotencyKey, 'same creation after reload');
+ assert.equal(reloadCreates[1].cwd, '/work/sub');
+
+ // 2b) An agent with exactly one shared project: a new chat goes to that project, so no folder choice is offered
+ //     (a chosen folder would otherwise be shown but silently ignored).
+ calls.length = 0;
+ await start(page, 'Solo Project');
+ for (let i = 0; i < 40 && !calls.some(c => c.agent === 'solo' && c.capability === 'projects'); i++) await new Promise(resolve => setTimeout(resolve, 100));
+ await page.waitForFunction(() => document.querySelector('.ui-folder-choice')?.hidden === true, null, { timeout: 8000 });
+ await page.getByLabel('Next project step').fill('Hallo Solo');
+ await page.getByRole('button', { name: 'Send ↑', exact: true }).click();
+ for (let i = 0; i < 40 && !calls.some(c => c.agent === 'solo' && c.action === 'create'); i++) await new Promise(resolve => setTimeout(resolve, 100));
+ const soloCreate = calls.find(c => c.agent === 'solo' && c.action === 'create');
+ assert.equal(soloCreate?.projectId, 'p1', 'the only project is the destination'); assert.equal(soloCreate?.cwd, undefined);
 
  // 3) An older Hayate agent (announces `pi-live-v1` by mistake, no neutral features): nothing is asked, nothing hangs, no controls.
  calls.length = 0;
