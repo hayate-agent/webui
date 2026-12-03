@@ -1,0 +1,30 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
+import { execFileSync, spawn } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
+import path from 'node:path';
+import os from 'node:os';
+const plugins = process.env.HAYATE_PLUGINS_SOURCE;
+test('Hermes agent can consume a typed invitation through CLI stdin with verified TLS, no secret output or re-enrollment', { skip: !plugins, timeout: 15000 }, async t => {
+ const directory = await mkdtemp(path.join(os.tmpdir(), 'hermes-pair-')); t.after(() => rm(directory, { recursive: true, force: true }));
+ execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', path.join(directory, 'key'), '-out', path.join(directory, 'cert'), '-subj', '/CN=localhost', '-addext', 'subjectAltName=IP:127.0.0.1', '-days', '1'], { stdio: 'ignore' });
+ const { createServer } = await import('node:net'); const reserve = createServer(); await new Promise(resolve => reserve.listen(0, '127.0.0.1', resolve)); const port = reserve.address().port; await new Promise(resolve => reserve.close(resolve));
+ const { AgentRelay } = await import(pathToFileURL(path.join(plugins, 'agent-link/websocket-relay.mjs')));
+ const endpoint = `https://127.0.0.1:${port}`;
+ const relay = new AgentRelay({ home: path.join(directory, 'central'), origin: endpoint, host: '127.0.0.1', port, tls: { key: await readFile(path.join(directory, 'key')), cert: await readFile(path.join(directory, 'cert')) } });
+ await relay.open(); t.after(() => relay.stop());
+ const invite = await relay.invite('operator', { name: 'Hermes agent', agentType: 'hermes' });
+ const state = path.join(directory, 'state'); await mkdir(state, { mode: 0o700 });
+ const config = path.join(directory, 'config.json'); await writeFile(config, JSON.stringify({ endpoint, directory: state, profile: 'native', roots: [directory] }), { mode: 0o600 });
+ const execute = () => new Promise((resolve, reject) => {
+  const child = spawn(process.execPath, ['hermes-adapter/main.mjs', 'pair', config, '--code-stdin'], { env: { ...process.env, NODE_EXTRA_CA_CERTS: path.join(directory, 'cert') } });
+  let output = ''; child.stdout.on('data', data => output += data); child.stderr.on('data', data => output += data);
+  child.on('error', reject); child.on('close', code => resolve({ code, output })); child.stdin.on('error', () => {}); child.stdin.end(invite.code + '\n');
+ });
+ const first = await execute(); assert.equal(first.code, 0, first.output); assert.ok(!first.output.includes(invite.code));
+ const enrollment = JSON.parse(await readFile(path.join(state, 'enrollment.json'), 'utf8'));
+ assert.equal(enrollment.endpoint, endpoint); assert.ok(enrollment.token); assert.ok(!first.output.includes(enrollment.token));
+ const pending = relay.list('operator'); assert.equal(pending.length, 1); assert.equal(pending[0].agentType, 'hermes'); assert.equal(pending[0].approved, false);
+ assert.equal((await execute()).code, 1, 'existing state blocks a second admission'); assert.equal(relay.list('operator').length, 1);
+});

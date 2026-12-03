@@ -11,7 +11,7 @@ test('the "Target is working" line carries the class that gives it distance from
 });
 test('the receipt of a message sent while the agent works is a normal user message block with its own spacing and keeps its images', () => {
   assert.match(client, /node\('article', undefined, 'message user ui-chat-message pending-receipt'\)/);
-  assert.match(client, /'tui-receipt'\)\);\s*fragment\.append\(row\)/);
+  assert.match(client, /node\('small', note, 'tui-receipt'\)\);\s*return row/, 'the receipt row is a list entry (pendingRow), sorted with the messages');
   assert.match(client, /previews: submittedImages\.map\(item => \(\{ url: URL\.createObjectURL\(item\.file\)/);
   assert.match(client, /URL\.revokeObjectURL\(preview\.url\)/, 'receipt previews are released once the agent history shows the message');
   assert.match(css, /\.message\.user\.pending-receipt\{margin:16px 0 12px;padding:8px 14px;border-radius:6px/);

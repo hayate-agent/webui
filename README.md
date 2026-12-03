@@ -28,7 +28,7 @@ to that API's canonical HTTPS origin. The upstream connection URL may be an
 internal service address, but its certificate remains verified against the
 configured canonical name. No identity or access-token logic is copied here. No permissive CORS or remote HTTP.
 
-## Connect PI and browsers
+## Connect PI, Hermes and browsers
 
 - **PI sessions:** use the [local adapter](docs/PI-ADAPTER.md) on your workstation,
   or [pair a PI host](docs/CENTRAL-PI.md) with the central dashboard through the
@@ -37,6 +37,13 @@ configured canonical name. No identity or access-token logic is copied here. No 
 - **Live conversations:** compatible backends deliver workspace updates through
   WebSocket deltas, with bounded HTTP recovery/fallback. The separate Local PI
   panel uses SSE; older compatibility views can still poll.
+- **Hermes sessions:** the initial [native Hermes connector](docs/HERMES-ADAPTER.md)
+  uses the shared Hermes gateway and outbound AgentLink, including the existing
+  right-hand Agent Board for main work, todos, tools and subagents. In **Agents →
+  Invite outbound agent**, select **Hermes** and paste the generated setup prompt
+  into that agent. It configures and enrolls its own connector; you approve the
+  incoming connection. No manual connector preconfiguration. Requires matching
+  typed-invitation backend support. It is not an OpenAI-provider integration.
 - **Browser automation:** the separate [Hayate Browser Extension](https://github.com/hayate-agent/browser-extension)
   has a [v0.1.0 pre-release](https://github.com/hayate-agent/browser-extension/releases/tag/v0.1.0)
   with Chromium and Firefox ZIPs and checksums. Install manually and pair it with

@@ -11,7 +11,7 @@ let orders = [
 ];
 let all = [
   { streamId: 's1', streamTitle: 'AgentOS chat', orderId: 'a', goal: 'Mail the report', runtime: 'läuft', actions: ['stop', 'done'], updatedAt: 3 },
-  { streamId: 's2', streamTitle: 'Other chat', orderId: 'b', goal: 'Clean the disk', runtime: 'gestoppt', actions: ['start', 'done'], updatedAt: 2 },
+  { streamId: 's2', streamTitle: 'Other chat', orderId: 'b', goal: 'Clean the disk', runtime: 'angehalten (Rückfrage offen)', actions: ['start', 'done'], question: 'Darf ich /tmp leeren?', updatedAt: 2 },
 ];
 const commands = []; let ordersFail = false, slow = 0;
 const backend = createServer(async (req, res) => {
@@ -55,7 +55,7 @@ try {
  await page.locator('.work-panel').waitFor({ state: 'visible', timeout: 8000 });
  const card = page.locator('.work-card[data-work-id="order-a"]'); await card.waitFor();
  // 1. From the agent view: Finish asks first; cancelling sends nothing; confirming sends ONE `done`.
- assert.deepEqual(await card.locator('[data-order-action]').evaluateAll(b => b.map(n => n.textContent)), ['Stop work', 'Close order']);
+ assert.deepEqual(await card.locator('[data-order-action]').evaluateAll(b => b.map(n => n.getAttribute('aria-label'))), ['Stop work', 'Close order']);
  await card.getByRole('button', { name: 'Close order' }).click();
  const ask = page.getByRole('dialog', { name: 'Close order' }); await ask.waitFor();
  await ask.getByRole('button', { name: 'Cancel', exact: true }).click(); await ask.waitFor({ state: 'hidden' });
@@ -68,16 +68,18 @@ try {
  await page.getByRole('button', { name: /Settings for agent Hayate|Actions for agent Hayate/ }).click();
  if (legacy) {
   assert.equal(await page.getByRole('menuitem', { name: 'Orders…', exact: true }).count(), 0, 'without orders-list-v1 there is no Orders entry');
-  assert.deepEqual(errors, []); console.log('orders view legacy ok'); 
+  assert.deepEqual(errors, []); console.log('orders view legacy ok');
  } else {
-  all = [{ streamId: 's1', streamTitle: 'AgentOS chat', orderId: 'a', goal: 'Mail the report', runtime: 'läuft', actions: ['stop', 'done'], updatedAt: 3 }, { streamId: 's2', streamTitle: 'Other chat', orderId: 'b', goal: 'Clean the disk', runtime: 'gestoppt', actions: ['start', 'done'], updatedAt: 2 }];
+  all = [{ streamId: 's1', streamTitle: 'AgentOS chat', orderId: 'a', goal: 'Mail the report', runtime: 'läuft', actions: ['stop', 'done'], updatedAt: 3 }, { streamId: 's2', streamTitle: 'Other chat', orderId: 'b', goal: 'Clean the disk', runtime: 'gestoppt', actions: ['start', 'done'], question: 'Darf ich /tmp leeren?', updatedAt: 2 }];
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: /Settings for agent Hayate|Actions for agent Hayate/ }).click();
   await page.getByRole('menuitem', { name: 'Orders…', exact: true }).click();
   const view = page.getByRole('dialog', { name: 'Orders · Hayate' }); await view.waitFor();
   const items = view.locator('.orders-item'); await items.first().waitFor();
   assert.equal(await items.count(), 2, 'open orders of ALL chats, not only the open one');
-  assert.deepEqual(await view.locator('.orders-item[data-order-id="b"] [data-order-action]').evaluateAll(b => b.map(n => n.textContent)), ['Start', 'Close order']);
+  assert.equal(await view.locator('.orders-item[data-order-id="b"] .orders-question').textContent(), 'Darf ich /tmp leeren?', 'the open question is in the Orders view');
+ assert.equal(await view.locator('.orders-item[data-order-id="a"] .orders-question').count(), 0);
+ assert.deepEqual(await view.locator('.orders-item[data-order-id="b"] [data-order-action]').evaluateAll(b => b.map(n => n.getAttribute('aria-label'))), ['Start', 'Close order']);
   commands.length = 0;
   slow = 1500;
   await view.locator('.orders-item[data-order-id="b"]').getByRole('button', { name: 'Start' }).click();

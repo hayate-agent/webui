@@ -187,10 +187,10 @@ try {
   await dialog.waitFor({ state: 'detached', timeout: 3000 });
   await page.getByRole('button', { name: 'Busy chat', exact: true }).first().click(); await panel.waitFor({ state: 'visible', timeout: 8000 });
   // The panel can be folded; the chat gets the room back.
-  await panel.getByRole('button', { name: 'Hide' }).click();
+  await page.locator('.panel-dock').getByRole('button', { name: /^Hide the Agents panel/ }).click();
   assert.equal(await page.locator('.work-card').count(), 0); box = await geometry();
-  assert.ok(await page.locator('.work-panel-body').count() === 1 && await page.locator('.work-card').count() === 0, 'folded: only the bar remains');
-  await panel.getByRole('button', { name: 'Show' }).click(); assert.ok(await page.locator('.work-card').count() > 0);
+  assert.equal(await panel.isVisible(), false, 'folded: nothing of the panel remains, no bar, no tab');
+  await page.locator('.panel-dock').getByRole('button', { name: /^Show the Agents panel/ }).click(); assert.ok(await page.locator('.work-card').count() > 0);
   // Updates arrive without reload: a new task on the next poll.
   records.s1[0].tasks.push({ id: 'd', label: 'Verify live', state: 'pending' });
   await page.locator('.work-task-label', { hasText: 'Verify live' }).waitFor({ timeout: 9000 });

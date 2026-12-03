@@ -1,0 +1,60 @@
+// The dock: a narrow strip of SYMBOLS at the right edge of the chat area (wide screens). Each symbol switches one thing on or off for the
+// open chat (the dashboard, the chat beside it, the Agents panel) or opens a view (finished runs, orders). A panel that is switched off
+// takes NO room at all: the only thing left of it is its symbol here. The dock itself is absent while there is nothing to switch.
+// The words live in the tooltip and the accessible name, never as visible text.
+const SVG = 'http://www.w3.org/2000/svg';
+const SHAPES = {
+  dashboard: [['path', 'M3 3h7v9H3zM14 3h7v5h-7zM14 12h7v9h-7zM3 16h7v5H3z']],
+  chat: [['path', 'M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z']],
+  agents: [['path', 'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2'], ['circle', { cx: 9, cy: 7, r: 4 }], ['path', 'M22 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8']],
+  orders: [['path', 'M9 2h6a1 1 0 0 1 1 1v1H8V3a1 1 0 0 1 1-1zM16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2M12 11h4M12 16h4M8 11h.01M8 16h.01']],
+  runs: [['path', 'M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 7v5l4 2']],
+  start: [['path', 'M7 4.5v15l12-7.5z']],
+  stop: [['circle', { cx: 12, cy: 12, r: 9 }], ['rect', { x: 9, y: 9, width: 6, height: 6, rx: 1 }]],
+  interrupt: [['rect', { x: 6, y: 6, width: 12, height: 12, rx: 2 }]],
+  done: [['circle', { cx: 12, cy: 12, r: 9 }], ['path', 'm8 12.5 3 3 5-6']],
+  side: [['path', 'M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM9 3v18']],
+};
+export const DOCK_ICONS = Object.keys(SHAPES);
+
+/** One symbol as an SVG element (decorative: the button around it carries the name). */
+export function dockIcon(name) {
+  const svg = document.createElementNS(SVG, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('class', 'dock-icon'); svg.setAttribute('aria-hidden', 'true'); svg.dataset.icon = name;
+  for (const [tag, spec] of SHAPES[name] ?? []) {
+    const shape = document.createElementNS(SVG, tag);
+    if (typeof spec === 'string') shape.setAttribute('d', spec); else for (const [attribute, value] of Object.entries(spec)) shape.setAttribute(attribute, String(value));
+    svg.append(shape);
+  }
+  return svg;
+}
+
+export function createDock() {
+  const element = document.createElement('nav'); element.className = 'panel-dock'; element.hidden = true; element.setAttribute('aria-label', 'Panels');
+  const buttons = new Map();
+  const make = id => {
+    const button = document.createElement('button'); button.type = 'button'; button.className = 'panel-dock-button'; button.dataset.dock = id;
+    const dot = document.createElement('span'); dot.className = 'panel-dock-dot'; dot.hidden = true;
+    return { button, dot, click: undefined };
+  };
+  return {
+    element,
+    /** `items`: [{ id, icon, label, pressed?, status?, onClick }] in display order. `pressed` = the thing is shown now; `status` = a discreet dot. */
+    set(items) {
+      const list = Array.isArray(items) ? items : [];
+      for (const [id, entry] of [...buttons]) if (!list.some(item => item.id === id)) { entry.button.remove(); buttons.delete(id); }
+      list.forEach((item, position) => {
+        let entry = buttons.get(item.id);
+        if (!entry) { entry = make(item.id); entry.button.onclick = () => entry.click?.(); buttons.set(item.id, entry); }
+        if (entry.icon !== item.icon) { entry.icon = item.icon; entry.button.replaceChildren(dockIcon(item.icon), entry.dot); }
+        entry.click = item.onClick;
+        entry.button.setAttribute('aria-label', item.label); entry.button.title = item.label;
+        if (item.pressed === undefined) entry.button.removeAttribute('aria-pressed'); else entry.button.setAttribute('aria-pressed', String(item.pressed === true));
+        entry.dot.hidden = !item.status; if (item.status) entry.dot.dataset.status = item.status; else delete entry.dot.dataset.status;
+        // Move a node only when it is not already in place: moving drops keyboard focus.
+        if (element.children[position] !== entry.button) element.insertBefore(entry.button, element.children[position] ?? null);
+      });
+      element.hidden = !list.length;
+    },
+  };
+}

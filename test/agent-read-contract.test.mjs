@@ -12,6 +12,10 @@ test('GET agent contract rejects mutations, including mutations hidden in PI rou
  const { validateAgentRead } = await import(pathToFileURL(path.resolve(file)).href);
  assert.equal(validateAgentRead('messages', { action: 'read', streamId: 'session' }).capability, 'messages');
  assert.doesNotThrow(() => validateAgentRead('messages', { action: 'pi-chats', operation: 'preview' }));
+ assert.doesNotThrow(() => validateAgentRead('messages', { action: 'sessions', operation: 'list' }));
+ assert.doesNotThrow(() => validateAgentRead('messages', { action: 'sessions', operation: 'preview' }));
+ assert.throws(() => validateAgentRead('messages', { action: 'sessions', operation: 'set' }), /Read-only/);
+ assert.throws(() => validateAgentRead('messages', { action: 'dialog-answer' }), /Read-only/);
  for (const input of [{ action: 'send' }, { action: 'pi-chats', operation: 'set' }, { action: 'pi', route: '/api/pi/sessions/session/abort' }]) assert.throws(() => validateAgentRead('messages', input), /Read-only/);
  assert.throws(() => validateAgentRead('streams', { action: 'fork' }), /Read-only/);
 });

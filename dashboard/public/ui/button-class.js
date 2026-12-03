@@ -22,3 +22,9 @@ export const disclosureClass = cn(buttonVariants({ variant: 'ghost', size: 'icon
 
 /** Dashboard stage: pager buttons and the "Show dashboard" chip in the chat. */
 export const stageButtonClass = cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'h-[32px] px-2.5 text-[12px]');
+
+/** The quiet icon controls of an Agents card and of the Orders view (Start / Stop work / Close order / Interrupt): see icon-action.js. */
+export const iconActionClass = cn(buttonVariants({ variant: 'ghost', size: 'icon' }), 'h-[26px] w-[26px] shrink-0 rounded-md p-0 text-ink-2 hover:text-ink');
+
+/** Quiet inline controls of an Agents card (Start / Stop work / Close order): small text buttons, no heavy frame until hovered. */
+export const cardActionClass = cn(buttonVariants({ variant: 'ghost', size: 'sm' }), 'h-[24px] rounded-md px-2 text-[11.5px] font-medium text-ink-2 hover:text-ink');

@@ -52,8 +52,18 @@ export async function authenticate(force = false) {
       const input = document.createElement('input'); input.type = type; input.autocomplete = autocomplete; input.required = true; row.append(input); form.append(row); return input;
     };
     form.append(title);
-    const username = field('Username', 'text', 'username'); const password = field('Password', 'password', 'current-password');
+    const methods = Array.isArray(status.methods) ? status.methods : ['password'];
     const error = document.createElement('p'); error.setAttribute('role', 'alert');
+    // Single sign-on (Keycloak or any OpenID Connect provider): a top-level navigation to the provider and back.
+    const reason = new URLSearchParams(location.search).get('login');
+    if (reason) { error.textContent = reason === 'forbidden' ? 'This account is not allowed to operate this agent.' : 'Single sign-on failed. Try again.'; history.replaceState(null, '', location.pathname); }
+    if (methods.includes('oidc')) {
+      const sso = document.createElement('button'); sso.type = 'button'; sso.className = ''; sso.dataset.sso = '1'; sso.textContent = 'Sign in with SSO';
+      sso.onclick = () => { location.assign('/api/auth/oidc/start'); };
+      form.append(sso);
+    }
+    if (!methods.includes('password')) { form.append(error); dialog.addEventListener('cancel', event => event.preventDefault()); dialog.append(form); document.body.append(dialog); dialog.showModal(); return; }
+    const username = field('Username', 'text', 'username'); const password = field('Password', 'password', 'current-password');
     const submit = document.createElement('button'); submit.type = 'submit'; submit.textContent = 'Sign in'; form.append(error, submit);
     dialog.addEventListener('cancel', event => event.preventDefault());
     form.onsubmit = async event => {

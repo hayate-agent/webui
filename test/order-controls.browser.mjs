@@ -7,9 +7,12 @@ import { createDashboard } from '../server/server.mjs';
 
 const legacy = process.argv.includes('--legacy');
 let orders = [
-  { id: 'order-held', source: 'main', state: 'open', goal: '???', updatedAt: 3, hiddenTasks: 0, tasks: [], runtime: 'angehalten (Rückfrage offen)', orderId: 'held', actions: ['start'] },
+  { id: 'order-held', source: 'main', state: 'open', goal: '???', updatedAt: 3, hiddenTasks: 0, tasks: [], runtime: 'angehalten (Rückfrage offen)', orderId: 'held', actions: ['start'], question: 'Soll ich fortfahren?' },
   { id: 'order-run', source: 'main', state: 'open', goal: 'Teste es', updatedAt: 2, hiddenTasks: 0, tasks: [{ id: 's', label: 'Test', state: 'running' }], runtime: 'läuft', orderId: 'run', actions: ['stop'] },
 ];
+// The case of a real chat: the turn is over (state "returned") but the order waits; its last step is still "running".
+const waiting = { id: 'run-w', source: 'turn', state: 'returned', goal: 'Waiting task', updatedAt: 1, hiddenTasks: 0, tasks: [{ id: 'w1', label: 'plugin_task_continuation: waiting', state: 'running' }], runtime: 'wartet', orderId: 'wait', actions: ['stop', 'done'] };
+orders.push(waiting);
 const commands = []; let slowOrder = 0;
 const backend = createServer(async (req, res) => {
  res.setHeader('content-type', 'application/json'); const out = value => res.end(JSON.stringify(value));
@@ -52,12 +55,28 @@ try {
  await held.waitFor();
  assert.equal(await held.locator('.work-card-runtime').textContent(), 'angehalten (Rückfrage offen)', 'a held order says why, even without steps');
  assert.equal(await run.locator('.work-card-runtime').textContent(), 'läuft');
+ assert.equal(await held.locator('.work-card-question').textContent(), 'Soll ich fortfahren?', 'the open question is on the card');
+ assert.equal(await run.locator('.work-card-question').count(), 0, 'no question, no box');
  if (legacy) {
   assert.equal(await page.locator('[data-order-action]').count(), 0, 'without order-control-v1 there are no buttons');
   assert.deepEqual(errors, []); console.log('order controls legacy ok');
  } else {
-  assert.deepEqual(await held.locator('[data-order-action]').evaluateAll(b => b.map(n => n.textContent)), ['Start'], 'only the action the agent offers');
-  assert.deepEqual(await run.locator('[data-order-action]').evaluateAll(b => b.map(n => n.textContent)), ['Stop work']);
+  const waitCard = page.locator('.work-card[data-work-id="run-w"]');
+ assert.equal(await waitCard.getAttribute('data-state'), 'open', 'a waiting order is open, not "finished"');
+ assert.equal(await waitCard.locator('.work-card-state').textContent(), 'open');
+ assert.equal(await page.locator('.work-panel-heading').filter({ hasText: 'Recently finished' }).count(), 0, 'it is not listed as finished');
+ assert.equal(await waitCard.locator('.work-task').first().getAttribute('data-state'), 'running', 'with a stop on offer the order really runs: its step keeps the spinner');
+ assert.deepEqual(await waitCard.locator('[data-order-action]').evaluateAll(b => b.map(n => n.getAttribute('aria-label'))), ['Stop work', 'Close order']);
+ // Icons, not buttons with words: no visible text, one symbol each, a tooltip that names the action and says what it does.
+ for (const button of await waitCard.locator('[data-order-action]').all()) {
+  assert.equal(((await button.textContent()) ?? '').trim(), '', 'no visible words on an order control');
+  assert.equal(await button.locator('svg').count(), 1, 'one symbol');
+  assert.match(await button.getAttribute('title'), /^(Stop work|Close order|Start): /, 'the tooltip names the action and says what it does');
+ }
+ assert.ok(await waitCard.locator('[data-order-action]').first().evaluate(n => parseFloat(getComputedStyle(n).height) <= 26), 'card controls are small quiet buttons');
+ if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT });
+ assert.deepEqual(await held.locator('[data-order-action]').evaluateAll(b => b.map(n => n.getAttribute('aria-label'))), ['Start'], 'only the action the agent offers');
+  assert.deepEqual(await run.locator('[data-order-action]').evaluateAll(b => b.map(n => n.getAttribute('aria-label'))), ['Stop work']);
   await held.getByRole('button', { name: 'Start' }).click();
   await page.locator('.work-card[data-work-id="order-held"] .work-card-runtime', { hasText: 'aktiv' }).waitFor({ timeout: 9000 });
   assert.deepEqual(commands, [['s1', 'held', 'start']], 'exactly one start command for that order');
@@ -65,7 +84,7 @@ try {
   await run.getByRole('button', { name: 'Stop work' }).click();
   await page.locator('.work-card[data-work-id="order-run"] .work-card-runtime', { hasText: 'gestoppt' }).waitFor({ timeout: 9000 });
   assert.deepEqual(commands.at(-1), ['s1', 'run', 'stop']); assert.equal(commands.length, 2);
-  assert.deepEqual(await page.locator('.work-card[data-work-id="order-run"] [data-order-action]').evaluateAll(b => b.map(n => n.textContent)), ['Start'], 'a stopped order can be started again');
+  assert.deepEqual(await page.locator('.work-card[data-work-id="order-run"] [data-order-action]').evaluateAll(b => b.map(n => n.getAttribute('aria-label'))), ['Start'], 'a stopped order can be started again');
   // A slow command: polls re-render the card meanwhile, but the buttons stay disabled (no second command) and the note survives.
   slowOrder = 6000; const sent = commands.length;
   await page.locator('.work-card[data-work-id="order-run"]').getByRole('button', { name: 'Start' }).click();

@@ -10,7 +10,7 @@ export function SessionCard({ session }) {
     <p className="ui-session-owner">{session.owner === 'disk' ? 'Saved history · read only' : `Connected · ${session.owner}`}{when && <> · <time dateTime={when.iso} data-session-time="">{when.text}</time></>}</p>
     <p className="workspace-context ui-session-preview" data-session-preview="">Loading recent messages…</p>
     <div className="ui-session-actions">
-      {session.owner !== 'disk' && <button type="button" data-session-rename="">Rename session</button>}
+      {session.owner !== 'disk' && session.canRename !== false && <button type="button" data-session-rename="">Rename session</button>}
       <button type="button" className="ui-session-open" data-session-open="">{session.chatStatus === 'active' ? 'Go to chat' : 'Open as chat'}</button>
     </div>
   </section>;

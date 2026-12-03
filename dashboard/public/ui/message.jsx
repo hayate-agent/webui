@@ -1,4 +1,5 @@
 import { clock, messageTime } from './message-time.js';
+import { shownActions } from '../message-actions.js';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 
@@ -31,15 +32,21 @@ export function preview(raw) {
   const line = first.split('\n')[0];
   return line.length > 160 ? `${line.slice(0, 159)}…` : line;
 }
-function Lines({ text, limit, identity, expanded, className }) {
+// Thinking is written in Markdown-ish text ("**Checking runs**"): show the emphasis, never the asterisks. Only `**bold**` is understood
+// (React escapes everything else; no HTML from model text).
+function emphasised(text) {
+  return String(text ?? '').split(/\*\*([^*\n][^\n]*?)\*\*/g).map((part, index) => index % 2 ? <strong key={index}>{part}</strong> : part);
+}
+function Lines({ text, limit, identity, expanded, className, rich }) {
+  const show = value => rich ? emphasised(value) : value;
   const lines = String(text ?? '').replace(/\n+$/, '').split('\n');
-  if (lines.length <= limit) return <pre className={className}>{lines.join('\n')}</pre>;
+  if (lines.length <= limit) return <pre className={className}>{show(lines.join('\n'))}</pre>;
   const shown = lines.slice(0, limit).join('\n'), rest = lines.slice(limit);
   return <>
-    <pre className={className}>{shown}</pre>
+    <pre className={className}>{show(shown)}</pre>
     <details data-disclosure-id={identity} open={expanded.has(identity)} className="tui-more">
       <summary>{`… ${rest.length} more line${rest.length === 1 ? '' : 's'}`}</summary>
-      <pre className={className}>{rest.join('\n')}</pre>
+      <pre className={className}>{show(rest.join('\n'))}</pre>
     </details>
   </>;
 }
@@ -71,16 +78,41 @@ export function ToolLine({ name, args, status, durationMs, startedAt }) {
       : running && Number.isFinite(startedAt) ? <span className="tui-tool-time" data-since={startedAt}>{took(Math.max(0, Date.now() - startedAt), true)}</span> : null}
   </div>;
 }
-export function Message({ message, expanded }) {
+// Messenger-style actions: small icons beside the message, shown on hover or keyboard focus (always on touch screens).
+const ACTION_ICONS = {
+  reply: <path d="M9 14 4 9l5-5M4 9h10a6 6 0 0 1 6 6v3" />,
+  forward: <path d="m15 14 5-5-5-5M20 9H10a6 6 0 0 0-6 6v3" />,
+  delete: <path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3" />,
+  copy: <><g className="copy-idle"><rect x="9" y="9" width="11" height="11" rx="2" /><path d="M5 15V6a2 2 0 0 1 2-2h9" /></g><path className="copy-done" d="m5 13 4 4 10-10" /></>,
+};
+const ACTION_LABELS = {
+  reply: ['Reply', 'Quote this message in your reply'],
+  forward: ['Forward', 'Continue from here in a new chat'],
+  delete: ['Delete', 'Delete this message and everything after it'],
+  copy: ['Copy', 'Copy this message to the clipboard'],
+};
+function Actions({ actions }) {
+  return <div className="message-actions" role="toolbar" aria-label="Message actions">
+    {actions.map(name => <button key={name} type="button" className={`message-action message-action-${name}`} data-message-action={name} aria-label={ACTION_LABELS[name][0]} title={ACTION_LABELS[name][1]}>
+      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{ACTION_ICONS[name]}</svg>
+    </button>)}
+  </div>;
+}
+export function Message({ message, expanded, actions = [] }) {
   const role = message.role === 'toolResult' ? 'Tool result' : message.role === 'assistant' ? 'Assistant' : 'You';
-  return <article className={`message ${message.role} ui-chat-message`} data-message-id={message.id}>
-    <span className="sr-only">{role}</span>
-    {messageTime(message) && message.role !== 'toolResult' ? <time className="tui-time" dateTime={String(messageTime(message))}>{clock(messageTime(message))}</time> : null}
-    {message.thinking ? <div className="tui-thinking"><Lines text={message.thinking} limit={THINKING_LINES} identity={`${message.id}:thinking`} expanded={expanded} /></div> : null}
+  const notice = message.role === 'assistant' && message.notice === true;
+  // A step of thinking on its own (no answer text, no tool call) is a quiet line like in PI's TUI: no time row of its own (the time is its tooltip).
+  const quiet = message.role === 'assistant' && !!message.thinking && !message.text && !message.error && !(message.toolCalls ?? []).length && !(message.images ?? []).length;
+  return <article className={`message ${message.role} ui-chat-message${notice ? ' command-notice' : ''}${quiet ? ' thinking-only' : ''}`} data-message-id={message.id} title={quiet && messageTime(message) ? clock(messageTime(message)) : undefined}>
+    <span className="sr-only">{notice ? 'Command reply' : role}</span>
+    {shownActions(actions, message).length ? <Actions actions={shownActions(actions, message)} /> : null}
+    {!quiet && messageTime(message) && message.role !== 'toolResult' ? <time className="tui-time" dateTime={String(messageTime(message))}>{clock(messageTime(message))}</time> : null}
+    {message.thinking ? <div className="tui-thinking"><Lines text={message.thinking} limit={THINKING_LINES} identity={`${message.id}:thinking`} expanded={expanded} rich /></div> : null}
     {message.role === 'toolResult'
       ? <div className={`tui-result ${message.isError ? 'failed' : 'ok'}`}><Lines text={message.text} limit={PREVIEW_LINES} identity={`${message.id}:result`} expanded={expanded} className="tui-output" /><Images images={message.images} messageId={message.id} />{message.durationMs != null ? <div className="tui-took">{took(message.durationMs, false)}</div> : null}</div>
       : <>
-        {message.text && (message.role === 'assistant' ? <div data-markdown-slot="" /> : <p>{message.text}</p>)}
+        {message.text && (notice ? <p className="tui-notice" title="Reply to a command, not output of the agent"><span className="tui-notice-mark" aria-hidden="true">Command reply</span>{message.text}</p>
+          : message.role === 'assistant' ? <div data-markdown-slot="" /> : <p>{message.text}</p>)}
         {message.error ? <div className="tui-result failed" role="alert"><div className="tui-output">{message.stopReason === 'aborted' ? (message.error === 'Aborted' ? 'Aborted' : `Aborted: ${message.error}`) : `Error: ${message.error}`}</div></div> : null}
         <Images images={message.images} messageId={message.id} />
         {(message.toolCalls ?? []).map(call => <ToolLine key={call.id} name={call.name} args={call.arguments} />)}
@@ -90,9 +122,9 @@ export function Message({ message, expanded }) {
 // Static React output deliberately keeps native details interactive without one
 // React root per history message. Never inject model text as raw HTML: React
 // escapes it; assistant markdown uses the existing sanitized DOM renderer.
-export function renderChatMessage(message, expanded, markdown) {
+export function renderChatMessage(message, expanded, markdown, actions = []) {
   const template = document.createElement('template');
-  template.innerHTML = renderToStaticMarkup(<Message message={message} expanded={expanded} />);
+  template.innerHTML = renderToStaticMarkup(<Message message={message} expanded={expanded} actions={actions} />);
   const row = template.content.firstElementChild;
   row.querySelector('[data-markdown-slot]')?.replaceWith(markdown(message.text));
   return row;
@@ -112,6 +144,6 @@ export function renderLiveTool(tool, now = Date.now()) {
 }
 export function renderLiveThinking(text, expanded) {
   const template = document.createElement('template');
-  template.innerHTML = renderToStaticMarkup(<div className="tui-thinking"><Lines text={text} limit={THINKING_LINES} identity="live:thinking" expanded={expanded} /></div>);
+  template.innerHTML = renderToStaticMarkup(<div className="tui-thinking"><Lines text={text} limit={THINKING_LINES} identity="live:thinking" expanded={expanded} rich /></div>);
   return template.content.firstElementChild;
 }

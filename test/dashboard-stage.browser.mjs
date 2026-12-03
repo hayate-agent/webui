@@ -109,9 +109,9 @@ try {
  await page.waitForFunction(() => document.querySelector('.dashboard-stage [data-metric="Open tickets"]')?.textContent === '9', undefined, { timeout: 10000 });
  live.text = undefined; announce();
  // Hide / show is remembered.
- await stage.getByRole('button', { name: 'Hide', exact: true }).click();
+ await page.locator('.panel-dock').getByRole('button', { name: 'Hide the dashboard' }).click();
  assert.equal(await stage.locator('.openui-block').count(), 0, 'hidden dashboard is not mounted');
- await stage.getByRole('button', { name: 'Show dashboard' }).click();
+ await page.locator('.panel-dock').getByRole('button', { name: 'Show the dashboard' }).click();
  await stage.locator('.openui-block[data-openui="live"]').waitFor({ timeout: 10000 });
  // A chat without any openui block has no stage.
  messages.length = 0; push('p0', 'user', 'hi'); push('p1', 'assistant', 'plain'); announce();

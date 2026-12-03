@@ -3,7 +3,8 @@
 // anywhere on the run (or its "+N more" line) opens the detail with ALL steps. It appears only when the agent announces
 // `work-list-v1` AND there is something to show, and polls only while the chat is open and the tab is visible.
 import { stageButtonClass } from './ui/button-class.js';
-import { isMainThread, visibleWork } from './work-order.js';
+import { iconAction } from './icon-action.js';
+import { isMainThread, visibleWork, cardState, stepState } from './work-order.js';
 import { layoutKey } from './layout-state.js';
 import { whenText, finishedRuns } from './work-time.js';
 export { isMainThread, visibleWork };
@@ -81,15 +82,14 @@ export const orderActions = (record, canControl) => canControl && typeof record?
 /** A card gets "Stop" when it is the live turn of the chat (the main thread, state `active`) and the agent can stop turns: it stops that ONE turn. */
 export const canStopCard = (record, canStop) => canStop === true && record?.state === 'active' && isMainThread(record) && !(Array.isArray(record.actions) && record.actions.includes('stop'));
 
-export function createWorkPanel({ fetchWork, supported, showDetail, controlOrder, canControlOrders = () => false, confirmOrder = async () => true, canStopTurn = () => false, stopTurn = async () => ({}), showOlder, layout }) {
+export function createWorkPanel({ fetchWork, supported, showDetail, controlOrder, canControlOrders = () => false, confirmOrder = async () => true, canStopTurn = () => false, stopTurn = async () => ({}), showOlder, layout, onChange }) {
   // NOT an <aside>: mobile.css turns every <aside> into the slide-in navigation drawer.
   const element = el('section', 'work-panel'); element.hidden = true; element.setAttribute('aria-label', 'Agents and work');
   const bar = el('div', 'work-panel-bar'), title = el('span', 'work-panel-title', 'Agents'), count = el('span', 'work-panel-count');
   const toggle = el('button', stageButtonClass, 'Hide'); toggle.type = 'button';
   bar.append(title, count, toggle);
-  // Wide screens: a hidden panel is a small tab at the right edge (not a bar above or beside the chat); a click on it shows the panel again.
-  const tab = el('button', 'work-panel-tab'); tab.type = 'button'; tab.setAttribute('aria-label', 'Show the Agents panel'); tab.title = 'Show the Agents panel';
-  const body = el('div', 'work-panel-body'); element.append(bar, tab, body);
+  // Wide screens: a hidden panel takes no room at all; its symbol in the dock shows it again. Narrow screens keep the bar above the chat.
+  const body = el('div', 'work-panel-body'); element.append(bar, body);
   // Narrow screens have no room beside the chat: the panel starts folded (bar with the count only) and sits above the chat.
   let detail, detailId;   // the open detail view of one run (kept up to date by every poll)
   // Order commands per chat+order: pending while sent (buttons stay disabled across re-renders), then a short note for some seconds.
@@ -100,7 +100,7 @@ export function createWorkPanel({ fetchWork, supported, showDetail, controlOrder
   const narrow = () => typeof matchMedia === 'function' && matchMedia('(max-width: 999px)').matches;
   const initial = chatKey => layout?.get(layoutKey(chatKey)) ?? narrow();
   let key, timer, ager, collapsed = narrow(), token = 0, last = [], okAt = 0, failures = 0;
-  const render = () => {
+  const draw = () => {
     const { active, done, hidden } = visibleWork(last);
     if (detailId !== undefined) detail?.update?.(last.find(record => record.id === detailId));
     element.hidden = !last.length;
@@ -108,7 +108,6 @@ export function createWorkPanel({ fetchWork, supported, showDetail, controlOrder
     element.dataset.stale = stale ? 'true' : 'false';
     element.classList.toggle('is-collapsed', collapsed); toggle.textContent = collapsed ? 'Show' : 'Hide';
     count.textContent = stale ? 'no answer' : summary(last) || (active.length ? `${active.length} open` : ''); count.title = stale ? staleNotice(seen.since) : count.textContent;
-    tab.textContent = `Agents${count.textContent ? ` · ${count.textContent}` : ''}`; tab.title = `Show the Agents panel${count.textContent ? ` (${count.textContent})` : ''}`;
     body.replaceChildren();
     if (collapsed) return;
     if (stale) { const note = el('div', 'work-panel-stale', staleNotice(seen.since)); note.setAttribute('role', 'status'); body.append(note); }
@@ -116,31 +115,32 @@ export function createWorkPanel({ fetchWork, supported, showDetail, controlOrder
       if (!records.length) return;
       body.append(el('div', 'work-panel-heading', heading));
       for (const record of records) {
-        const card = el('section', 'work-card'); card.dataset.state = record.state; card.dataset.workId = record.id; if (stale) card.dataset.stale = 'true';
+        const card = el('section', 'work-card'); card.dataset.state = cardState(record); card.dataset.workId = record.id; if (stale) card.dataset.stale = 'true';
         const main = isMainThread(record); if (main) { card.classList.add('work-card-main'); card.dataset.role = 'main'; }
         // TWO lines per run: model / reasoning + state, then the task summary (symbol + goal); under it at most MAX_STEPS steps.
-        const source = sourceName(record.source), model = runModel(record), stateText = STATE_TEXT[record.state] ?? record.state; const shownState = stale && (record.state === 'active' || record.state === 'running') ? `last seen: ${stateText}` : stateText;
+        const look = cardState(record), source = sourceName(record.source), model = runModel(record), stateText = STATE_TEXT[look] ?? look; const shownState = stale && (record.state === 'active' || record.state === 'running') ? `last seen: ${stateText}` : stateText;
         const head = el('button', 'work-card-head'); head.type = 'button'; head.title = `${source} · ${stateText}${model ? ` · ${model}` : ''} - show all steps`; head.setAttribute('aria-haspopup', 'dialog');
         card.onclick = () => select(record);   // a click or Enter on the head button bubbles up to the card
-        const mark = statusIcon(record.state); mark.setAttribute('role', 'img'); mark.removeAttribute('aria-hidden'); mark.setAttribute('aria-label', stateText);
+        const mark = statusIcon(look); mark.setAttribute('role', 'img'); mark.removeAttribute('aria-hidden'); mark.setAttribute('aria-label', stateText);
         const meta = el('span', 'work-card-meta'); if (main) meta.append(mainMark());
         meta.append(el('span', 'work-card-model', model || source), el('span', 'work-card-state', shownState));
         // A finished run says WHEN it ended (the time of its last update).
-        const finishedAt = record.state === 'active' || record.state === 'open' ? '' : whenText(record.updatedAt);
+        const finishedAt = look === 'active' || look === 'open' ? '' : whenText(record.updatedAt);
         if (finishedAt) { const when = el('time', 'work-card-time', finishedAt); when.dateTime = new Date(record.updatedAt).toISOString(); when.title = new Date(record.updatedAt).toLocaleString(); meta.append(when); }
         const goal = el('span', 'work-card-goal', record.goal || 'No task summary'); if (record.goal) goal.title = record.goal;
         const lines = el('span', 'work-card-lines'); lines.append(meta, goal);
         head.append(mark, lines); card.append(head);
         // An operator order: what the agent is doing with it now, and Start / Stop (the agent offers only what applies).
         if (record.runtime) { const runtime = el('div', 'work-card-runtime', record.runtime); runtime.title = record.runtime; card.append(runtime); }
+        // The question a paused order waits on, in full: the operator answers it in the chat.
+        if (typeof record.question === 'string' && record.question) { const ask = el('div', 'work-card-question', record.question); ask.title = 'Answer in the chat'; card.append(ask); }
         const actions = orderActions(record, controlOrder && canControlOrders(key));
         if (actions.length) {
           const row = el('div', 'work-card-actions'), chatKey = key, noteKey = `${key}\u0000${record.orderId}`;
           const state = orderNotes.get(noteKey);
           if (state && !state.pending && state.until < Date.now()) orderNotes.delete(noteKey);
           for (const action of actions) {
-            const button = el('button', stageButtonClass, ORDER_LABEL[action]); button.type = 'button'; button.dataset.orderAction = action;
-            button.title = `${ORDER_HELP[action]} (/orders ${action} ${record.orderId})`;
+            const button = iconAction(action, ORDER_LABEL[action], `${ORDER_LABEL[action]}: ${ORDER_HELP[action]} (/orders ${action} ${record.orderId})`); button.dataset.orderAction = action;
             button.disabled = orderNotes.get(noteKey)?.pending === true;
             button.onclick = async event => {
               event.stopPropagation(); if (button.disabled || orderNotes.get(noteKey)?.pending) return;
@@ -163,7 +163,7 @@ export function createWorkPanel({ fetchWork, supported, showDetail, controlOrder
         }
         if (canStopCard(record, canStopTurn(key))) {
           const row = el('div', 'work-card-actions'), chatKey = key, noteKey = `${key}\u0000turn`;
-          const button = el('button', stageButtonClass, 'Interrupt'); button.type = 'button'; button.dataset.turnAction = 'stop'; button.title = 'Interrupt the answer the agent is writing right now';
+          const button = iconAction('interrupt', 'Interrupt', 'Interrupt: stop the answer the agent is writing right now'); button.dataset.turnAction = 'stop';
           button.disabled = orderNotes.get(noteKey)?.pending === true;
           button.onclick = async event => {
             event.stopPropagation(); if (button.disabled) return;
@@ -180,10 +180,10 @@ export function createWorkPanel({ fetchWork, supported, showDetail, controlOrder
         const list = el('ul', 'work-card-tasks');
         const steps = shownSteps(record.tasks), more = record.tasks.length - steps.length + (record.hiddenTasks || 0);
         for (const task of steps) {
-          const row = el('li', 'work-task'); row.dataset.state = task.state;
+          const row = el('li', 'work-task'), taskState = stepState(record, task); row.dataset.state = taskState;
           const taskModel = task.model ? task.model.split('/').at(-1) + (task.reasoning ? ` · ${task.reasoning}` : '') : '';
-          row.title = [task.label, STATE_TEXT[task.state] ?? task.state, taskModel].filter(Boolean).join(' · ');
-          const symbol = statusIcon(task.state); symbol.setAttribute('role', 'img'); symbol.removeAttribute('aria-hidden'); symbol.setAttribute('aria-label', STATE_TEXT[task.state] ?? task.state);
+          row.title = [task.label, STATE_TEXT[taskState] ?? taskState, taskModel].filter(Boolean).join(' · ');
+          const symbol = statusIcon(taskState); symbol.setAttribute('role', 'img'); symbol.removeAttribute('aria-hidden'); symbol.setAttribute('aria-label', STATE_TEXT[taskState] ?? taskState);
           row.append(symbol, el('span', 'work-task-label', task.label));
           list.append(row);
         }
@@ -201,9 +201,9 @@ export function createWorkPanel({ fetchWork, supported, showDetail, controlOrder
       body.append(more);
     }
   };
+  const render = () => { draw(); onChange?.(); };
   const setCollapsed = flag => { collapsed = flag; if (key !== undefined) layout?.set(layoutKey(key), flag); render(); };
   toggle.onclick = () => setCollapsed(!collapsed);
-  tab.onclick = () => setCollapsed(false);
   const poll = async () => {
     const mine = ++token, current = key;
     try {
@@ -226,6 +226,16 @@ export function createWorkPanel({ fetchWork, supported, showDetail, controlOrder
       if (key !== undefined) { void poll(); loop(); }
     },
     refresh() { if (key !== undefined && !document.hidden) void poll(); },
-    get state() { return { key, records: last, collapsed, hidden: element.hidden, detail: detailId }; },
+    get state() {
+      const seen = observation({ now: Date.now(), okAt, failures }), { active } = visibleWork(last);
+      const running = last.some(record => record.state === 'active' && record.tasks?.some(task => task.state === 'running'));
+      const status = seen.stale && last.length > 0 ? 'stale' : running ? 'running' : active.length ? 'open' : undefined;
+      return { key, records: last, collapsed, hidden: element.hidden, detail: detailId, status, summary: summary(last), finished: finishedRuns(last).length };
+    },
+    setCollapsed,
+    /** Folded as the DEFAULT of a chat without a choice of its own (nothing is stored: the operator's later choice wins). */
+    foldByDefault() { if (key !== undefined && !collapsed && layout?.get(layoutKey(key)) === undefined) { collapsed = true; render(); return true; } return false; },
+    /** The list of every finished run (the dock's "older runs" symbol). */
+    showFinished() { if (showOlder) showOlder(finishedRuns(last), select); },
   };
 }

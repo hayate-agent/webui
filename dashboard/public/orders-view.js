@@ -1,6 +1,7 @@
 // A view of ALL open orders of one agent (neutral feature `orders-list-v1`), not tied to the chat that happens to be open.
 // Per order: what it is, which chat it belongs to, what the agent does with it now, and Start / Stop / Finish for exactly the
-// actions the agent offers. Finishing asks first. Plain DOM so it can be tested without a browser framework.
+// actions the agent offers (as icons, the same ones as on the Agents cards). Finishing asks first. Plain DOM so it can be tested without a browser framework.
+import { iconAction } from './icon-action.js';
 export const ORDERS_FEATURE = 'orders-list-v1';
 const LABEL = { start: 'Start', stop: 'Stop work', done: 'Close order' };
 const NOTE = { start: 'Starting…', stop: 'Stopping…', done: 'Finishing…' };
@@ -21,10 +22,11 @@ export function renderOrders(root, data, { control, confirm, openChat, refresh }
     const meta = el('div', 'orders-meta');
     const chat = el('button', 'orders-chat', order.streamTitle || 'Chat'); chat.type = 'button'; chat.title = 'Open this chat'; chat.onclick = () => openChat(order);
     meta.append(chat); if (order.runtime) meta.append(el('span', 'orders-runtime', order.runtime));
+    const ask = typeof order.question === 'string' && order.question ? el('div', 'orders-question', order.question) : null;
     const row = el('div', 'orders-actions');
     const state = notes.get(key); if (state && !state.pending && state.until < Date.now()) notes.delete(key);
     for (const action of (Array.isArray(order.actions) ? order.actions : []).filter(name => LABEL[name])) {
-      const button = el('button', 'orders-action', LABEL[action]); button.type = 'button'; button.dataset.orderAction = action; button.disabled = notes.get(key)?.pending === true;
+      const button = iconAction(action, LABEL[action]); button.classList.add('orders-action'); button.dataset.orderAction = action; button.disabled = notes.get(key)?.pending === true;
       button.onclick = async () => {
         if (button.disabled || notes.get(key)?.pending) return;
         if (ASK.has(action) && !await confirm(order, action)) return;
@@ -36,7 +38,7 @@ export function renderOrders(root, data, { control, confirm, openChat, refresh }
       row.append(button);
     }
     const shown = notes.get(key); if (shown?.note) row.append(el('span', 'orders-note', shown.note));
-    item.append(goal, meta, row); ul.append(item);
+    item.append(goal, meta, ...(ask ? [ask] : []), row); ul.append(item);
   }
   root.append(head, ul);
 }

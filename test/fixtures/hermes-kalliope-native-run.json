@@ -1,0 +1,359 @@
+{
+  "source": "Actual isolated kalliope-7-3 native run, 2026-12-02; sanitized selected fields, no credentials or other chat history",
+  "session_id": "hayate_acceptance_86be79ad874b4ca896de67609eff2c85",
+  "run_id": "run_418456451cf44bb49b55458d11b7b7c3",
+  "events": [
+    {
+      "event": "tool.started",
+      "run_id": "run_418456451cf44bb49b55458d11b7b7c3",
+      "tool": "tool_describe",
+      "preview": "[Tool schema omitted from acceptance fixture]",
+      "seq": 0
+    },
+    {
+      "event": "tool.completed",
+      "run_id": "run_418456451cf44bb49b55458d11b7b7c3",
+      "tool": "tool_describe",
+      "error": false,
+      "preview": "[Tool schema omitted from acceptance fixture]",
+      "seq": 1
+    },
+    {
+      "event": "tool.started",
+      "run_id": "run_418456451cf44bb49b55458d11b7b7c3",
+      "tool": "todo_list",
+      "preview": "planning 2 task(s)",
+      "seq": 2
+    },
+    {
+      "event": "tool.completed",
+      "run_id": "run_418456451cf44bb49b55458d11b7b7c3",
+      "tool": "todo_list",
+      "error": false,
+      "preview": "{\"todos\": [{\"id\": \"1\", \"content\": \"Run harmless terminal command printf HAYATE_NATIVE_TOOL_OK\", \"status\": \"in_progress\"}, {\"id\": \"2\", \"content\": \"Launch two subagents (2+3 and 3+4, no tools)\", \"status\": \"pending\"}], \"revision\": 1, \"summary\": {\"total\": 2, \"pending\": 1, \"in_progress\": 1, \"completed\": 0, \"cancelled\": 0}}",
+      "seq": 3
+    },
+    {
+      "event": "tool.started",
+      "run_id": "run_418456451cf44bb49b55458d11b7b7c3",
+      "tool": "terminal",
+      "preview": "printf HAYATE_NATIVE_TOOL_OK",
+      "seq": 4
+    },
+    {
+      "event": "tool.completed",
+      "run_id": "run_418456451cf44bb49b55458d11b7b7c3",
+      "tool": "terminal",
+      "error": false,
+      "preview": "{\"output\": \"HAYATE_NATIVE_TOOL_OK\", \"exit_code\": 0, \"error\": null}",
+      "seq": 5
+    },
+    {
+      "event": "tool.started",
+      "run_id": "run_418456451cf44bb49b55458d11b7b7c3",
+      "tool": "delegate_task",
+      "preview": "2 tasks: Compute 2+3 mentally and reply with o... | Compute 3+4 mentally and reply with o...",
+      "seq": 6
+    },
+    {
+      "event": "subagent.start",
+      "run_id": "run_418456451cf44bb49b55458d11b7b7c3",
+      "preview": "Compute 3+4 mentally and reply with only the result.",
+      "goal": "Compute 3+4 mentally and reply with only the result.",
+      "subagent_id": "sa-1-9e6bdf60",
+      "model": "claude-opus-5-5",
+      "seq": 7
+    },
+    {
+      "event": "subagent.start",
+      "run_id": "run_418456451cf44bb49b55458d11b7b7c3",
+      "preview": "Compute 2+3 mentally and reply with only the result.",
+      "goal": "Compute 2+3 mentally and reply with only the result.",
+      "subagent_id": "sa-0-bc47b725",
+      "model": "claude-opus-5-5",
+      "seq": 8
+    },
+    {
+      "event": "tool.completed",
+      "run_id": "run_418456451cf44bb49b55458d11b7b7c3",
+      "tool": "delegate_task",
+      "error": false,
+      "preview": "{\"status\": \"dispatched\", \"mode\": \"background\", \"count\": 2, \"delegation_id\": \"deleg_4b1d2802\", \"goals\": [\"Compute 2+3 mentally and reply with only the result.\", \"Compute 3+4 mentally and reply with only the result.\"], \"note\": \"2 subagents are running in parallel in the background as 1 completion unit(s); each unit's results re-enter the conversation as their own new message when THAT unit finishes. Results are delivered only after you END YOUR TURN: do anything that does not depend on them, th...",
+      "seq": 9
+    },
+    {
+      "event": "subagent.complete",
+      "run_id": "run_418456451cf44bb49b55458d11b7b7c3",
+      "preview": "7",
+      "goal": "Compute 3+4 mentally and reply with only the result.",
+      "subagent_id": "sa-1-9e6bdf60",
+      "model": "claude-opus-5-5",
+      "status": "completed",
+      "summary": "7",
+      "seq": 10
+    },
+    {
+      "event": "subagent.complete",
+      "run_id": "run_418456451cf44bb49b55458d11b7b7c3",
+      "preview": "5",
+      "goal": "Compute 2+3 mentally and reply with only the result.",
+      "subagent_id": "sa-0-bc47b725",
+      "model": "claude-opus-5-5",
+      "status": "completed",
+      "summary": "5",
+      "seq": 11
+    },
+    {
+      "event": "tool.started",
+      "run_id": "run_418456451cf44bb49b55458d11b7b7c3",
+      "tool": "todo_list",
+      "preview": "updating 2 task(s)",
+      "seq": 12
+    },
+    {
+      "event": "tool.completed",
+      "run_id": "run_418456451cf44bb49b55458d11b7b7c3",
+      "tool": "todo_list",
+      "error": false,
+      "preview": "{\"todos\": [{\"id\": \"1\", \"content\": \"Run harmless terminal command printf HAYATE_NATIVE_TOOL_OK\", \"status\": \"completed\"}, {\"id\": \"2\", \"content\": \"Launch two subagents (2+3 and 3+4, no tools)\", \"status\": \"in_progress\"}], \"revision\": 2, \"summary\": {\"total\": 2, \"pending\": 0, \"in_progress\": 1, \"completed\": 1, \"cancelled\": 0}}",
+      "seq": 13
+    },
+    {
+      "event": "message.delta",
+      "run_id": "run_418456451cf44bb49b55458d11b7b7c3",
+      "delta": "\n\nTodo pl",
+      "seq": 14
+    },
+    {
+      "event": "message.delta",
+      "run_id": "run_418456451cf44bb49b55458d11b7b7c3",
+      "delta": "an recorded with",
+      "seq": 15
+    },
+    {
+      "event": "message.delta",
+      "run_id": "run_418456451cf44bb49b55458d11b7b7c3",
+      "delta": " 2 items.",
+      "seq": 16
+    },
+    {
+      "event": "message.delta",
+      "run_id": "run_418456451cf44bb49b55458d11b7b7c3",
+      "delta": " The terminal command `",
+      "seq": 17
+    },
+    {
+      "event": "message.delta",
+      "run_id": "run_418456451cf44bb49b55458d11b7b7c3",
+      "delta": "printf HAYATE_",
+      "seq": 18
+    },
+    {
+      "event": "message.delta",
+      "run_id": "run_418456451cf44bb49b55458d11b7b7c3",
+      "delta": "NATIVE_TO",
+      "seq": 19
+    },
+    {
+      "event": "message.delta",
+      "run_id": "run_418456451cf44bb49b55458d11b7b7c3",
+      "delta": "OL_OK` ran",
+      "seq": 20
+    },
+    {
+      "event": "message.delta",
+      "run_id": "run_418456451cf44bb49b55458d11b7b7c3",
+      "delta": " and print",
+      "seq": 21
+    },
+    {
+      "event": "message.delta",
+      "run_id": "run_418456451cf44bb49b55458d11b7b7c3",
+      "delta": "ed H",
+      "seq": 22
+    },
+    {
+      "event": "message.delta",
+      "run_id": "run_418456451cf44bb49b55458d11b7b7c3",
+      "delta": "AYATE_NATI",
+      "seq": 23
+    },
+    {
+      "event": "message.delta",
+      "run_id": "run_418456451cf44bb49b55458d11b7b7c3",
+      "delta": "VE_TOOL_",
+      "seq": 24
+    },
+    {
+      "event": "message.delta",
+      "run_id": "run_418456451cf44bb49b55458d11b7b7c3",
+      "delta": "OK (exit 0),",
+      "seq": 25
+    },
+    {
+      "event": "message.delta",
+      "run_id": "run_418456451cf44bb49b55458d11b7b7c3",
+      "delta": " so tod",
+      "seq": 26
+    },
+    {
+      "event": "message.delta",
+      "run_id": "run_418456451cf44bb49b55458d11b7b7c3",
+      "delta": "o 1 is complete.",
+      "seq": 27
+    },
+    {
+      "event": "message.delta",
+      "run_id": "run_418456451cf44bb49b55458d11b7b7c3",
+      "delta": "\n\nBoth subagents started",
+      "seq": 28
+    },
+    {
+      "event": "message.delta",
+      "run_id": "run_418456451cf44bb49b55458d11b7b7c3",
+      "delta": " under delegation deleg_",
+      "seq": 29
+    },
+    {
+      "event": "message.delta",
+      "run_id": "run_418456451cf44bb49b55458d11b7b7c3",
+      "delta": "4b1d2802: s",
+      "seq": 30
+    },
+    {
+      "event": "message.delta",
+      "run_id": "run_418456451cf44bb49b55458d11b7b7c3",
+      "delta": "a-0-bc47b",
+      "seq": 31
+    },
+    {
+      "event": "message.delta",
+      "run_id": "run_418456451cf44bb49b55458d11b7b7c3",
+      "delta": "725 is",
+      "seq": 32
+    },
+    {
+      "event": "message.delta",
+      "run_id": "run_418456451cf44bb49b55458d11b7b7c3",
+      "delta": " doing 2+3 and",
+      "seq": 33
+    },
+    {
+      "event": "message.delta",
+      "run_id": "run_418456451cf44bb49b55458d11b7b7c3",
+      "delta": " sa-1-9e6",
+      "seq": 34
+    },
+    {
+      "event": "message.delta",
+      "run_id": "run_418456451cf44bb49b55458d11b7b7c3",
+      "delta": "bdf60 is doing",
+      "seq": 35
+    },
+    {
+      "event": "message.delta",
+      "run_id": "run_418456451cf44bb49b55458d11b7b7c3",
+      "delta": " 3+4. They run in",
+      "seq": 36
+    },
+    {
+      "event": "message.delta",
+      "run_id": "run_418456451cf44bb49b55458d11b7b7c3",
+      "delta": " the background and their results only",
+      "seq": 37
+    },
+    {
+      "event": "message.delta",
+      "run_id": "run_418456451cf44bb49b55458d11b7b7c3",
+      "delta": " come back after this",
+      "seq": 38
+    },
+    {
+      "event": "message.delta",
+      "run_id": "run_418456451cf44bb49b55458d11b7b7c3",
+      "delta": " turn ends. Todo",
+      "seq": 39
+    },
+    {
+      "event": "message.delta",
+      "run_id": "run_418456451cf44bb49b55458d11b7b7c3",
+      "delta": " 2 stays in progress",
+      "seq": 40
+    },
+    {
+      "event": "message.delta",
+      "run_id": "run_418456451cf44bb49b55458d11b7b7c3",
+      "delta": " until they report",
+      "seq": 41
+    },
+    {
+      "event": "message.delta",
+      "run_id": "run_418456451cf44bb49b55458d11b7b7c3",
+      "delta": ".\n\nI'm holding the",
+      "seq": 42
+    },
+    {
+      "event": "message.delta",
+      "run_id": "run_418456451cf44bb49b55458d11b7b7c3",
+      "delta": " acceptance marker until both",
+      "seq": 43
+    },
+    {
+      "event": "message.delta",
+      "run_id": "run_418456451cf44bb49b55458d11b7b7c3",
+      "delta": " results are",
+      "seq": 44
+    },
+    {
+      "event": "message.delta",
+      "run_id": "run_418456451cf44bb49b55458d11b7b7c3",
+      "delta": " back",
+      "seq": 45
+    },
+    {
+      "event": "message.delta",
+      "run_id": "run_418456451cf44bb49b55458d11b7b7c3",
+      "delta": ",",
+      "seq": 46
+    },
+    {
+      "event": "message.delta",
+      "run_id": "run_418456451cf44bb49b55458d11b7b7c3",
+      "delta": " so I don't claim the prob",
+      "seq": 47
+    },
+    {
+      "event": "message.delta",
+      "run_id": "run_418456451cf44bb49b55458d11b7b7c3",
+      "delta": "e is fin",
+      "seq": 48
+    },
+    {
+      "event": "message.delta",
+      "run_id": "run_418456451cf44bb49b55458d11b7b7c3",
+      "delta": "ished early",
+      "seq": 49
+    },
+    {
+      "event": "message.delta",
+      "run_id": "run_418456451cf44bb49b55458d11b7b7c3",
+      "delta": ".",
+      "seq": 50
+    },
+    {
+      "event": "reasoning.available",
+      "run_id": "run_418456451cf44bb49b55458d11b7b7c3",
+      "text": "Todo plan recorded with 2 items. The terminal command `printf HAYATE_NATIVE_TOOL_OK` ran and printed HAYATE_NATIVE_TOOL_OK (exit 0), so todo 1 is complete.\n\nBoth subagents started under delegation deleg_4b1d2802: sa-0-bc47b725 is doing 2+3 and sa-1-9e6bdf60 is doing 3+4. They run in the background and their results only come back after this turn ends. Todo 2 stays in progress until they report.\n\nI'm holding the acceptance marker until both results are back, so I don't claim the probe is finished",
+      "seq": 51
+    },
+    {
+      "event": "run.completed",
+      "run_id": "run_418456451cf44bb49b55458d11b7b7c3",
+      "output": "Todo plan recorded with 2 items. The terminal command `printf HAYATE_NATIVE_TOOL_OK` ran and printed HAYATE_NATIVE_TOOL_OK (exit 0), so todo 1 is complete.\n\nBoth subagents started under delegation deleg_4b1d2802: sa-0-bc47b725 is doing 2+3 and sa-1-9e6bdf60 is doing 3+4. They run in the background and their results only come back after this turn ends. Todo 2 stays in progress until they report.\n\nI'm holding the acceptance marker until both results are back, so I don't claim the probe is finished early.",
+      "completed": true,
+      "partial": false,
+      "interrupted": false,
+      "seq": 52
+    }
+  ]
+}

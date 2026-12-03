@@ -48,7 +48,10 @@ export async function createDashboard({ origin, upstream, piUpstream, host = '12
       if (!['POST', 'OPTIONS'].includes(req.method)) return refuse(405);
     } else {
       if (req.headers.origin && req.headers.origin !== publicURL.origin) return refuse(403);
-      if (req.headers['sec-fetch-site'] && !['same-origin', 'none'].includes(req.headers['sec-fetch-site'])) return refuse(403);
+      // The OpenID Connect callback is the provider's cross-site top-level redirect (GET). Its state is
+      // single-use and bound to the starting browser by the backend; every other cross-site request stays refused.
+      const oidcCallback = req.method === 'GET' && url.pathname === '/api/auth/oidc/callback';
+      if (!oidcCallback && req.headers['sec-fetch-site'] && !['same-origin', 'none'].includes(req.headers['sec-fetch-site'])) return refuse(403);
     }
     if (url.pathname.startsWith('/api/')) {
       if (!device && !['GET', 'HEAD', 'POST', 'DELETE'].includes(req.method)) return refuse(405);
@@ -72,6 +75,20 @@ export async function createDashboard({ origin, upstream, piUpstream, host = '12
       const remote = request(new URL(url.pathname + url.search, target), { method: req.method, headers, agent: false, ca: isPi ? undefined : ca, servername: isPi ? undefined : upstreamServername ?? apiOrigin.hostname }, response => {
         if (response.headers['content-type']?.startsWith('text/event-stream')) remote.setTimeout(0);
         for (const name of ['content-type', 'cache-control', 'set-cookie', 'etag', 'vary', 'clear-site-data']) if (response.headers[name]) res.setHeader(name, response.headers[name]);
+        // Single sign-on redirects: only to the provider (absolute https) from the start endpoint, and
+        // only back into this WebUI (a path) from the callback. Every other redirect is dropped.
+        const location = response.headers.location;
+        const redirect = typeof location === 'string' && [301, 302, 303, 307, 308].includes(response.statusCode);
+        if (redirect && url.pathname === '/api/auth/oidc/start' && /^https:\/\//.test(location)) res.setHeader('location', location);
+        if (redirect && url.pathname === '/api/auth/oidc/callback') {
+          // A redirect would keep the provider's cross-site chain (and be refused above). Continue with a
+          // same-origin navigation from this page instead; only a same-site path is accepted.
+          response.resume();
+          const target = /^\/(?![\/\\])[^\s"'<>]*$/.test(location) ? location : '/';
+          res.removeHeader('content-type'); res.removeHeader('etag');
+          res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'content-security-policy': "default-src 'none'" });
+          res.end(`<!doctype html><meta http-equiv="refresh" content="0;url=${target.replaceAll('&', '&amp;')}"><title>Signing in…</title>`); return;
+        }
         if (device) {
           res.removeHeader('set-cookie');
           for (const name of ['access-control-allow-origin', 'access-control-allow-methods', 'access-control-allow-headers']) if (response.headers[name]) res.setHeader(name, response.headers[name]);

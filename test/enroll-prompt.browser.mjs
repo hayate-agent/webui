@@ -2,11 +2,17 @@ import { chromium } from 'playwright';
 import { createServer } from 'node:http';
 import assert from 'node:assert/strict';
 import { createDashboard } from '../server/server.mjs';
+import { pathToFileURL } from 'node:url';
+import path from 'node:path';
+const promptBuilder = process.env.HAYATE_PLUGINS_SOURCE ? (await import(pathToFileURL(path.join(process.env.HAYATE_PLUGINS_SOURCE, 'agent-link/enroll-prompt.mjs')))).enrollmentPrompt : undefined;
 
 // "Invite outbound agent": the operator gets ONE prompt with the dashboard URL and the code already inside,
 // copies it with one click and pastes it into the target agent. Nothing has to be typed or assembled by hand.
 const invites = [];
-const PROMPT = 'Connect this agent to the central Hayate dashboard "https://dash.example.org" as "Minerva".\nInvitation code: SECRET-CODE-123';
+const legacy = process.argv.includes('--legacy') || !!process.env.LEGACY;
+const mismatch = process.argv.includes('--mismatch') || !!process.env.MISMATCH;
+const targetType = process.argv.includes('--pi') ? 'pi' : process.argv.includes('--hayate') ? 'hayate' : process.env.AGENT_TYPE ?? 'hermes';
+const PROMPT = promptBuilder ? promptBuilder({ name: 'Minerva', endpoint: 'https://dash.example.org', code: 'SECRET-CODE-123', expiresAt: 2000000000000, agentType: legacy ? 'hayate' : targetType }) : 'Connect this agent to the central Hayate dashboard "https://dash.example.org" as "Minerva".\nInvitation code: SECRET-CODE-123';
 const backend = createServer(async (req, res) => {
   res.setHeader('content-type', 'application/json');
   const out = value => res.end(JSON.stringify(value));
@@ -16,10 +22,10 @@ const backend = createServer(async (req, res) => {
   if (req.url === '/api/workspace/capabilities') return out({ workspaces: 1, 'agent-hub': 1, 'agent-link-relay': 1, 'local-agent': false, 'project-creation': false });
   if (req.url === '/api/workspace/state') return out({ agent: 'Central', projects: [], streams: [], settings: {} });
   if (req.url === '/api/workspace/agents') return out({ agents: [], adapters: ['hayate', 'hayate-wss'] });
-  if (req.url === '/api/workspace/agent-relay' && req.method === 'GET') return out({ agents: [] });
+  if (req.url === '/api/workspace/agent-relay' && req.method === 'GET') return out({ agents: [], ...(legacy ? {} : { agentTypes: ['hayate', 'pi', 'hermes'] }) });
   if (req.url === '/api/workspace/agent-relay' && req.method === 'POST') {
     let raw = ''; for await (const chunk of req) raw += chunk; invites.push(JSON.parse(raw));
-    res.statusCode = 201; return out({ code: 'SECRET-CODE-123', expiresAt: Date.now() + 3600000, endpoint: 'https://dash.example.org', transport: 'hayate-wss', ...(process.env.NO_PROMPT ? {} : { prompt: PROMPT }) });
+    res.statusCode = 201; return out({ code: 'SECRET-CODE-123', expiresAt: Date.now() + 3600000, endpoint: 'https://dash.example.org', transport: 'hayate-wss', ...(legacy ? {} : { agentType: mismatch ? 'hayate' : invites.at(-1).agentType }), ...(process.env.NO_PROMPT ? {} : { prompt: PROMPT }) });
   }
   return out({});
 });
@@ -35,13 +41,26 @@ try {
   await page.goto(origin);
   await page.getByRole('button', { name: 'Agents', exact: true }).first().click();
   await page.getByRole('button', { name: 'Invite outbound agent' }).click();
+  if (!legacy) {
+    await page.getByRole('combobox', { name: 'Agent type', exact: true }).click();
+    await page.getByRole('option', { name: { hayate: 'Hayate', pi: 'Pi', hermes: 'Hermes' }[targetType], exact: true }).click();
+  }
   await page.getByLabel('Agent name').fill('Minerva');
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   const prompt = page.getByLabel('Prompt for the target agent');
+  if (mismatch) {
+    await page.getByRole('alert').filter({ hasText: 'matching agent setup prompt' }).waitFor();
+    assert.equal(await prompt.count(), 0, 'a mismatching backend prompt is never offered for copying');
+    assert.deepEqual(errors, []);
+    console.log('Mismatching agent setup prompt refused.');
+    await browser.close(); await dashboard.stop(); backend.closeAllConnections(); backend.close();
+    process.exit(0);
+  }
   await prompt.waitFor();
-  assert.deepEqual(invites, [{ name: 'Minerva' }]);
+  assert.deepEqual(invites, [{ name: 'Minerva', ...(legacy ? {} : { agentType: targetType }) }]);
   assert.equal(await prompt.inputValue(), PROMPT, 'the prompt shown is exactly what the relay produced');
   assert.equal(await prompt.getAttribute('readonly') !== null, true);
+  if (!legacy) await page.getByText(`Setup for ${{ hayate: 'Hayate', pi: 'Pi', hermes: 'Hermes' }[targetType]}.`, { exact: false }).waitFor();
   // It is the first thing in the dialog, before the code-only fallback.
   const order = await page.locator('.agent-management').first().evaluate(section => [...section.children].map(child => child.textContent.trim().slice(0, 60)));
   assert.ok(order[0].startsWith('Paste this into the target agent'), `prompt first, got ${order[0]}`);

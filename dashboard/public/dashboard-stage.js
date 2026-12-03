@@ -29,22 +29,22 @@ export function dashboardChip(stage, source) {
   chip.append(text, open); return chip;
 }
 
-export function createDashboardStage({ markdown, storage = globalThis.localStorage, layout }) {
+export function createDashboardStage({ markdown, layout, onChange }) {
   const element = document.createElement('section'); element.className = 'dashboard-stage'; element.hidden = true; element.setAttribute('aria-label', 'Dashboard');
   const bar = document.createElement('div'); bar.className = 'dashboard-stage-bar';
   const title = document.createElement('strong'); title.className = 'dashboard-stage-title'; title.textContent = 'Dashboard';
   const button = (label, onclick) => { const item = document.createElement('button'); item.type = 'button'; item.className = stageButtonClass; item.textContent = label; item.onclick = onclick; return item; };
-  const previous = button('◀', () => step(-1)), next = button('▶', () => step(1)), latest = button('Latest', () => select(versions.length - 1)), toggle = button('Hide', () => { collapsed = !collapsed; try { storage?.setItem('hayate.dashboard.collapsed', collapsed ? '1' : '0'); } catch { /* private mode */ } render(); });
+  const previous = button('◀', () => step(-1)), next = button('▶', () => step(1)), latest = button('Latest', () => select(versions.length - 1)), toggle = button('Hide', () => setCollapsed(!isCollapsed()));
   previous.setAttribute('aria-label', 'Previous dashboard version'); next.setAttribute('aria-label', 'Next dashboard version');
   const position = document.createElement('span'); position.className = 'dashboard-stage-position'; position.setAttribute('role', 'status');
-  // The chat beside the dashboard can be folded away (per chat), so the dashboard has the whole width. Wide screens only: a narrow screen shows the chat below anyway.
-  const chatToggle = button('Hide chat', () => { if (key !== undefined) layout?.setChatHidden(key, !layout.chatHidden(key)); render(); });
-  chatToggle.classList.add('dashboard-stage-chat-toggle');
-  bar.append(title, previous, position, next, latest, chatToggle, toggle);
+  bar.append(title, previous, position, next, latest, toggle);
   const content = document.createElement('div'); content.className = 'dashboard-stage-body';
   element.append(bar, content);
   let versions = [], index = -1, selectedId, key, context, shownSignature, fresh = false;
-  let collapsed = false; try { collapsed = storage?.getItem('hayate.dashboard.collapsed') === '1'; } catch { /* private mode */ }
+  // Folded away PER CHAT (the dock brings it back). Without a layout state (tests) it lasts for this object only.
+  let local = false;
+  const isCollapsed = () => key !== undefined && layout ? layout.dashboardCollapsed(key) === true : local;
+  const setCollapsed = flag => { if (key !== undefined && layout) layout.setDashboardCollapsed(key, flag); else local = flag; render(); };
   const cache = new Map();
   const sourcesOf = message => {
     const hit = cache.get(message.id); if (hit && hit.text === message.text) return hit.sources;
@@ -55,7 +55,9 @@ export function createDashboardStage({ markdown, storage = globalThis.localStora
     index = target; selectedId = target === versions.length - 1 ? undefined : versions[target].id; fresh = false; render();
   }
   const step = delta => select(index + delta);
-  function render() {
+  function render() { draw(); onChange?.(); }
+  function draw() {
+    const collapsed = isCollapsed();
     element.hidden = !versions.length;
     if (!versions.length) { element.parentElement?.classList.remove('chat-hidden'); content.replaceChildren(); shownSignature = undefined; return; }
     const version = versions[index];
@@ -63,7 +65,7 @@ export function createDashboardStage({ markdown, storage = globalThis.localStora
     previous.disabled = index <= 0; next.disabled = index >= versions.length - 1;
     latest.hidden = index >= versions.length - 1; latest.textContent = fresh ? 'Latest · new' : 'Latest';
     const chatHidden = layout?.chatHidden(key) === true && !collapsed;
-    element.dataset.chatHidden = chatHidden ? 'true' : 'false'; chatToggle.textContent = chatHidden ? 'Show chat' : 'Hide chat'; chatToggle.setAttribute('aria-pressed', String(chatHidden));
+    element.dataset.chatHidden = chatHidden ? 'true' : 'false';
     element.parentElement?.classList.toggle('chat-hidden', chatHidden);
     element.classList.toggle('is-collapsed', collapsed); content.hidden = collapsed; toggle.textContent = collapsed ? 'Show dashboard' : 'Hide';
     toggle.setAttribute('aria-expanded', String(!collapsed));
@@ -92,11 +94,15 @@ export function createDashboardStage({ markdown, storage = globalThis.localStora
       const wanted = String(source ?? '').trim();
       let target = -1; for (let i = versions.length - 1; i >= 0; i--) if (versions[i].sources.some(entry => entry.trim() === wanted)) { target = i; break; }
       if (target < 0) target = versions.length - 1;
-      if (collapsed) { collapsed = false; try { storage?.setItem('hayate.dashboard.collapsed', '0'); } catch { /* private mode */ } }
+      if (isCollapsed()) setCollapsed(false);
       select(target); element.scrollIntoView?.({ block: 'nearest' }); return true;
     },
     /** Draw again (a layout choice changed elsewhere). */
     refresh() { render(); },
     get versions() { return versions.length; },
+    /** What the dock needs: is there a dashboard, is it folded away, is the chat beside it hidden. */
+    get state() { return { versions: versions.length, collapsed: isCollapsed(), chatHidden: layout?.chatHidden(key) === true && !isCollapsed(), key }; },
+    setCollapsed,
+    toggleChat() { if (key !== undefined && layout) layout.setChatHidden(key, !layout.chatHidden(key)); render(); },
   };
 }

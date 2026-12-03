@@ -59,6 +59,9 @@ body .workspace-content .tui-output,body .workspace-content .tui-thinking pre{ma
 body .workspace-content .tui-result.failed .tui-output{color:var(--danger)}
 body .workspace-content .tui-thinking{margin:6px 0;padding-left:10px;border-left:2px solid var(--line);font-style:italic}
 body .workspace-content .tui-thinking pre{font:inherit;font-size:13px}
+body .workspace-content .tui-thinking strong{font-style:normal;font-weight:600;color:var(--text)}
+body .workspace-content .ui-chat-message.thinking-only{margin:0 0 4px}
+body .workspace-content .ui-chat-message.thinking-only .tui-thinking{margin:0}
 body .workspace-content .tui-more{border:0;background:none;margin:0;overflow:visible;border-radius:0}
 body .workspace-content .tui-more summary{display:block;padding:0;background:none;font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--accent);cursor:pointer;list-style:none}
 body .workspace-content .tui-more summary::-webkit-details-marker{display:none}
@@ -113,3 +116,22 @@ body .workspace-content .tui-receipt-images img{display:block;max-width:min(100%
 .ui-attachment progress::-moz-progress-bar{background:var(--accent)}
 .ui-attachment .pct{position:absolute;top:50%;left:0;right:0;transform:translateY(-60%);text-align:center;font-size:12px;font-weight:600;color:var(--text)}
 @media(prefers-reduced-motion:reduce){.ui-attachment progress::-webkit-progress-value{transition:none}}
+/* Messenger-style actions beside a message: quiet icons that appear on hover / keyboard focus, always visible on touch screens. */
+body .workspace-content .ui-chat-message{position:relative}
+body .workspace-content .message-actions{position:absolute;top:-4px;right:0;display:flex;gap:2px;padding:2px;border:1px solid var(--line);border-radius:8px;background:var(--panel);opacity:0;pointer-events:none;transition:opacity .12s ease-out;z-index:2}
+body .workspace-content .ui-chat-message:hover>.message-actions,body .workspace-content .ui-chat-message:focus-within>.message-actions{opacity:1;pointer-events:auto}
+@media(hover:none){body .workspace-content .message-actions{opacity:.75;pointer-events:auto}}
+body .workspace-content .message-action{display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;min-width:0;padding:0;margin:0;border:0;border-radius:6px;background:transparent;color:var(--muted);cursor:pointer;transition:background-color .12s ease-out,color .12s ease-out}
+body .workspace-content .message-action:hover{background:var(--user);color:var(--text)}
+body .workspace-content .message-action-delete:hover{color:var(--danger)}
+body .workspace-content .message-action .copy-done{display:none}
+body .workspace-content .message-action[data-done="true"] .copy-idle{display:none}
+body .workspace-content .message-action[data-done="true"] .copy-done{display:inline;stroke:var(--accent)}
+.clipboard-holder{position:fixed;top:0;left:-9999px;width:1px;height:1px;opacity:0}
+body .workspace-content .message-action:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+@media(prefers-reduced-motion:reduce){body .workspace-content .message-actions,body .workspace-content .message-action{transition:none}}
+body .workspace-content .message-action svg{flex:none;width:14px;height:14px}
+/* The reply to an operator command (e.g. closing an order) is not output of the agent: italic, muted, dashed edge and a mark. */
+body .workspace-content .ui-chat-message.command-notice{background:transparent;border:0;border-left:2px dashed var(--line);border-radius:0;box-shadow:none;padding:2px 0 2px 10px}
+body .workspace-content .tui-notice{margin:0;font-style:italic;color:var(--muted);white-space:pre-wrap;overflow-wrap:anywhere}
+body .workspace-content .tui-notice-mark{display:block;margin:0 0 2px;font:600 10.5px/1.3 ui-monospace,SFMono-Regular,Menlo,monospace;font-style:normal;letter-spacing:.06em;text-transform:uppercase}
