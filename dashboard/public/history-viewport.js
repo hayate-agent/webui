@@ -59,7 +59,7 @@ export function createHistoryViewport({ render, scroller, onEarlier, windowSize 
       for (const details of cached.node.querySelectorAll('details[data-disclosure-id]')) disclosures.set(details.dataset.disclosureId, details.open);
       nodes.delete(id);
     }
-    const fragment = document.createDocumentFragment();
+    let nextNode = rows.firstChild;
     for (const message of visible) {
       const signature = signatureOf(message);
       let cached = nodes.get(message.id);
@@ -69,9 +69,12 @@ export function createHistoryViewport({ render, scroller, onEarlier, windowSize 
         for (const details of node.querySelectorAll('details[data-disclosure-id]')) if (disclosures.has(details.dataset.disclosureId)) details.open = disclosures.get(details.dataset.disclosureId);
         cached = { node, signature }; nodes.set(message.id, cached);
       }
-      fragment.append(cached.node);
+      // Keep unchanged rows attached: detaching the whole window loses hover/focus
+      // while live events arrive, hiding a message action under the pointer.
+      if (cached.node !== nextNode) rows.insertBefore(cached.node, nextNode);
+      nextNode = cached.node.nextSibling;
     }
-    rows.replaceChildren(fragment);
+    while (nextNode) { const stale = nextNode; nextNode = nextNode.nextSibling; stale.remove(); }
     // Row pitch = distance to the next row's top (adjacent margins collapse, so adding
     // both margins would overstate the height and shift every later position).
     const mounted = visible.map(message => nodes.get(message.id).node);
@@ -111,7 +114,8 @@ export function createHistoryViewport({ render, scroller, onEarlier, windowSize 
   return {
     element,
     update(next) {
-      const atBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 70;
+      const usingActions = rows.querySelector('.ui-chat-message:hover, .message-actions:focus-within');
+      const atBottom = !usingActions && scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 70;
       // Preserve an actual visible row across prepends and changed estimates.
       const anchor = [...rows.children].find(node => node.getBoundingClientRect().bottom > scroller.getBoundingClientRect().top);
       const anchorId = anchor?.dataset.historyId, anchorTop = anchor?.getBoundingClientRect().top;

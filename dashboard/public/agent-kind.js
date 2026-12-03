@@ -15,7 +15,20 @@ const legacyPi = features => has(features, 'pi-host-v1') || has(features, 'pi-li
 export const canChooseDirectory = features => has(features, 'working-directory-v1') || legacyPi(features);
 /** The agent can create a folder inside a folder it lists (`directory-create-v1`; older PI gateways: POST /api/pi/dirs is not there). */
 export const canCreateDirectory = features => has(features, 'directory-create-v1');
-export const canControlTurn = features => has(features, 'turn-control-v1') || legacyPi(features);
+export const canControlTurn = features => has(features, 'turn-control-v1') || has(features, 'run-control-v1') || legacyPi(features);
+
+// Session selection and question answers are neutral; old PI hosts retain their routes.
+export const canBindSessions = features => has(features, 'session-bindings-v1') || has(features, 'pi-chat-bindings');
+export const sessionBindingRequest = (features, operation, input = {}) => ['messages', { action: has(features, 'session-bindings-v1') ? 'sessions' : 'pi-chats', operation, ...input }];
+export const dialogAnswerRequest = (features, streamId, question, answer) => has(features, 'dialog-answer-v1')
+  ? ['messages', { action: 'dialog-answer', streamId, id: question.id, generation: question.generation, answer }]
+  : ['messages', { action: 'pi', route: `/api/pi/sessions/${streamId}/dialog`, body: { id: question.id, answer } }];
+
+/** Capture delivery once before asynchronous upload/create/reconciliation; never re-read selection at send. */
+export const captureDeliveryIntent = (features, mode, conversation) => Object.freeze({
+  mode: has(features, 'session-bindings-v1') && !conversation?.busy ? '' : mode,
+  ...(has(features, 'run-control-v1') || has(features, 'generation-control-v1') ? { controlRef: conversation?.controlRef } : {}),
+});
 
 /** [capability, input] that lists folders (no path = the roots). */
 export function directoryRequest(features, path) {
@@ -25,7 +38,8 @@ export function directoryRequest(features, path) {
 /** [capability, input] that creates the folder `name` inside `path`. */
 export const makeDirectoryRequest = (path, name) => ['streams', { action: 'make-directory', path, name }];
 /** [capability, input] that stops the running turn of a chat. */
-export function stopRequest(features, streamId) {
+export function stopRequest(features, streamId, controlRef) {
+  if (has(features, 'run-control-v1') || has(features, 'generation-control-v1')) return ['messages', { action: 'stop', streamId, controlRef }];
   if (has(features, 'turn-control-v1')) return ['messages', { action: 'stop', streamId }];
   return ['messages', { action: 'pi', route: `/api/pi/sessions/${streamId}/abort`, body: {} }];
 }

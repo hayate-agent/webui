@@ -16,7 +16,10 @@ body .ui-session-actions .ui-session-open{background:var(--accent);color:var(--b
 .ui-composer-host{width:100%;max-width:820px;align-self:center}
 body .ui-composer{width:100%;display:block}
 .ui-composer-toolbar{display:flex;align-items:center;gap:8px;margin-top:12px}
-.ui-composer-hint{flex:1;font-size:11px;color:var(--muted);text-align:right}
+.ui-composer-host{container-type:inline-size;container-name:composer}
+.ui-composer-hint{flex:1;min-width:0;font-size:11px;color:var(--muted);text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* The hint depends on the width of the composer itself (a dashboard or the Agents panel beside the chat narrows it), never on the window: one line or nothing. */
+@container composer (max-width:620px){.ui-composer-hint{display:none}}
 body .ui-composer textarea{display:block;width:100%}
 body .ui-composer-toolbar select{max-width:190px;font-size:12px}
 @media(max-width:760px){.ui-composer-hint{display:none}.ui-composer-toolbar{flex-wrap:wrap}.ui-delivery-label{flex:1}.ui-composer-toolbar button{padding:6px 10px}}

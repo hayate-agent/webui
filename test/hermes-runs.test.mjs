@@ -1,0 +1,60 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, rm, readFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { createRunsService, RUN_FEATURES } from '../hermes-adapter/runs-service.mjs';
+const native = JSON.parse(await readFile(new URL('./fixtures/hermes-kalliope-native-run.json', import.meta.url)));
+const flags = { runs_idempotency: { durable: true }, ...Object.fromEntries(['run_submission','run_status','run_events_sse','run_stop','run_steer','run_approval_response','session_resources'].map(k => [k,true])) };
+class API {
+ rows = new Map(); calls=[]; state='running'; fail=false;
+ async json(method,route,body) {
+  this.calls.push({method,route,body});
+  if(route==='/v1/capabilities')return {features:flags};
+  if(route==='/api/sessions'){this.rows.set(body.id,{id:body.id,title:body.title});return {session:this.rows.get(body.id)};}
+  if(route.endsWith('/messages?order=latest&limit=40&offset=0'))return {data:[]};
+  if(route.startsWith('/api/sessions/'))return {session:this.rows.get(route.split('/')[3])};
+  if(route==='/v1/runs'){if(this.fail)throw Error('lost ACK');this.session=body.session_id;return {run_id:native.run_id,status:'queued'};}
+  if(route.endsWith('/steer'))return {run_id:native.run_id,accepted:true};
+  if(route.endsWith('/stop'))return {run_id:native.run_id,status:'stopping'};
+  if(route.endsWith('/approval'))return {run_id:native.run_id,resolved:1};
+  return {run_id:native.run_id,session_id:this.session,status:this.state,approval:this.approval};
+ }
+ async events(run, ingest) { for(const event of native.events)await ingest(event); }
+ async stop(){}
+}
+async function setup(t){const directory=await mkdtemp(path.join(os.tmpdir(),'native-runs-'));const api=new API();const config={api,directory,nativeUrl:'http://127.0.0.1:8642/p/test'};let service=await createRunsService(config);t.after(async()=>{await service.stop();await rm(directory,{recursive:true,force:true});});return {api,config,get service(){return service},async restart(){await service.stop();service=await createRunsService(config);}};}
+test('native runs created sessions, durable receipt, actual event board and exact run controls',async t=>{
+ const s=await setup(t);const call=(cap,input)=>s.service.dispatch(cap,input,randomUUID());
+ assert.ok(!RUN_FEATURES.includes('turn-control-v1'));assert.ok(RUN_FEATURES.includes('run-control-v1'));
+ const created=await call('streams',{action:'create',idempotencyKey:randomUUID(),title:'test'});const id=created.id;
+ const input={action:'send',streamId:id,id:randomUUID(),text:'test'};
+ await call('messages',input);await call('messages',input);assert.equal(s.api.calls.filter(c=>c.route==='/v1/runs').length,1);
+ await assert.rejects(call('messages',{...input,id:randomUUID()}));
+ await assert.rejects(call('messages',{...input,id:randomUUID(),mode:'followUp'}));
+ await assert.rejects(call('messages',{...input,id:randomUUID(),mode:'steer',controlRef:'stale'}));
+ await call('messages',{...input,id:randomUUID(),mode:'steer',controlRef:native.run_id});
+ await assert.rejects(call('messages',{action:'stop',streamId:id,controlRef:'stale'}));
+ await call('messages',{action:'stop',streamId:id,controlRef:native.run_id});
+ s.api.approval={request_id:'exact-approval',choices:['once','deny'],command:'controlled fixture'};
+ const waiting=await call('messages',{action:'read',streamId:id});assert.equal(waiting.dialogs[0].generation,native.run_id);
+ await assert.rejects(call('messages',{action:'dialog-answer',streamId:id,id:'exact-approval',generation:'stale',answer:{value:'once'}}));
+ await call('messages',{action:'dialog-answer',streamId:id,id:'exact-approval',generation:native.run_id,answer:{value:'once'}});
+ assert.deepEqual(s.api.calls.find(c=>c.route.endsWith('/approval')).body,{request_id:'exact-approval',choice:'once'});
+ s.api.state='unknown';await assert.rejects(call('messages',{...input,id:randomUUID()}));
+ assert.equal((await call('messages',{action:'read',streamId:id})).readOnly,true);
+ s.api.state='completed';
+ const board=await call('messages',{action:'work',streamId:id});assert.equal(board.records.filter(r=>r.source==='subagent').length,2);
+ assert.equal(board.records[0].tasks[1].state,'running');
+ await s.restart();await call('messages',input);assert.equal(s.api.calls.filter(c=>c.route==='/v1/runs').length,1,'no replay after restart');
+});
+test('native lost admission permanently fences new submissions, including after restart',async t=>{
+ const s=await setup(t);const id=(await s.service.dispatch('streams',{action:'create',idempotencyKey:randomUUID()},randomUUID())).id;
+ s.api.fail=true;const input={action:'send',streamId:id,id:randomUUID(),text:'once'};
+ await assert.rejects(s.service.dispatch('messages',input,randomUUID()));await s.restart();
+ await assert.rejects(s.service.dispatch('messages',input,randomUUID()));
+ await assert.rejects(s.service.dispatch('messages',{...input,id:randomUUID()},randomUUID()));
+ assert.equal(s.api.calls.filter(c=>c.route==='/v1/runs').length,1);
+ const view=await s.service.dispatch('messages',{action:'read',streamId:id},randomUUID());assert.equal(view.readOnly,true);assert.equal(view.busyUnknown,true);
+});

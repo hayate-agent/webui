@@ -34,6 +34,7 @@ export function createStreamState({ fetchChanges, reload, onUpdate = () => {}, o
    }
    case 'turn.status':
     view.activity.busy = data.busy === true; view.activity.waiting = data.waiting ?? null;
+    if (Object.hasOwn(data, 'controlRef')) view.controlRef = data.controlRef;
     if (!data.busy) { view.activity.text = ''; view.activity.thinking = ''; view.activity.executions = []; view.dialogs = []; }
     break;
    case 'message.end': view.activity.text = ''; view.activity.thinking = ''; break;

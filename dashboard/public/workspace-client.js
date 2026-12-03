@@ -1,13 +1,14 @@
 import { openActionMenu } from './ui/menu.jsx';
 import { openWorkspaceDialog } from './ui/dialog.jsx';
 import { pickDirectory } from './dir-picker.js';
-import { canChooseDirectory, canControlTurn, canCreateDirectory, directoryRequest, makeDirectoryRequest, stopRequest } from './agent-kind.js';
+import { canChooseDirectory, canControlTurn, canCreateDirectory, directoryRequest, makeDirectoryRequest, stopRequest, canBindSessions, sessionBindingRequest, dialogAnswerRequest, captureDeliveryIntent } from './agent-kind.js';
 import { createComposer } from './ui/composer.jsx';
 import { createMediaDrafts, uploadImageChunks } from './media-drafts.js';
 import { renderChatMessage, renderLiveThinking, renderLiveTool, tickElapsed } from './ui/message.jsx';
 import { setupMobileNavigation } from './mobile-nav.js';
 import { createSessionCard } from './ui/session-card.jsx';
 import { settleReceipts } from './receipts.js';
+import { pendingMessages, newestTime, splitReceipts, liveRows } from './pending-order.js';
 import { renderContextMeter } from './ui/context-meter.jsx';
 import { openModelPicker } from './ui/model-picker.jsx';
 import { rowButtonClass, headingButtonClass, iconButtonClass, actionRowClass, disclosureClass } from './ui/button-class.js';
@@ -35,6 +36,7 @@ import { appendNewer, prependOlder, chronological } from './history-window.js';
 import { mergeOutline, loadedOutline } from './rail-marks.js';
 import { createChatCache } from './chat-cache.js';
 import { confirmAction } from './ui/confirm-dialog.jsx';
+import { actionsFor, replyDraft, copyText, copyToClipboard } from './message-actions.js';
 import { createSelect } from './ui/select.jsx';
 import { createTransientNotice } from './transient-notice.js';
 import { SORTS, sortSessions } from './session-sort.js';
@@ -42,6 +44,7 @@ import { createNavigation } from './navigation.js';
 import { createImageLoader, hydrateImages } from './image-loader.js';
 import { withDashboardContext } from './dashboard-context.js';
 import { createDashboardStage, dashboardChip } from './dashboard-stage.js';
+import { createDock, dockIcon } from './dock.js';
 import { preferences } from './preferences.js';
 import { openAppearance } from './appearance.js';
 export { discoverAgent };
@@ -62,8 +65,10 @@ export async function mountWorkspace({ request, notice, markdown }) {
   let localHistory;
   // The dashboard of the shown chat sits above the history; openui blocks inside the history are chips that point to it.
   const layout = sharedLayout();
-  const stage = createDashboardStage({ markdown: text => markdown(text), layout });
-  layout.onChange(() => stage.refresh());
+  const dock = createDock();
+  let autoFolded, syncDock = () => {};   // set below, once the Agents panel exists
+  const stage = createDashboardStage({ markdown: text => markdown(text), layout, onChange: () => syncDock() });
+  layout.onChange(() => { stage.refresh(); syncDock(); });
   const chatMarkdown = text => markdown(text, { chip: source => dashboardChip(stage, source) });
   // The answer being written counts for the dashboard as soon as a block in it is complete (not only when the answer ends).
   const withLive = (messages, raw) => { const text = visibleLiveText(raw); return text ? [...messages, { id: 'live-answer', role: 'assistant', text, live: true }] : messages; };
@@ -114,7 +119,8 @@ export async function mountWorkspace({ request, notice, markdown }) {
   // opId (one server ledger). Older backends keep the plain POST.
   let commands;
   const peerRequest = (agentId, capability, input) => {
-    const read = ['list', 'read', 'resolve', 'submission-status', 'fork-eligibility', 'changes', 'image-read', 'outline', 'around', 'work', 'work-step', 'models', 'directories'].includes(input.action) || input.action === 'pi-chats' && ['list', 'preview'].includes(input.operation)
+    const read = ['list', 'read', 'resolve', 'submission-status', 'fork-eligibility', 'changes', 'image-read', 'outline', 'around', 'work', 'work-step', 'models', 'directories'].includes(input.action) || ['pi-chats', 'sessions'].includes(input.action) && ['list', 'preview'].includes(input.operation)
+
       || input.action === 'dashboard-tools' && (input.op === 'list' || input.op === 'call' && input.readOnly === true);
     if (read && capabilities['browser-live-v1'] === 1) return request(`/api/workspace/agents/${agentId}/read?${new URLSearchParams({ capability, input: JSON.stringify(input) })}`);
     if (capabilities['browser-commands-v1'] === 1) {
@@ -143,7 +149,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
     const folded = layout.sideCollapsed(); document.body.toggleAttribute('data-side-collapsed', folded);
     sideToggle.setAttribute('aria-expanded', String(!folded)); sideToggle.setAttribute('aria-controls', 'conversation-drawer');
     sideToggle.setAttribute('aria-label', folded ? 'Show the conversation list' : 'Hide the conversation list'); sideToggle.title = sideToggle.getAttribute('aria-label');
-    sideToggle.textContent = folded ? '»' : '«';
+    sideToggle.replaceChildren(dockIcon('side')); sideToggle.setAttribute('aria-pressed', String(!folded));
   };
   layout.onChange(syncSide); heading.prepend(sideToggle); syncSide();
   projectPicker.onchange = run(() => selectProject(projectPicker.value || undefined));
@@ -225,7 +231,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
   }
   piStop.onclick = run(async () => {
     if (!remoteSelection) return;
-    await peerRequest(remoteSelection.agentId, ...stopRequest(agentSnapshots.get(remoteSelection.agentId)?.features ?? agentRoster.find(item => item.id === remoteSelection.agentId)?.features, remoteSelection.streamId));
+    await peerRequest(remoteSelection.agentId, ...stopRequest(agentSnapshots.get(remoteSelection.agentId)?.features ?? agentRoster.find(item => item.id === remoteSelection.agentId)?.features, remoteSelection.streamId, remoteSelection.conversation?.controlRef));
     await showRemote(remoteSelection);
   });
   // The chat area: the scrolling history plus, at its right edge, the rail of the messages I sent.
@@ -274,6 +280,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
   const split = node('div', undefined, 'workspace-split'), chatColumn = node('div', undefined, 'workspace-chat-column');
   // The agent's work (steps, router and subagent runs) stands to the RIGHT of the chat; it only exists for agents that announce `work-list-v1`.
   const workPanel = createWorkPanel({
+    onChange: () => syncDock(),
     layout: { get: key => layout.panelCollapsed(key), set: (key, flag) => layout.setPanelCollapsed(key, flag) },
     // The agent's OWN dashboard (agent id `local`) announces its work routes in the capabilities of its dashboard API; a relayed agent announces `work-list-v1`.
     supported: key => { const [agentId] = String(key ?? '').split('\u0000'); return agentId === 'local' ? capabilities['local-work-v1'] === 1 : (agentSnapshots.get(agentId)?.features ?? agentRoster.find(item => item.id === agentId)?.features ?? []).includes(WORK_FEATURE); },
@@ -305,7 +312,28 @@ export async function mountWorkspace({ request, notice, markdown }) {
     if (live?.refused) throw Error(RESUME_REFUSALS[live.refused] ?? RESUME_REFUSALS.default);
     await showAgentStreams(agentId); await selectRemote(agentId, live.id);
   } });
-  chatColumn.append(chatArea, resumeBar.element, composerHost); split.append(stage.element, chatColumn, workPanel.element);
+  chatColumn.append(chatArea, resumeBar.element, composerHost); split.append(stage.element, chatColumn, workPanel.element, dock.element);
+  // The symbols at the right edge: what can be switched on or off for THIS chat. Nothing to switch = no dock, and a switched-off panel takes no room.
+  syncDock = () => {
+    const shown = stage.state, work = workPanel.state, items = [];
+    // A dashboard, the chat (>= 340 px) and the Agents panel do not fit side by side below ~1300 px: there the panel starts folded (once per chat; its symbol stays).
+    if (shown.versions && !shown.collapsed && !work.hidden && !work.collapsed && matchMedia('(min-width: 1000px) and (max-width: 1299px)').matches && autoFolded !== work.key) { autoFolded = work.key; if (workPanel.foldByDefault()) return; }
+    const [agentId] = String(work.key ?? '').split('\u0000');
+    if (shown.versions) {
+      items.push({ id: 'dashboard', icon: 'dashboard', pressed: !shown.collapsed, label: shown.collapsed ? 'Show the dashboard' : 'Hide the dashboard', onClick: () => stage.setCollapsed(!shown.collapsed) });
+      if (!shown.collapsed) items.push({ id: 'chat', icon: 'chat', pressed: !shown.chatHidden, label: shown.chatHidden ? 'Show the chat' : 'Hide the chat', onClick: () => stage.toggleChat() });
+    }
+    if (!work.hidden) {
+      const state = work.status === 'stale' ? 'no answer' : work.summary;
+      items.push({ id: 'agents', icon: 'agents', pressed: !work.collapsed, status: work.status, label: `${work.collapsed ? 'Show' : 'Hide'} the Agents panel${state ? ` (${state})` : ''}`, onClick: () => workPanel.setCollapsed(!work.collapsed) });
+      if (work.finished) items.push({ id: 'runs', icon: 'runs', label: `Finished runs (${work.finished})`, onClick: () => workPanel.showFinished() });
+    }
+    const features = agentId && agentId !== 'local' ? (agentSnapshots.get(agentId)?.features ?? agentRoster.find(item => item.id === agentId)?.features ?? []) : [];
+    // Orders belong to the agent, not to the chat: they join the dock only when the chat has something to switch anyway (the agent's menu always has them).
+    if (items.length && features.includes(ORDERS_FEATURE)) items.push({ id: 'orders', icon: 'orders', label: 'Orders', onClick: () => openOrders(agentId, agentRoster.find(item => item.id === agentId)?.name ?? agentId) });
+    dock.set(items);
+  };
+  syncDock();
   panel.append(heading, errorBox, split);
   const legacyMain = document.querySelector('main'); legacyMain.after(panel);
   setupMobileNavigation([heading, legacyMain.querySelector('header')]);
@@ -467,13 +495,14 @@ export async function mountWorkspace({ request, notice, markdown }) {
     const label = button(name, choose); label.className = 'workspace-agent-heading';
     const add = button('+', () => newAgentChat(agentId ?? 'local')); add.setAttribute('aria-label', `New chat with ${name}`); add.title = `New chat with ${name}`;
     const more = button('⋮', event => popup(event, [
-      ...(agentId && source.features?.includes('pi-chat-bindings') ? [['Select PI sessions…', () => selectPiSessions(agentId)]] : []),
+      ...(agentId && canBindSessions(source.features) ? [[source.features?.includes('session-bindings-v1') ? 'Select sessions…' : 'Select PI sessions…', () => selectPiSessions(agentId)]] : []),
       ...(agentId && (agentSnapshots.get(agentId)?.features ?? agentRoster.find(item => item.id === agentId)?.features ?? source.features ?? []).includes(ORDERS_FEATURE) ? [['Orders…', () => openOrders(agentId, name)]] : []),
+
       ...(agentId ? [['Refresh chats', () => showAgentStreams(agentId)]] : []),
       ...(agentId && agentRoster.find(item => item.id === agentId)?.features?.includes('stream-lifecycle-v1') ? [['Archived / removed chats…', () => restoreRemoteChats(agentId, source)]] : []),
       ['New chat', () => newAgentChat(agentId ?? 'local')],
       ['Hide agent from sidebar', () => setAgentHidden(agentId ?? 'local', true)],
-    ])); more.setAttribute('aria-label', `${source.features?.includes('pi-chat-bindings') ? 'Actions' : 'Settings'} for agent ${name}`);
+    ])); more.setAttribute('aria-label', `${canBindSessions(source.features) ? 'Actions' : 'Settings'} for agent ${name}`);
     label.classList.add(...headingButtonClass.split(' ')); add.classList.add(...iconButtonClass.split(' ')); more.classList.add(...iconButtonClass.split(' '));
     header.append(label, add, more); fragment.append(header);
     if (source.unavailable) fragment.append(node('p', 'Unavailable', 'workspace-context'));
@@ -596,7 +625,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
     if (localHistory?.id !== stream.id) {
       clearLocalHistory();
       localHistory = { id: stream.id, viewport: createHistoryViewport({ scroller: body, render: message => {
-        const row = renderChatMessage(message, new Set(), chatMarkdown);
+        const row = renderChatMessage(message, new Set(), chatMarkdown, actionsFor(capabilities['local-message-actions-v1'] === 1 ? ['fork-at-message-v1', 'rewind-from-message-v1'] : []));
         hydrateImages(row, imageLoader, { agentId: '', streamId: stream.id });
         if (message.accepted === false) row.append(node('small', 'Acceptance unconfirmed'), button('Retry safely', async () => {
           await request(`/api/workspace/streams/${stream.id}/messages`, { id: message.id, text: message.text });
@@ -715,9 +744,23 @@ export async function mountWorkspace({ request, notice, markdown }) {
       const view = selection.stream?.view; if (remoteSelection !== selection || !view || !selection.conversation) return;
       const activity = view.activity.busy || view.activity.text || view.activity.executions.length ? { text: view.activity.text, thinking: view.activity.thinking, executions: view.activity.executions, tools: {} } : null;
       const waiting = view.activity.waiting ? { text: view.activity.text, thinking: view.activity.thinking, executions: view.activity.executions, tools: { [`Waiting: ${view.activity.waiting}`]: 1 } } : activity;
-      selection.conversation = { ...selection.conversation, messages: view.messages.slice(-256), usage: view.usage ?? selection.conversation.usage, busy: view.activity.busy, activity: waiting, dialogs: view.dialogs.filter(dialog => !dialog.expiresAt || dialog.expiresAt > Date.now()) };
+      selection.conversation = { ...selection.conversation, messages: view.messages.slice(-256), usage: view.usage ?? selection.conversation.usage, busy: view.activity.busy, ...(view.controlRef !== undefined ? { controlRef: view.controlRef } : {}), activity: waiting, dialogs: view.dialogs.filter(dialog => !dialog.expiresAt || dialog.expiresAt > Date.now()) };
       void showRemote(selection, true).catch(() => {});
     });
+  }
+  // Receipts of messages sent but not yet in the agent's history stand in the list at the time they were sent.
+  const shownMessages = (selection, messages, pending) => {
+    const receipts = pending ?? acceptedMessages.get(JSON.stringify(['remote', selection.agentId, selection.streamId])) ?? [];
+    const { sorted } = splitReceipts(receipts, visibleLiveText(selection.liveText)?.length ?? 0);
+    return sorted.length ? chronological([...messages, ...pendingMessages(sorted)]) : messages;
+  };
+  function pendingRow(message) {
+    const row = node('article', undefined, 'message user ui-chat-message pending-receipt'); row.dataset.pending = 'true';
+    if (message.text) row.append(node('p', message.text));
+    const { previews, note } = message.pendingReceipt;
+    if (previews?.length) { const pictures = node('div', undefined, 'tui-receipt-images'); for (const preview of previews) { const image = node('img'); image.src = preview.url; image.alt = preview.name; pictures.append(image); } row.append(pictures); }
+    row.append(node('small', note, 'tui-receipt'));
+    return row;
   }
   async function showRemote(selection, cached = false, warmPage) {
     const revision = selection.revision = (selection.revision ?? 0) + 1;
@@ -745,6 +788,10 @@ export async function mountWorkspace({ request, notice, markdown }) {
     selection.stale = conversation.stale === true;
     const isPi = canControlTurn(agent?.features);
     piMode.hidden = !isPi; piStop.hidden = !isPi;
+    const runControl = agent?.features?.includes('run-control-v1');
+    const modeOptions = [{ value: 'steer', label: 'Steer current work' }, ...(!runControl ? [{ value: 'followUp', label: 'Follow up' }] : []), { value: '', label: 'Send when idle' }];
+    piMode.setOptions(modeOptions);
+    if (runControl && piMode.value === 'followUp') piMode.value = '';
     input.disabled = conversation.readOnly === true; send.disabled = sending || conversation.readOnly === true;
     resumeBar.show(conversation.readOnly === true && !conversation.stale && (agentSnapshots.get(selection.agentId)?.features ?? agentRoster.find(item => item.id === selection.agentId)?.features ?? []).includes(RESUME_FEATURE) && String(selection.streamId).startsWith('disk_'), { agentId: selection.agentId, streamId: selection.streamId });
     chatContext.hidden = !isPi;
@@ -755,8 +802,10 @@ export async function mountWorkspace({ request, notice, markdown }) {
       onChanged: result => { if (remoteSelection !== selection || !result?.current) return; const usage = { ...(selection.conversation?.usage ?? {}), model: result.current.model, thinkingLevel: result.current.thinking }; selection.conversation = { ...selection.conversation, usage }; chatCache.set(cacheKey, selection.conversation); meterSlot.replaceChildren(renderContextMeter(usage, pickModel)); },
     }) : undefined;
     meterSlot.replaceChildren(...(conversation.usage || pickModel ? [renderContextMeter(conversation.usage, pickModel)] : []));
-    if (isPi) chatContext.textContent = conversation.readOnly ? 'Saved history · no live owner connected' : conversation.busy ? 'Working · steer, follow up or stop' : 'Connected · idle';
-    const nearBottom = body.scrollHeight - body.scrollTop - body.clientHeight < 70;
+    if (isPi) chatContext.textContent = conversation.readOnly ? 'Saved history · no live owner connected' : conversation.busy ? runControl ? 'Working · steer or stop exact native run' : 'Working · steer, follow up or stop' : 'Connected · idle';
+
+    const usingMessageActions = body.querySelector('.ui-chat-message:hover, .message-actions:focus-within');
+    const nearBottom = !usingMessageActions && body.scrollHeight - body.scrollTop - body.clientHeight < 70;
     const oldScrollTop = body.scrollTop;
     const expanded = new Set([...body.querySelectorAll('details[open][data-disclosure-id]')].map(item => item.dataset.disclosureId));
     // Retained history is bounded (history-window.js). While the user browses
@@ -787,19 +836,20 @@ export async function mountWorkspace({ request, notice, markdown }) {
       selection.signature = signature;
       const fragment = document.createDocumentFragment();
       if (conversation.dialogs?.length) for (const question of conversation.dialogs) {
-        const field = node('fieldset', undefined, 'ui-question-card'); field.append(node('legend', question.title ?? 'PI question'));
+        const neutralDialog = (agentSnapshots.get(selection.agentId)?.features ?? agentRoster.find(agent => agent.id === selection.agentId)?.features)?.includes('dialog-answer-v1');
+        const field = node('fieldset', undefined, 'ui-question-card'); field.append(node('legend', question.title ?? (neutralDialog ? 'Agent question' : 'PI question')));
         if (question.message) field.append(node('p', question.message, 'ui-question-message'));
         const answer = async value => {
-          await peerRequest(selection.agentId, 'messages', { action: 'pi', route: `/api/pi/sessions/${selection.streamId}/dialog`, body: { id: question.id, answer: value } });
+          await peerRequest(selection.agentId, ...dialogAnswerRequest(agentSnapshots.get(selection.agentId)?.features ?? agentRoster.find(agent => agent.id === selection.agentId)?.features, selection.streamId, question, value));
           await showRemote(selection);
         };
         if (question.method === 'confirm') field.append(button('Confirm', () => answer({ confirmed: true })), button('Decline', () => answer({ confirmed: false })));
         else if (question.method === 'select') for (const value of question.options ?? []) field.append(button(value, () => answer({ value })));
-        else { const editor = node('textarea'); editor.value = question.prefill ?? ''; editor.placeholder = question.placeholder ?? ''; editor.setAttribute('aria-label', question.title ?? 'Answer PI'); field.append(editor, button('Answer PI', () => answer({ value: editor.value }))); }
+        else { const editor = node('textarea'); editor.value = question.prefill ?? ''; editor.placeholder = question.placeholder ?? ''; editor.setAttribute('aria-label', question.title ?? (neutralDialog ? 'Answer agent' : 'Answer PI')); field.append(editor, button(neutralDialog ? 'Answer agent' : 'Answer PI', () => answer({ value: editor.value }))); }
         field.append(button('Cancel question', () => answer({ cancelled: true }))); fragment.append(field);
       }
       // openui blocks in this conversation talk to THIS agent only (read at mount, synchronously inside markdown()).
-      const renderMessage = message => { const row = withDashboardContext({ agentId: selection.agentId, streamId: selection.streamId, request: (capability, input) => peerRequest(selection.agentId, capability, input), startChat: task => startTaskChat(selection, task) }, () => renderChatMessage(message, expanded, chatMarkdown)); hydrateImages(row, imageLoader, { agentId: selection.agentId, streamId: selection.streamId }); return row; };
+      const renderMessage = message => { if (message.pendingReceipt) return pendingRow(message); const row = withDashboardContext({ agentId: selection.agentId, streamId: selection.streamId, request: (capability, input) => peerRequest(selection.agentId, capability, input), startChat: task => startTaskChat(selection, task) }, () => renderChatMessage(message, expanded, chatMarkdown, actionsFor(agentSnapshots.get(selection.agentId)?.features ?? agentRoster.find(item => item.id === selection.agentId)?.features))); hydrateImages(row, imageLoader, { agentId: selection.agentId, streamId: selection.streamId }); return row; };
       const loadEarlier = async () => {
         if (!selection.before || selection.loadingEarlier) return;
         selection.loadingEarlier = true;
@@ -809,7 +859,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
         const bounded = prependOlder(selection.history, previous);
         selection.history = bounded.history; selection.before = bounded.before;
         if (bounded.detached && !selection.detached) { selection.detached = true; selection.signature = undefined; await showRemote(selection, true); return; }
-        selection.viewport.update(chronological(selection.history)); rail.refresh(), pinned.refresh();
+        selection.viewport.update(shownMessages(selection, chronological(selection.history))); rail.refresh(), pinned.refresh();
         if (!selection.detached) stage.update(withLive(chronological(selection.history), selection.liveText), stageChat(selection));
         if (selection.earlier) selection.earlier.hidden = !selection.before;
         } catch (error) { notice(error.message); }
@@ -820,25 +870,32 @@ export async function mountWorkspace({ request, notice, markdown }) {
       selection.earlier = earlier;
       if (!selection.viewport) selection.viewport = createHistoryViewport({ render: renderMessage, scroller: body, onEarlier: loadEarlier });
       if (earlier) fragment.append(earlier);
-      fragment.append(selection.viewport.element);
+      // Do not detach the history while streaming: a hovered/focused message
+      // toolbar must stay attached until the operator finishes using it.
+      const viewportSlot = document.createComment('history');
+      fragment.append(viewportSlot);
       if (selection.detached) fragment.append(button('Jump to latest messages', async () => { selection.history = undefined; selection.before = undefined; selection.detached = false; selection.signature = undefined; await showRemote(selection); }));
       // Chronology: a message sent while the agent works is queued behind the live
       // thinking/tool/text already on screen (steer lands after the running tool).
       if (conversation.activity?.thinking) fragment.append(renderLiveThinking(conversation.activity.thinking, expanded));
       // Running tool calls are NOT drawn in the chat: they belong to the Agents panel (the chat holds what a person reads).
-      if (visibleLiveText(conversation.activity?.text)) { const row = node('article', undefined, 'message assistant'); row.append(chatMarkdown(visibleLiveText(conversation.activity.text))); fragment.append(row); }
-      for (const receipt of pendingAccepted) {
-        const row = node('article', undefined, 'message user ui-chat-message pending-receipt');
-        if (receipt.text) row.append(node('p', receipt.text));
-        if (receipt.previews?.length) { const pictures = node('div', undefined, 'tui-receipt-images'); for (const preview of receipt.previews) { const image = node('img'); image.src = preview.url; image.alt = preview.name; pictures.append(image); } row.append(pictures); }
-        row.append(node('small', receipt.unconfirmed ? 'Zustellung unbestätigt · wird nicht automatisch erneut gesendet' : receipt.mode === 'followUp' ? 'Follow-up eingereiht · wartet auf PI' : receipt.mode === 'steer' ? 'Steuerung angenommen · wirkt nach dem laufenden Schritt' : 'Angenommen · wartet auf PI-Verlauf', 'tui-receipt'));
-        fragment.append(row);
+      const liveText = conversation.activity ? visibleLiveText(conversation.activity.text) ?? '' : '';
+      selection.liveText = conversation.activity?.text;
+      for (const part of liveRows(liveText, splitReceipts(pendingAccepted ?? acceptedMessages.get(JSON.stringify(['remote', selection.agentId, selection.streamId])) ?? [], liveText.length).afterLive)) {
+        if (part.receipt) { fragment.append(pendingRow(pendingMessages([part.receipt])[0])); continue; }
+        const row = node('article', undefined, 'message assistant'); row.append(chatMarkdown(part.text)); fragment.append(row);
       }
       if (conversation.activity) fragment.append(node('p', Object.entries(conversation.activity.tools ?? {}).filter(([, count]) => count).map(([name, count]) => `${name} ×${count}`).join(' · ') || 'Target is working…', 'workspace-context tui-working'));
-      body.replaceChildren(fragment);
-      // Re-attaching the viewport resets scrollTop; restore position only after the
+      let nextChild = body.firstChild;
+      for (const child of [...fragment.childNodes]) {
+        const desired = child === viewportSlot ? selection.viewport.element : child;
+        if (desired !== nextChild) body.insertBefore(desired, nextChild);
+        nextChild = desired.nextSibling;
+      }
+      while (nextChild) { const stale = nextChild; nextChild = nextChild.nextSibling; stale.remove(); }
+      // New history can change scrollTop; restore position only after the
       // rows were measured, otherwise estimates land the view in the middle.
-      selection.viewport.update(conversation.messages); rail.refresh(), pinned.refresh();
+      selection.viewport.update(shownMessages(selection, conversation.messages, pendingAccepted)); rail.refresh(), pinned.refresh();
       selection.liveText = conversation.activity?.text;
       if (!selection.detached) stage.update(withLive(conversation.messages, selection.liveText), stageChat(selection));
       if (nearBottom) selection.viewport.scrollToEnd();
@@ -1069,6 +1126,40 @@ export async function mountWorkspace({ request, notice, markdown }) {
       fork: selection && (agentSnapshots.get(selection.agentId)?.features ?? []).includes('fork-from-message-v1') ? message => forkFromMessage(selection, message) : undefined,
     });
   }
+  // Messenger-style actions beside a message (one delegated handler for relay AND local chats).
+  const messageForAction = id => (remoteSelection ? (remoteSelection.history ?? []) : (localHistory?.messages ?? [])).find(message => message.id === id);
+  const actOnMessage = async (name, message) => {
+    const selection = remoteSelection, agentId = selection?.agentId, chatId = selection ? selection.streamId : localHistory?.id;
+    if (name === 'reply') { input.value = replyDraft(input.value, message); storeDraft(); input.focus(); input.setSelectionRange(input.value.length, input.value.length); input.dispatchEvent(new Event('input', { bubbles: true })); return; }
+    if (name === 'copy') { if (!await copyToClipboard(copyText(message))) throw Error('Copying is not possible here: select the text and use the keyboard.'); return true; }
+    const key = `${agentId ?? 'local'}:${chatId}:${message.id}:${name}`;
+    if (name === 'forward') {
+      const idempotencyKey = forkAttempts.get(key) ?? crypto.randomUUID(); forkAttempts.set(key, idempotencyKey);
+      const fork = agentId ? await peerRequest(agentId, 'streams', { action: 'fork', streamId: chatId, entryId: message.id, at: true, idempotencyKey })
+        : await request(`/api/workspace/streams/${chatId}/fork`, { idempotencyKey, entryId: message.id, at: true });
+      forkAttempts.delete(key);
+      if (agentId) { drafts.set(JSON.stringify(['remote', agentId, fork.id]), { text: '', mode: 'steer' }); await showAgentStreams(agentId); await selectRemote(agentId, fork.id); }
+      else { drafts.set(JSON.stringify(['local', fork.id, projectId ?? null]), { text: '', mode: 'steer' }); await refresh?.(); await selectStream?.(fork.id); }
+      input.focus(); return;
+    }
+    if (name === 'delete') {
+      if (!await confirmAction({ title: 'Delete from here', message: 'Delete this message and everything after it? The conversation continues from the message before it.', confirmLabel: 'Delete', destructive: true })) return;
+      const idempotencyKey = crypto.randomUUID();
+      if (agentId) { await peerRequest(agentId, 'streams', { action: 'rewind', streamId: chatId, entryId: message.id, idempotencyKey }); selection.history = undefined; selection.before = undefined; selection.conversation = undefined; selection.signature = undefined; selection.detached = false; await showRemote(selection); }
+      else { await request(`/api/workspace/streams/${chatId}/rewind`, { idempotencyKey, entryId: message.id }); await refresh?.(); }
+      input.focus();
+    }
+  };
+  body.addEventListener('click', event => {
+    const trigger = event.target?.closest?.('[data-message-action]'); if (!trigger || !body.contains(trigger)) return;
+    const id = trigger.closest('[data-history-id]')?.dataset.historyId ?? trigger.closest('[data-message-id]')?.dataset.messageId;
+    const message = id ? messageForAction(id) : undefined; if (!message) return;
+    event.preventDefault(); trigger.disabled = true;
+    void actOnMessage(trigger.dataset.messageAction, message).then(done => {
+      // Copy confirms at the icon itself (a check mark for a moment), never with a message in the way.
+      if (done === true) { trigger.dataset.done = 'true'; setTimeout(() => { delete trigger.dataset.done; }, 1400); }
+    }).catch(error => notice(error?.message || 'That did not work.')).finally(() => { trigger.disabled = false; });
+  });
   const forkAttempts = new Map();
   async function forkFromMessage(selection, message) {
     const agentId = selection.agentId;
@@ -1125,10 +1216,13 @@ export async function mountWorkspace({ request, notice, markdown }) {
     ]);
   }
   async function selectPiSessions(agentId) {
-    const result = await peerRequest(agentId, 'messages', { action: 'pi-chats', operation: 'list' });
-    dialog('Select PI sessions', d => {
-      d.append(node('p', 'Add sessions as chats. Closing, archiving or removing a chat never stops PI or deletes its native history.'));
-      const search = node('input'); search.type = 'search'; search.placeholder = 'Search sessions'; search.setAttribute('aria-label', 'Search PI sessions');
+    const features = agentSnapshots.get(agentId)?.features ?? agentRoster.find(agent => agent.id === agentId)?.features;
+    const neutral = features?.includes('session-bindings-v1');
+    const sessionRequest = (operation, input) => peerRequest(agentId, ...sessionBindingRequest(features, operation, input));
+    const result = await sessionRequest('list');
+    dialog(neutral ? 'Select sessions' : 'Select PI sessions', d => {
+      d.append(node('p', 'Add sessions as chats. Closing, archiving or removing a chat never stops the agent or deletes its native history.'));
+      const search = node('input'); search.type = 'search'; search.placeholder = 'Search sessions'; search.setAttribute('aria-label', neutral ? 'Search sessions' : 'Search PI sessions');
       const sorter = createSelect({ label: 'Sort sessions', options: SORTS, value: 'recent' });
       const list = node('div'); d.append(search, sorter.element, list);
       const rows = [];
@@ -1136,7 +1230,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
       search.oninput = filter;
       for (const session of sortSessions(result.sessions, 'recent')) {
         const { row, name, preview } = createSessionCard(session, {
-          rename: () => {
+          rename: neutral && !features?.includes('rename-streams') ? undefined : () => {
             formDialog('Rename session', (form, renameDialog) => {
               const editor = field(form, 'Session name', session.name ?? ''); editor.required = true; editor.maxLength = 300;
               form.append(node('p', 'Updates the name in PI. Your messages and session stay unchanged.', 'workspace-context'));
@@ -1144,13 +1238,13 @@ export async function mountWorkspace({ request, notice, markdown }) {
               return async () => {
                 const next = editor.value.trim(); if (!next) { error.textContent = 'Enter a session name.'; return; }
                 try {
-                  await peerRequest(agentId, 'messages', { action: 'pi-chats', operation: 'rename', sessionId: session.id, name: next });
+                  await sessionRequest('rename', { sessionId: session.id, name: next });
                   session.name = next; name.textContent = next; row.setAttribute('aria-label', next); filter(); renameDialog.close(); await showAgentStreams(agentId);
                 } catch { error.textContent = 'Name could not be confirmed. Check the PI session before retrying.'; }
               };
             });
           },
-          open: run(async () => { await peerRequest(agentId, 'messages', { action: 'pi-chats', operation: 'set', sessionId: session.id, status: 'active' }); d.close(); await showAgentStreams(agentId); await selectRemote(agentId, session.id); }),
+          open: run(async () => { await sessionRequest('set', { sessionId: session.id, status: 'active' }); d.close(); await showAgentStreams(agentId); await selectRemote(agentId, session.id); }),
         });
         const item = { row, session, previewText: '', text: () => `${session.name} ${session.cwd} ${session.id} ${item.previewText}` }; rows.push(item);
         item.preview = preview; list.append(row);
@@ -1164,7 +1258,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
         while (d.open && index < rows.length) {
           const item = rows[index++];
           try {
-            const data = await peerRequest(agentId, 'messages', { action: 'pi-chats', operation: 'preview', sessionId: item.session.id });
+            const data = await sessionRequest('preview', { sessionId: item.session.id });
             item.previewText = data.messages.map(message => `${message.role}: ${message.text}`).join('\n');
             item.preview.textContent = item.previewText || 'No text messages yet'; filter();
           } catch { item.preview.textContent = 'Recent messages unavailable'; }
@@ -1202,10 +1296,10 @@ export async function mountWorkspace({ request, notice, markdown }) {
       ['Refresh chats', () => showAgentStreams(agentId)],
     ];
     if (source.features?.includes('chat-fork-v1') || agent?.features?.some(feature => ['chat-fork-v1', 'fork-streams'].includes(feature))) items.push(['Fork chat', () => forkChat(stream, agentId)]);
-    if (agent?.features?.includes('pi-chat-bindings')) for (const [label, status] of [['Close chat', 'closed'], ['Archive chat', 'archived'], ['Remove chat (keep PI history)', 'deleted']]) items.push([label, async () => {
-      // One click must not hide a chat unasked (a closed saved copy hid a whole running session): ask first, say what stays.
-      if (status === 'closed' && !await confirmAction({ title: 'Close chat', message: 'Remove this chat from the dashboard list? The PI session and its history are not touched; you can add it again under "Select PI sessions…".', confirmLabel: 'Close chat' })) return;
-      await peerRequest(agentId, 'messages', { action: 'pi-chats', operation: 'set', sessionId: stream.id, status });
+    if (canBindSessions(agent?.features)) for (const [label, status] of [['Close chat', 'closed'], ['Archive chat', 'archived'], [agent?.features?.includes('session-bindings-v1') ? 'Remove chat (keep native history)' : 'Remove chat (keep PI history)', 'deleted']]) items.push([label, async () => {
+      if (status === 'closed' && !await confirmAction({ title: 'Close chat', message: 'Remove this chat from the dashboard list? The native session and history stay unchanged; add it again through the session picker.', confirmLabel: 'Close chat' })) return;
+      await peerRequest(agentId, ...sessionBindingRequest(agent.features, 'set', { sessionId: stream.id, status }));
+
       if (remoteSelection?.agentId === agentId && remoteSelection.streamId === stream.id) { clearRemote(); streamId = undefined; }
       await showAgentStreams(agentId);
     }]);
@@ -1268,7 +1362,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
     content.append(node('h2', 'Registered agents'), node('p', 'Register an agent before adding it to projects. Registration establishes a connection; it does not share project files or credentials.'));
     const direct = { ...data, adapters: data.adapters.filter(adapter => adapter !== 'hayate-wss') };
     if (direct.adapters.length) content.append(button('Register an agent', () => registrationForm(direct)));
-    if (incoming && data.adapters.includes('hayate-wss')) content.append(button('Invite outbound agent', () => outboundInvitation(revision)), button('Refresh incoming connections', agentsDialog));
+    if (incoming && data.adapters.includes('hayate-wss')) content.append(button('Invite outbound agent', () => outboundInvitation(revision, incoming.agentTypes)), button('Refresh incoming connections', agentsDialog));
     if (outbound) {
       const local = node('article', undefined, 'agent-card'); local.setAttribute('aria-label', 'This agent outbound connection');
       local.append(node('h3', 'This agent → central dashboard'), node('p', outbound.endpoint ?? 'No outbound connection configured'), node('p', outbound.revoked ? 'Authorization revoked' : outbound.connected ? 'WSS connected; central approval is required for work' : 'Disconnected'));
@@ -1327,12 +1421,25 @@ export async function mountWorkspace({ request, notice, markdown }) {
     }
     body.replaceChildren(content);
   }
-  function outboundInvitation(revision) {
+  function outboundInvitation(revision, supportedTypes) {
+    const labels = { hayate: 'Hayate', pi: 'Pi', hermes: 'Hermes' };
+    const types = Array.isArray(supportedTypes) ? supportedTypes.filter(type => Object.hasOwn(labels, type)) : ['hayate'];
+    if (!types.length) { notice('Update the central AgentLink backend to create agent invitations.'); return; }
     formDialog('Invite outbound agent', (form, d) => {
-      form.append(node('p', 'The agent connects outward over HTTPS/WSS. No inbound agent port is required. You must approve the incoming connection separately.'));
+      form.append(node('p', 'Choose the target agent type. Copy its setup prompt into that agent: it installs and configures its own connection. No manual connector configuration or inbound port is required. You approve the incoming connection separately.'));
+      const agentType = createSelect({ label: 'Agent type', options: types.map(value => ({ value, label: labels[value] })), value: types[0] });
+      form.append(agentType.element);
+      if (!supportedTypes) form.append(node('p', 'This backend supports Hayate invitations only. Update the central backend to add Pi or Hermes.'));
       const name = field(form, 'Agent name'); name.required = true; name.maxLength = 160;
+      const setupError = styleAlert(node('p', '', 'workspace-error')); setupError.setAttribute('role', 'alert'); setupError.hidden = true; form.append(setupError);
       return async () => {
-        const invite = await request('/api/workspace/agent-relay', { name: name.value }); d.close();
+        const selectedType = agentType.value;
+        const invite = await request('/api/workspace/agent-relay', { name: name.value, ...(supportedTypes ? { agentType: selectedType } : {}) });
+        if (selectedType !== 'hayate' && (invite.agentType !== selectedType || typeof invite.prompt !== 'string' || !invite.prompt)) {
+          setupError.textContent = 'The backend did not return a matching agent setup prompt. Update the central backend before creating a new invitation.'; setupError.hidden = false;
+          form.querySelector('button[type="submit"]').hidden = true; return;
+        }
+        d.close();
         if (!management || navigationRevision !== revision) return;
         headingText.textContent = 'Outbound invitation';
         const section = node('section', undefined, 'agent-management');
@@ -1343,7 +1450,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
           const prompt = node('textarea', undefined, 'enroll-prompt'); prompt.readOnly = true; prompt.value = invite.prompt; prompt.rows = 8; prompt.spellcheck = false;
           prompt.setAttribute('aria-label', 'Prompt for the target agent');
           const copied = node('span', '', 'enroll-copied'); copied.setAttribute('role', 'status');
-          section.append(node('h2', 'Paste this into the target agent'), node('p', `It contains the dashboard address and the single-use code; nothing has to be typed. ${until}`), prompt,
+          section.append(node('h2', 'Paste this into the target agent'), node('p', `Setup for ${labels[selectedType]}. The agent configures its own connector; the dashboard address and single-use code are already included. ${until}`), prompt,
             button('Copy prompt', async () => { await navigator.clipboard.writeText(invite.prompt); copied.textContent = 'Copied'; }), copied,
             node('h2', 'Code only'), node('p', invite.endpoint), code);
         } else section.append(node('h2', 'Connect the target agent'), node('p', invite.endpoint), node('p', until), code);
@@ -1429,7 +1536,9 @@ export async function mountWorkspace({ request, notice, markdown }) {
     try {
     if (!input.value.trim() && !mediaDrafts.list(activeDraftKey).length) return;
     if (mediaDrafts.list(activeDraftKey).length && !supportsImages()) throw Error('This conversation does not support images; files retained, nothing sent');
-    const submittedDraft = activeDraftKey, submittedMode = piMode.value;
+    const submittedDraft = activeDraftKey, submittedFeatures = [...(agentRoster.find(agent => agent.id === (remoteSelection?.agentId ?? browsingAgent))?.features ?? [])];
+    const submittedIntent = captureDeliveryIntent(submittedFeatures, piMode.value, remoteSelection?.conversation);
+    const submittedMode = submittedIntent.mode, submittedControlRef = submittedIntent.controlRef;
     let submittedImages = [...mediaDrafts.list(submittedDraft)];
     let imageDraftIdentity = submittedImages.map(item => item.id).join(':');
     if (capabilities['local-agent'] === false && !browsingAgent && !remoteSelection) throw Error('Choose a registered agent before sending');
@@ -1486,7 +1595,8 @@ export async function mountWorkspace({ request, notice, markdown }) {
         let receipt = receipts.find(item => item.id === attempt.id);
         if (!receipt && text.trim() !== '/reload') {
           // The draft previews are released once the send is done; the receipt keeps its own copies so the sent images stay visible.
-          receipt = { id: attempt.id, text, mode: submittedMode, previousIds, unconfirmed: true, previews: submittedImages.map(item => ({ url: URL.createObjectURL(item.file), name: item.file.name })) };
+          const sameChat = remoteSelection?.agentId === agentId && remoteSelection.streamId === remoteId;
+          receipt = { id: attempt.id, text, mode: submittedMode, previousIds, liveAtSend: sameChat ? visibleLiveText(remoteSelection.liveText)?.length ?? 0 : 0, sentAt: Date.now() + serverOffsetMs, floor: newestTime(remoteSelection?.agentId === agentId && remoteSelection.streamId === remoteId ? remoteSelection.history : []), unconfirmed: true, previews: submittedImages.map(item => ({ url: URL.createObjectURL(item.file), name: item.file.name })) };
           receipts.push(receipt);
         }
         acceptedMessages.set(receiptKey, receipts);
@@ -1502,7 +1612,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
           for (const item of submittedImages) uploaded.push(await uploadDraftImage(item, chunk => peerRequest(agentId, 'messages', { action: 'media-chunk', streamId: remoteId, chunk })));
           attempt.attachments = uploaded;
         }
-        const delivery = await peerRequest(agentId, 'messages', { action: 'send', streamId: remoteId, id: attempt.id, text, ...(attempt.attachments?.length ? { attachments: attempt.attachments } : {}), ...(canControlTurn(agentRoster.find(agent => agent.id === agentId)?.features) && submittedMode ? { mode: submittedMode } : {}) });
+        const delivery = await peerRequest(agentId, 'messages', { action: 'send', streamId: remoteId, id: attempt.id, text, ...(attempt.attachments?.length ? { attachments: attempt.attachments } : {}), ...(canControlTurn(submittedFeatures) && submittedMode ? { mode: submittedMode } : {}), ...(submittedFeatures.includes('run-control-v1') || submittedFeatures.includes('generation-control-v1') ? { controlRef: submittedControlRef } : {}) });
         if (delivery?.refused) {
           // PI did not take it: nothing was sent, the text stays in the field, sending again is safe.
           if (receipt) { const kept = acceptedMessages.get(receiptKey)?.filter(item => item !== receipt) ?? []; acceptedMessages.set(receiptKey, kept); }

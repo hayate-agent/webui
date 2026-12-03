@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { createDashboard } from '../server/server.mjs';
 
 const mode = process.argv[2] ?? 'neutral';   // neutral | pi | none
-const features = { neutral: ['work-list-v1', 'turn-control-v1'], pi: ['work-list-v1', 'pi-host-v1'], none: ['work-list-v1'] }[mode];
+const features = { neutral: ['work-list-v1', 'turn-control-v1', 'order-control-v1'], pi: ['work-list-v1', 'pi-host-v1'], none: ['work-list-v1'] }[mode];
 let records = [
   { id: 'turn', source: 'turn', state: 'active', goal: 'Mach es', updatedAt: 9, hiddenTasks: 0, tasks: [{ id: 'a', label: 'bash: ls', state: 'running' }] },
   { id: 'order-live', source: 'main', state: 'active', goal: 'Order', updatedAt: 8, hiddenTasks: 0, tasks: [], orderId: 'o1', actions: ['stop', 'done'] },
@@ -50,6 +50,16 @@ try {
  if (mode === 'none') { assert.equal(await buttons.count(), 0, 'an agent that cannot stop turns offers no Stop'); }
  else {
   assert.equal(await buttons.count(), 1, 'exactly one Interrupt: the running turn (a running order has its own Stop work)');
+ // Interrupt looks like every other control of a card: the same component (icon, same size, same class), no words.
+ const stop = buttons.first(), sibling = page.locator('.work-card [data-order-action]').first();
+ assert.equal(((await stop.textContent()) ?? '').trim(), '', 'Interrupt is an icon');
+ assert.equal(await stop.getAttribute('aria-label'), 'Interrupt'); assert.match(await stop.getAttribute('title'), /^Interrupt: /);
+ assert.equal(await stop.locator('svg').count(), 1);
+ if (mode === 'neutral') {
+  assert.ok(await sibling.count() > 0, 'an order control stands beside it to compare with');
+  const [a, b] = await Promise.all([stop, sibling].map(button => button.evaluate(node => { const box = node.getBoundingClientRect(); return { cls: [...node.classList].sort().join(' '), w: Math.round(box.width), h: Math.round(box.height), radius: getComputedStyle(node).borderRadius, border: getComputedStyle(node).borderTopWidth }; })));
+  assert.deepEqual(a, b, 'Interrupt and Stop work / Close order look the same');
+ }
   assert.equal(await page.locator('.work-card[data-work-id="order-live"] [data-turn-action]').count(), 0, 'an order card with its own Stop work gets no second stop button');
   assert.equal(await page.locator('.work-card[data-work-id="turn"] [data-turn-action="stop"]').count(), 1);
   assert.equal(await page.locator('.work-card[data-work-id="sub"] [data-turn-action="stop"]').count(), 0, 'no Stop on a subagent run');

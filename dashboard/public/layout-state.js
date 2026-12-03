@@ -1,13 +1,13 @@
-// What the operator folded away, remembered in this browser: the Agents panel and the chat BESIDE a dashboard (per chat), and the conversation
+// What the operator folded away, remembered in this browser: the Agents panel, the dashboard and the chat BESIDE a dashboard (per chat), and the conversation
 // list on the left (one switch). Only explicit choices are stored; a chat without a choice follows the default (everything shown on a wide
 // screen). Bounded: the newest MAX_KEYS chats per map. Storage may be missing or full (private mode): the choice then lasts for this page only.
 const STORAGE_KEY = 'hayate.layout.v1', MAX_KEYS = 300, MAX_KEY_LENGTH = 200;
 
 const clean = value => {
-  const out = { side: false, panel: {}, chat: {} };
+  const out = { side: false, panel: {}, chat: {}, dash: {} };
   if (!value || typeof value !== 'object') return out;
   out.side = value.side === true;
-  for (const name of ['panel', 'chat']) {
+  for (const name of ['panel', 'chat', 'dash']) {
     const map = value[name]; if (!map || typeof map !== 'object' || Array.isArray(map)) continue;
     for (const [key, flag] of Object.entries(map).slice(-MAX_KEYS)) if (key.length <= MAX_KEY_LENGTH && typeof flag === 'boolean') out[name][key] = flag;
   }
@@ -37,6 +37,9 @@ export function createLayoutState(storage) {
       if (flag === true) return put('chat', key, true);
       if (typeof key === 'string' && key in data.chat) { delete data.chat[key]; save(); }
     },
+    /** The dashboard of a chat is folded away (per chat; nothing of it stays on the screen then). `undefined` = no choice (shown). */
+    dashboardCollapsed: key => (typeof key === 'string' ? data.dash[key] : undefined),
+    setDashboardCollapsed: (key, flag) => put('dash', key, flag === true),
     onChange(listener) { listeners.add(listener); return () => listeners.delete(listener); },
   };
 }
