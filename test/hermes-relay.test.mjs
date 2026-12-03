@@ -1,12 +1,45 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter, once } from 'node:events';
+import { spawn } from 'node:child_process';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { randomUUID, randomBytes } from 'node:crypto';
 import { createEventLog } from '../pi-adapter/event-log.mjs';
 import { startHermesRelay } from '../hermes-adapter/relay.mjs';
+
+test('a disconnected connector process stays alive to reconnect, without replaying work', async t => {
+ const home = await mkdtemp(path.join(os.tmpdir(), 'hermes-reconnect-'));
+ t.after(() => rm(home, { recursive: true, force: true }));
+ const stateFile = path.join(home, 'enrollment.json');
+ await writeFile(stateFile, JSON.stringify({ endpoint: 'https://relay.example', id: randomUUID(), token: randomBytes(32).toString('base64url'), expiresAt: Date.now() + 60000, capabilities: ['messages'] }), { mode: 0o600 });
+ const script = path.join(home, 'child.mjs');
+ await writeFile(script, `
+ import { EventEmitter } from 'node:events';
+ import { startHermesRelay } from ${JSON.stringify(new URL('../hermes-adapter/relay.mjs', import.meta.url).href)};
+ let attempts = 0;
+ class Socket extends EventEmitter {
+  readyState = 1; bufferedAmount = 0;
+  constructor() {
+   super(); attempts++;
+   if (attempts === 1) queueMicrotask(() => { this.readyState = 3; this.emit('close', 1006); });
+   else setImmediate(async () => { await relay.stop(); console.log('reconnected-without-replay'); });
+  }
+  terminate() { this.readyState = 3; this.emit('close', 1000); }
+ }
+ const service = { log: { subscribe() { return () => {}; } }, dispatch() { throw Error('reconnection must not replay work'); } };
+ const relay = await startHermesRelay({ endpoint: 'https://relay.example', stateFile: ${JSON.stringify(stateFile)}, service, WebSocketClass: Socket, reconnectMs: 30 });
+ `);
+ const env = { ...process.env }; delete env.NODE_TEST_CONTEXT;
+ const child = spawn(process.execPath, [script], { stdio: ['ignore', 'pipe', 'pipe'], env });
+ let out = '', err = ''; child.stdout.on('data', data => out += data); child.stderr.on('data', data => err += data);
+ const deadline = setTimeout(() => child.kill('SIGKILL'), 5000);
+ t.after(() => { clearTimeout(deadline); if (child.exitCode === null) child.kill('SIGKILL'); });
+ const [code, signal] = await once(child, 'exit'); clearTimeout(deadline);
+ assert.equal(signal, null, err); assert.equal(code, 0, err);
+ assert.match(out, /reconnected-without-replay/, 'the process must reach the second connection rather than silently exit');
+});
 
 test('Hermes AgentLink frames negotiate deltas, enforce scope, retain connection for reads and stop on revocation', async t => {
  let socket, calls = 0;

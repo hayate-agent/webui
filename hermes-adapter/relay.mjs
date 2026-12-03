@@ -29,7 +29,11 @@ export async function startHermesRelay({ endpoint, stateFile, service, WebSocket
   const alive = () => { clearTimeout(heartbeat); heartbeat = setTimeout(() => current.terminate(), 90000); heartbeat.unref?.(); };
   current.on('open', () => { alive(); invalidate(); }); current.on('ping', alive); current.on('error', () => {});
   current.on('unexpected-response', (_req, response) => { response.resume(); if ([401, 403].includes(response.statusCode)) stopped = true; current.terminate(); });
-  current.on('close', code => { clearTimeout(heartbeat); streaming = false; if (code === 4003) stopped = true; if (!stopped) { retry = setTimeout(connect, reconnectMs); retry.unref?.(); } });
+  current.on('close', code => { clearTimeout(heartbeat); streaming = false; if (code === 4003) stopped = true; if (!stopped) {
+   // Reconnection is the connector's remaining work after the socket closes.
+   // An unreferenced timer lets Node exit successfully before this can run.
+   retry = setTimeout(connect, reconnectMs);
+  } });
   current.on('message', (bytes, binary) => {
    let frame; try { frame = JSON.parse(bytes.toString()); } catch { current.close(1008); return; }
    if (!binary && frame.type === 'features' && Array.isArray(frame.features)) { streaming = frame.features.includes('stream-delta-v1'); return; }

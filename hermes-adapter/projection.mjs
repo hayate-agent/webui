@@ -6,7 +6,12 @@ export function message(row) {
  if (!content.trim() && !row.error) return;
  const id = row.row_id ?? row.id;
  if (id === undefined) return;
- return { id: String(id), role: row.role === 'system' ? 'assistant' : row.role, text: clip(row.row_kind === 'compaction' ? `Context compacted: ${content}` : content, 12000), ...(row.timestamp ? { timestamp: row.timestamp } : {}), ...(row.error ? { error: clip(row.error, 2000) } : {}) };
+ // Hermes persists numeric message times as Unix seconds (Python time.time),
+ // unlike the neutral WebUI contract's epoch milliseconds. Convert only here;
+ // Pi/Hayate timestamps must not be reinterpreted by the shared renderer.
+ const timestamp = typeof row.timestamp === 'number' ? row.timestamp * 1000 : row.timestamp;
+ const validTime = (typeof timestamp === 'number' || typeof timestamp === 'string' && timestamp.trim() !== '') && Number.isFinite(new Date(timestamp).getTime());
+ return { id: String(id), role: row.role === 'system' ? 'assistant' : row.role, text: clip(row.row_kind === 'compaction' ? `Context compacted: ${content}` : content, 12000), ...(validTime ? { timestamp } : {}), ...(row.error ? { error: clip(row.error, 2000) } : {}) };
 }
 const taskState = status => ({ pending: 'pending', in_progress: 'running', running: 'running', completed: 'completed', done: 'completed', failed: 'failed', blocked: 'blocked', cancelled: 'blocked' }[status] ?? 'pending');
 export function dialogs(snapshot) {

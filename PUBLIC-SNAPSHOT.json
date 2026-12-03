@@ -1,5 +1,5 @@
 {
-  "contentDigest": "cd2ab230a33821fa9754e9c259c18b3faf70cf26261763da501374c943b805a5",
+  "contentDigest": "d7474fca76e0b4c32d9784d69b7f3c248b31333e69ce5564c348af24ce03ec75",
   "files": [
     {
       "mode": "100644",
@@ -39,7 +39,7 @@
     {
       "mode": "100644",
       "path": "PUBLIC-SOURCE.json",
-      "sha256": "503579470c61f71411c8dbe51ed6ada8fe645ee6cc9e475e6cf98948c67b0ca2"
+      "sha256": "e90d3aa465917a3dff0167c92997d41bc14c0abfe58e9bf2a93c4c4c8febb955"
     },
     {
       "mode": "100644",
@@ -60,6 +60,11 @@
       "mode": "100644",
       "path": "dashboard/public/account-menu.js",
       "sha256": "2ede8cd33b6566be5bf184be6e8e4c804cb536bc6bec3f1e59faf24444da6836"
+    },
+    {
+      "mode": "100644",
+      "path": "dashboard/public/agent-controls.js",
+      "sha256": "5d8c15879ae2e87747974a0663e81121cf98615f0cfeaee443d88ab86c4f5835"
     },
     {
       "mode": "100644",
@@ -109,7 +114,7 @@
     {
       "mode": "100644",
       "path": "dashboard/public/chat-surface.css",
-      "sha256": "d28ccc87b8e0a263929bd4f27650b56701cc9c1213ee7b021b249b118eece0db"
+      "sha256": "f1ed33e9c6d30c78c957d6e8b1b6fcd25afe1449c0a1ba0eb9c182ff2faaef40"
     },
     {
       "mode": "100644",
@@ -564,7 +569,7 @@
     {
       "mode": "100644",
       "path": "dashboard/public/workspace-client.js",
-      "sha256": "d6e692ed6f485e077da88e5964f19901f4496916646570fa375ad2826f0cad94"
+      "sha256": "8af11886c43e745206131cddb8f16a6ba057049ff3ff11c2b046792ff4c3755f"
     },
     {
       "mode": "100644",
@@ -653,6 +658,11 @@
     },
     {
       "mode": "100644",
+      "path": "docs/ci-targeted-checks.md",
+      "sha256": "49bc888207fd845a0a2f94e045cf736b08257440222e8765f732b9b4a3af18a0"
+    },
+    {
+      "mode": "100644",
       "path": "hermes-adapter/gateway.mjs",
       "sha256": "7edf119d2e9466201af01eead494ef01d2d902ae05b5030211e6be43fa45d381"
     },
@@ -664,12 +674,12 @@
     {
       "mode": "100644",
       "path": "hermes-adapter/projection.mjs",
-      "sha256": "a2f84f24310d7afdcaa91cbb73f239395b3147f5e6285ad8bb9674607fcc8fa8"
+      "sha256": "37af05af8bfaefd57fb980de5efc53704e33b0d654877de5073f54b438b44960"
     },
     {
       "mode": "100644",
       "path": "hermes-adapter/relay.mjs",
-      "sha256": "4217c352cb03b4aa1ba74c1d242d66d07005cc0d3d3b96fc4772726ec139fdda"
+      "sha256": "431d84ba1940d15905d4785e828f61a978662bfab49962cf597af0b228ee9e6c"
     },
     {
       "mode": "100644",
@@ -704,7 +714,7 @@
     {
       "mode": "100644",
       "path": "package.json",
-      "sha256": "de0af5a23a83ebac799bcc6da670ddb265a0064cde85c6b4371a570201670813"
+      "sha256": "d7d7c6d7afaf6a3b46aa9ec99857f5ecec6d80fe0afada8dad610458228e677a"
     },
     {
       "mode": "100644",
@@ -820,6 +830,11 @@
       "mode": "100644",
       "path": "scripts/build.mjs",
       "sha256": "d76939c9b98d43aecde3f898cd13f80ab375dffcb44982978916796068c63b6b"
+    },
+    {
+      "mode": "100644",
+      "path": "scripts/ci-scope.mjs",
+      "sha256": "ca433f558df841cb4de50e40381b371106b7525cff14f890c74a6109c12974da"
     },
     {
       "mode": "100644",
@@ -958,6 +973,11 @@
     },
     {
       "mode": "100644",
+      "path": "test/ci-scope.test.mjs",
+      "sha256": "507528778a8557f358309bd2cbf5c14f6532234407bb46d698bcfe71dfd655e9"
+    },
+    {
+      "mode": "100644",
       "path": "test/ci-test-dependencies.test.mjs",
       "sha256": "aabfc742ea6837ee53463c4e62cbd15ba5d8339d7562523b5f28e78d70999f1d"
     },
@@ -1044,7 +1064,7 @@
     {
       "mode": "100644",
       "path": "test/draft-follows-chat.browser.mjs",
-      "sha256": "1c4e832720ce9c61d7d6b0307a9446ffa76c0bdf4b5cbd3b88dcdc80c8c6ca35"
+      "sha256": "e9ed51af8543d58266d86382ffe4d88fa78bd1db5ed4df753f0c2428e147c5d1"
     },
     {
       "mode": "100644",
@@ -1074,7 +1094,7 @@
     {
       "mode": "100644",
       "path": "test/hayate-agent-new-chat.browser.mjs",
-      "sha256": "547b6c70bfe4d2227b59fcdc6175cec0d99b18356f29e5e6d6e9e349bb12bd87"
+      "sha256": "1317c8eb728a115db0d915a6718ea4c4e64414c0acbc5f366b9fd06342f2c8a9"
     },
     {
       "mode": "100644",
@@ -1114,7 +1134,7 @@
     {
       "mode": "100644",
       "path": "test/hermes-relay.test.mjs",
-      "sha256": "b9b09887f60947359ea2c00350f61c54775e32fd4e8f79bc3cfca2fdfe4bea95"
+      "sha256": "d51c4a8967647f3564da624a8b4ebdca8100daa3e2a4523ffafb59ec3558cb9f"
     },
     {
       "mode": "100644",
@@ -1129,12 +1149,17 @@
     {
       "mode": "100644",
       "path": "test/hermes-runs.test.mjs",
-      "sha256": "45133a92f2d1b1e1cdfac3733529734c9e9cf11e238cf89cde487af106609e29"
+      "sha256": "3206ae026eeb4ac7d14cc94e68d491aad4cedcb85152488cb1d2c3f596588c6e"
     },
     {
       "mode": "100644",
       "path": "test/hermes-service.test.mjs",
       "sha256": "5256f0aa94647902cacc9ad1e217d2c1f49997fcb5ace9e35599ab44b3d89015"
+    },
+    {
+      "mode": "100644",
+      "path": "test/hermes-timestamps.test.mjs",
+      "sha256": "cc071a539ad4a14fc6bb11de55572b41aa7adfeba2a3ce8dcd6bc16085119bbd"
     },
     {
       "mode": "100644",
@@ -1238,6 +1263,11 @@
     },
     {
       "mode": "100644",
+      "path": "test/local-controls.browser.mjs",
+      "sha256": "c01e4770eed87953838d2b36ceba864b2ab71df2d65e3af4215d37b66204caae"
+    },
+    {
+      "mode": "100644",
       "path": "test/local-image-display.browser.mjs",
       "sha256": "3426749f4e827156fd5f151c73ae95a32938b34cce884cb5911582f93bcd6705"
     },
@@ -1324,7 +1354,7 @@
     {
       "mode": "100644",
       "path": "test/new-folder.browser.mjs",
-      "sha256": "544dcd0f077e60a250c4e9d2f8df6797b9f72e3494aa15b2d0af1da17d25d6d4"
+      "sha256": "6df4cfe60778236d086880dffd03aee88a76821b4df543a5dce5b9616bf2d3d6"
     },
     {
       "mode": "100644",
@@ -1424,7 +1454,7 @@
     {
       "mode": "100644",
       "path": "test/pi-main-chat.browser.mjs",
-      "sha256": "13f654e758c636ab4dd1dbc33a52f717493edc6f4d3488caea856d3887813e27"
+      "sha256": "847914884a74e9e9b7c2c8d08224b41619f0a76c46a5c0c7fa383a8c282a49a4"
     },
     {
       "mode": "100644",
@@ -1784,5 +1814,5 @@
   ],
   "historyPolicy": "fresh public snapshot; no private ancestry or source author metadata",
   "schema": 1,
-  "sourceSHA": "bdc47b3816ae97e8423e0f57a59964847c304245"
+  "sourceSHA": "5a234a46dea8c0a6608bf74316e2c0319851d6ce"
 }
