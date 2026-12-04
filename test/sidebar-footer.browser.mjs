@@ -25,24 +25,29 @@ const origin = `http://127.0.0.1:${port}`;
 const dashboard = await createDashboard({ origin, upstream: `http://127.0.0.1:${backend.address().port}` });
 const browser = await chromium.launch({ headless: true });
 try {
-  for (const width of [1280, 900]) {
+  // Narrow desktop can wrap the controls onto a second flex line. They must
+  // remain right aligned there too, regardless of the runner's installed fonts.
+  for (const width of [1280, 900, 820]) {
     const page = await browser.newPage({ viewport: { width, height: 900 } });
     await page.goto(origin); await page.waitForSelector('#account-menu'); await page.waitForSelector('.workspace-stream-row');
     const result = await page.evaluate(() => {
       const tree = document.querySelector('aside nav.workspace-tree'), aside = document.querySelector('aside');
       const profile = document.querySelector('.workspace-screen > header #account-menu');
       const box = profile.getBoundingClientRect(), header = document.querySelector('.workspace-screen > header').getBoundingClientRect();
+      const geometry = { profile: box.toJSON(), header: header.toJSON() };
       return {
         treeScrollsSideways: tree.scrollWidth > tree.clientWidth,
         asideScrollsSideways: aside.scrollWidth > aside.clientWidth,
         treeOverflowX: getComputedStyle(tree).overflowX,
         sidebarHasNoAccountButtons: !aside.querySelector('#sign-out, #account-settings, #account-actions'),
         profileInHeaderRight: box.right <= header.right && box.right > header.right - 140 && box.height <= 40,
+        geometry,
         profileLabel: profile.getAttribute('aria-label'),
         rowButtonsInsideTree: [...tree.querySelectorAll('.workspace-stream-row > button')].every(b => b.getBoundingClientRect().right <= tree.getBoundingClientRect().right + 0.5),
       };
     });
-    assert.deepEqual(result, { treeScrollsSideways: false, asideScrollsSideways: false, treeOverflowX: 'hidden', sidebarHasNoAccountButtons: true, profileInHeaderRight: true, profileLabel: 'Account', rowButtonsInsideTree: true }, `${width}px: ${JSON.stringify(result)}`);
+    const geometry = result.geometry; delete result.geometry;
+    assert.deepEqual(result, { treeScrollsSideways: false, asideScrollsSideways: false, treeOverflowX: 'hidden', sidebarHasNoAccountButtons: true, profileInHeaderRight: true, profileLabel: 'Account', rowButtonsInsideTree: true }, `${width}px: ${JSON.stringify({ ...result, geometry })}`);
     await page.locator('#account-menu').click();
     assert.deepEqual(await page.getByRole('menuitem').allTextContents(), ['Account settings', 'Sign out']);
     await page.waitForTimeout(300); // Base UI positions the popup after its first frame

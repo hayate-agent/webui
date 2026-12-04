@@ -34,6 +34,12 @@ test('installed PI supports native RPC state and entry snapshots', { skip: !proc
   await worker.command('prompt', { message: 'Persist this isolated conversation' });
   await settled;
   const persisted = await worker.command('get_state');
+  const allEntries = await worker.command('get_entries');
+  assert.ok(allEntries.entries.length > 1, 'real PI persisted entries');
+  const cursor = allEntries.entries.at(-1).id;
+  const tail = await worker.command('get_entries', { since: cursor });
+  assert.deepEqual(tail.entries, [], 'cursor at persisted tail returns no entries');
+  assert.equal(tail.leafId, allEntries.leafId, 'bounded response retains active leaf');
   assert.ok((await readFile(persisted.sessionFile, 'utf8')).includes('Persisted handoff answer'));
   const originalBytes = await readFile(persisted.sessionFile, 'utf8');
   fork = launch(['--fork', persisted.sessionFile]);
@@ -58,7 +64,7 @@ test('installed PI supports native RPC state and entry snapshots', { skip: !proc
   const history = await resumed.command('get_messages');
   assert.ok(history.messages.some(message => message.role === 'assistant' && message.content.some(block => block.text === 'Persisted handoff answer')));
   const managed = [];
-  adapter = await createPiService({ directory: path.join(temp, 'runtime'), roots: [temp], makeRpc: options => {
+  adapter = await createPiService({ directory: path.join(temp, 'runtime'), roots: [temp], sessionRoots: [path.join(temp, 'sessions')], makeRpc: options => {
     const owner = launch(options.forkFrom ? ['--fork', options.forkFrom] : []); managed.push(owner); return owner;
   } });
   const origin = `http://127.0.0.1:${adapter.server.address().port}`;
@@ -85,7 +91,9 @@ test('installed PI supports native RPC state and entry snapshots', { skip: !proc
   const sourceBefore = await readFile(sourceFile, 'utf8');
   const forkResponse = await post(`/api/pi/sessions/${source.id}/fork`, {}); assert.equal(forkResponse.status, 201);
   const httpFork = await forkResponse.json(); assert.notEqual(httpFork.id, source.id);
-  const forkSnapshot = await (await fetch(`${origin}/api/pi/sessions/${httpFork.id}`)).json();
+  const forkSnapshotResponse = await fetch(`${origin}/api/pi/sessions/${httpFork.id}`);
+  const forkSnapshot = await forkSnapshotResponse.json();
+  assert.equal(forkSnapshotResponse.status, 200, JSON.stringify(forkSnapshot));
   assert.ok(forkSnapshot.messages.some(message => message.text === 'HTTP source history'));
   const managedFork = managed[1];
   const httpSettled = new Promise(resolve => { const observe = event => { if (event.type === 'agent_settled') { managedFork.off('event', observe); resolve(); } }; managedFork.on('event', observe); });

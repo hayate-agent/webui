@@ -2,6 +2,7 @@ import { isOpenUIFence, mountOpenUIBlock } from './openui-block.js';
 import { confirmDashboardWrite } from './ui/dashboard/confirm.jsx';
 import { mountBeautifulCode } from './ui/beautiful-code.jsx';
 import { mountShell } from './ui/shell.jsx';
+import { mountTooltips } from './tooltip.js';
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
 import { mountWorkspace } from './workspace-client.js';
@@ -18,6 +19,7 @@ import { createVersionWatch } from './version-watch.js';
 createViewportFit();
 
 mountShell();
+mountTooltips();
 const $ = id => document.getElementById(id);
 const view = $('conversation');
 let selected;

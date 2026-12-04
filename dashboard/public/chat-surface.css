@@ -3,7 +3,7 @@ body .workspace-screen>header{display:flex!important;flex-wrap:wrap;align-items:
 .chat-heading-identity{flex:1 1 180px;min-width:0;max-width:100%}
 body .chat-heading-identity h1{margin:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 body .chat-heading-identity .workspace-context{margin:5px 0 0;font-size:11px;color:var(--muted)}
-.chat-heading-controls{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex:0 1 auto;min-width:0;max-width:100%}
+.chat-heading-controls{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex:0 1 auto;min-width:0;max-width:100%;margin-left:auto}
 body .chat-heading-controls .agent-picker{width:150px;max-width:150px;flex:0 1 150px;min-width:0}
 body .chat-heading-controls select{width:100%;max-width:150px}
 body .chat-heading-controls>button{flex:0 0 32px;width:32px;padding:4px}
@@ -136,3 +136,52 @@ body .workspace-content .message-action svg{flex:none;width:14px;height:14px}
 body .workspace-content .ui-chat-message.command-notice{background:transparent;border:0;border-left:2px dashed var(--line);border-radius:0;box-shadow:none;padding:2px 0 2px 10px}
 body .workspace-content .tui-notice{margin:0;font-style:italic;color:var(--muted);white-space:pre-wrap;overflow-wrap:anywhere}
 body .workspace-content .tui-notice-mark{display:block;margin:0 0 2px;font:600 10.5px/1.3 ui-monospace,SFMono-Regular,Menlo,monospace;font-style:normal;letter-spacing:.06em;text-transform:uppercase}
+
+/* Bubbles: my messages right, the agent's left, each as a rounded bubble of the existing palette. The action bar sits BESIDE the bubble
+   (left of mine, right of the agent's) on wide screens; on narrow ones it stays on the corner. Emojis hang on the bubble's upper edge. */
+body .workspace-content .ui-chat-message.user,body .workspace-content .message.user.pending-receipt{width:fit-content;max-width:min(82%,640px);margin:18px 0 14px auto;padding:9px 16px;border-radius:18px 18px 4px 18px}
+body .workspace-content .ui-chat-message.assistant.bubble{width:fit-content;max-width:min(92%,720px);margin:0 0 14px;padding:9px 16px;border-radius:18px 18px 18px 4px;background:color-mix(in srgb,var(--text) 7%,transparent)}
+body .workspace-content .ui-chat-message.assistant.bubble .body>:first-child{margin-top:0}
+body .workspace-content .ui-chat-message.assistant.bubble .body>:last-child{margin-bottom:0}
+body .workspace-content .ui-chat-message.has-reactions{margin-top:22px}
+body .workspace-content .ui-chat-message.user .tui-time,body .workspace-content .ui-chat-message.bubble .tui-time{text-align:right}
+@media(min-width:761px){
+  body .workspace-content .ui-chat-message.bubble>.message-actions,body .workspace-content .ui-chat-message.user>.message-actions{top:auto;bottom:0;transform:none}
+  body .workspace-content .ui-chat-message.user>.message-actions{right:calc(100% + 6px)}
+  body .workspace-content .ui-chat-message.assistant.bubble>.message-actions{right:auto;left:calc(100% + 6px)}
+  /* the gap between bubble and bar still counts as hovering the message */
+  body .workspace-content .message-actions::before{content:"";position:absolute;inset:-6px -10px;z-index:-1}
+}
+body .workspace-content .message-reactions{position:absolute;top:-14px;display:flex;gap:2px;z-index:1}
+body .workspace-content .ui-chat-message.assistant .message-reactions{right:12px}
+body .workspace-content .ui-chat-message.user .message-reactions{left:12px}
+body .workspace-content .message-reaction{display:inline-flex;align-items:center;justify-content:center;min-width:26px;height:26px;padding:0 5px;margin:0;border:2px solid var(--panel);border-radius:13px;background:color-mix(in srgb,var(--accent) 55%,var(--bg));font:14px/1 system-ui,sans-serif;color:var(--text);cursor:pointer}
+body .workspace-content span.message-reaction{cursor:default}
+body .workspace-content button.message-reaction:hover{background:color-mix(in srgb,var(--accent) 75%,var(--bg))}
+body .workspace-content .message-reaction:focus-visible,body .workspace-content .reaction-choice:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+body .workspace-content .reaction-picker{position:absolute;top:calc(100% + 4px);z-index:5;display:flex;gap:2px;padding:3px;border:1px solid var(--line);border-radius:999px;background:var(--panel);box-shadow:0 6px 24px #00000026}
+body .workspace-content .ui-chat-message.assistant .reaction-picker{left:0}
+body .workspace-content .ui-chat-message.user .reaction-picker{right:0}
+/* Wide screens: the picker opens right at the action bar (the same side of the bubble, directly above the bar), never below the bubble at the edge of the screen. */
+@media(min-width:761px){
+  body .workspace-content .ui-chat-message.bubble>.reaction-picker,body .workspace-content .ui-chat-message.user>.reaction-picker{top:auto;bottom:38px}
+  body .workspace-content .ui-chat-message.user>.reaction-picker{left:auto;right:calc(100% + 6px)}
+  body .workspace-content .ui-chat-message.assistant.bubble>.reaction-picker{right:auto;left:calc(100% + 6px)}
+}
+body .workspace-content .reaction-choice{width:34px;height:34px;min-width:0;padding:0;margin:0;border:0;border-radius:50%;background:transparent;font:18px/1 system-ui,sans-serif;cursor:pointer;transition:background-color .12s ease-out,transform .12s ease-out}
+body .workspace-content .reaction-choice:hover{background:var(--user);transform:scale(1.12)}
+body .workspace-content .reaction-choice[aria-checked="true"]{background:color-mix(in srgb,var(--accent) 35%,transparent)}
+@media(prefers-reduced-motion:reduce){body .workspace-content .reaction-choice{transition:none}}
+
+/* Reply: the message being answered is a set-off bar above the field (not text inside it); in a sent message it is the same bar above the text. */
+.ui-reply-bar{display:flex;align-items:flex-start;gap:8px;margin:0 0 10px;padding:8px 8px 8px 12px;border-left:3px solid var(--accent);border-radius:6px 10px 10px 6px;background:color-mix(in srgb,var(--text) 6%,transparent)}
+.ui-reply-bar[hidden]{display:none}
+.ui-reply-bar-body{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:2px}
+.ui-reply-bar-label{font-size:11px;font-weight:600;letter-spacing:.02em;color:var(--accent)}
+.ui-reply-bar-text{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;line-height:1.45;color:var(--muted);cursor:pointer}
+.ui-reply-bar[data-open="true"] .ui-reply-bar-text{display:block;-webkit-line-clamp:unset;max-height:40vh;overflow:auto;cursor:pointer}
+.ui-reply-bar>button{flex:none;width:28px;height:28px;min-height:0;padding:0}
+body .workspace-content .message-quote{all:unset;box-sizing:border-box;display:block;width:100%;margin:0 0 6px;padding:5px 10px;border-left:3px solid var(--accent);border-radius:4px 8px 8px 4px;background:color-mix(in srgb,var(--text) 9%,transparent);cursor:pointer}
+body .workspace-content .message-quote:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+body .workspace-content .message-quote-text{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;line-height:1.45;color:var(--muted)}
+body .workspace-content .message-quote[aria-expanded="true"] .message-quote-text{display:block;-webkit-line-clamp:unset}

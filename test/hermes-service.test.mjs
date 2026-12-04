@@ -33,6 +33,35 @@ async function fixture(t) {
  t.after(async () => { await service.stop(); await rm(home, { recursive: true, force: true }); });
  return { home, root, gateway, service, directory };
 }
+test('canonical reactions are connector metadata, shared history refused, and wake uses ordinary admission only', async t => {
+ const {service,gateway,root}=await fixture(t);const ask=(cap,input)=>service.dispatch(cap,input,randomUUID());
+ await ask('messages',{action:'sessions',operation:'set',sessionId:'session',status:'active'});
+ await assert.rejects(ask('messages',{action:'react',streamId:'session',messageId:'3',emoji:'👍'}));
+ const {id}=await ask('streams',{action:'create',cwd:root,idempotencyKey:randomUUID()});
+ const react=(emoji)=>ask('messages',{action:'react',streamId:id,messageId:'3',emoji});
+ assert.equal((await react('👍')).woke,false);
+ await assert.rejects(react('🤔'),'busy native session cannot be woken');
+ gateway.snapshot.running=false;
+ assert.equal((await react('🤔')).woke,true);
+ assert.equal((await react('🤔')).changed,false);
+ const page=await ask('messages',{action:'read',streamId:id});
+ assert.deepEqual(page.messages.find(m=>m.id==='3').reactions.map(r=>r.emoji),['👍','🤔']);
+ const calls=gateway.calls.filter(c=>c.method==='prompt.submit');assert.equal(calls.length,1);
+ assert.equal(calls[0].params.queued,false);assert.match(calls[0].params.text,/Result/);
+ assert.equal(gateway.calls.some(c=>['message.react','session.steer','session.interrupt'].includes(c.method)),false);
+});
+test('canonical reaction rechecks native busy state immediately before admission', async t => {
+ const {service,gateway,root}=await fixture(t);const ask=(cap,input)=>service.dispatch(cap,input,randomUUID());
+ const {id}=await ask('streams',{action:'create',cwd:root,idempotencyKey:randomUUID()});
+ const request=gateway.request.bind(gateway);let checks=0;
+ gateway.request=async(method,params)=>{
+  if(method==='session.resume'){checks++;return {...gateway.snapshot,session_id:id,running:checks>1};}
+  return request(method,params);
+ };
+ const result=await ask('messages',{action:'react',streamId:id,messageId:'3',emoji:'🤔'});
+ assert.equal(result.deliveryUnknown,true);assert.equal(checks,2);
+ assert.equal(gateway.calls.some(c=>c.method==='prompt.submit'),false,'racing native turn never gets a queued reaction');
+});
 test('Hermes explicit selection, quiet bounded history, real todo/tool/subagent board and scoped generation controls', async t => {
  const { service, gateway } = await fixture(t);
  const ask = (capability, input, key = randomUUID()) => service.dispatch(capability, input, key);

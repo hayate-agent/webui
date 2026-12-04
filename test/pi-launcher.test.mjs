@@ -14,7 +14,7 @@ test('unified local launcher serves built UI and both fixed backends then closes
  try {
   await assert.rejects(startLocal({}), /HAYATE_AGENT_URL/);
   await assert.rejects(startLocal({ HAYATE_AGENT_URL: 'http://127.0.0.1:1' }), /PI_WEBUI_ROOTS/);
-  local = await startLocal({ HAYATE_AGENT_URL: `http://127.0.0.1:${backend.address().port}`, PI_WEBUI_ROOTS: temp, PI_WEBUI_BRIDGE_DIR: path.join(temp, 'bridge'), HAYATE_DASHBOARD_PORT: String(port) });
+  local = await startLocal({ HAYATE_AGENT_URL: `http://127.0.0.1:${backend.address().port}`, PI_WEBUI_ROOTS: temp, PI_WEBUI_SESSION_ROOTS: temp, PI_WEBUI_BRIDGE_DIR: path.join(temp, 'bridge'), HAYATE_DASHBOARD_PORT: String(port) });
   assert.equal((await fetch(local.origin)).status, 200);
   assert.equal((await (await fetch(local.origin + '/api/state')).json()).backend, 'hayate');
   assert.deepEqual((await (await fetch(local.origin + '/api/pi/sessions')).json()).sessions, []);

@@ -3,8 +3,9 @@ import path from 'node:path';
 import { createEventLog } from '../pi-adapter/event-log.mjs';
 import { connectorState, operationJournal, ID, UUID } from './state.mjs';
 import { createProjection, dialogs, message } from './projection.mjs';
+import { createReactions } from './reactions.mjs';
 
-export const FEATURES = ['working-directory-v1', 'turn-control-v1', 'generation-control-v1', 'standalone-chats', 'idempotent-stream-create', 'session-bindings-v1', 'dialog-answer-v1', 'work-list-v1', 'work-step-v1'];
+export const FEATURES = ['working-directory-v1', 'turn-control-v1', 'generation-control-v1', 'standalone-chats', 'reactions-v1', 'idempotent-stream-create', 'session-bindings-v1', 'dialog-answer-v1', 'work-list-v1', 'work-step-v1'];
 const deny = () => { throw Error('Hermes request refused'); };
 const bounded = value => { if (Buffer.byteLength(JSON.stringify(value)) > 220000) throw Error('Hermes response exceeds relay budget'); return value; };
 export const contains = (root, candidate) => { const relative = path.relative(root, candidate); return relative === '' || !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep); };
@@ -15,6 +16,8 @@ export async function createHermesService({ gateway, directory, roots, sharedSes
  for (const root of allowedRoots) if (!(await stat(root)).isDirectory()) throw Error('Hermes root must be a directory');
  const bindings = await connectorState(directory), journal = await operationJournal(directory);
  const log = createEventLog(), projection = createProjection(log), attached = new Map(), repairs = new Map();
+ const sendLocks = new Map();
+ const sendExclusive = (id, fn) => { const task = (sendLocks.get(id) ?? Promise.resolve()).then(fn); const tail = task.catch(() => {}); sendLocks.set(id, tail); void tail.then(() => { if (sendLocks.get(id) === tail) sendLocks.delete(id); }); return task; };
  const shared = new Set(sharedSessions); let stopped = false;
  const safeDirectory = async value => { if (typeof value !== 'string' || value.length > 1024 || !path.isAbsolute(value)) return deny(); const canonical = await realpath(value); if (!allowedRoots.some(root => contains(root, canonical)) || !(await stat(canonical)).isDirectory()) return deny(); return canonical; };
  const selected = id => Object.hasOwn(bindings.sessions, id) && bindings.sessions[id].status === 'active';
@@ -78,6 +81,20 @@ export async function createHermesService({ gateway, directory, roots, sharedSes
   }
   return { messages, before: result.next_cursor ?? undefined, historyReset: result.reset === true };
  }
+ const reactionReady = async id => { const snapshot = await request('session.resume', { session_id: id, omit_messages: true }); if (snapshot.session_id !== id || snapshot.running || snapshot.pending?.some(row => ['unknown', 'started'].includes(row.status))) deny(); };
+ const reactions = await createReactions({ directory, log, journal,
+  writable: id => selected(id) && !shared.has(id), page: transcript, ready: reactionReady,
+  wake: (id, text, key) => sendExclusive(id, async () => {
+   // Recheck under the SAME admission lock as normal sends. Never queue a
+   // reaction behind a newly admitted manual turn or replay an uncertain ACK.
+   await reactionReady(id);
+   return journal.run(key, { action: 'reaction-wake', id, text }, async () => {
+    const receipt = await request('prompt.submit', { session_id: id, text, submission_id: key, queued: false });
+    if (receipt.ref?.session_id !== id) deny();
+    return { accepted: true };
+   });
+  }),
+ });
  async function dispatch(capability, input, operationId) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) deny();
   if (capability === 'projects' && ['list', 'resolve'].includes(input.action)) return input.action === 'list' ? { projects: [], features: FEATURES } : { projectId: null, features: FEATURES };
@@ -114,7 +131,7 @@ export async function createHermesService({ gateway, directory, roots, sharedSes
   if (input.action === 'sessions') {
    if (input.operation === 'list') return { sessions: await listing() };
    if (!authorized(input.sessionId)) deny();
-   if (input.operation === 'preview') return { messages: (await transcript(input.sessionId)).messages.slice(-3) };
+   if (input.operation === 'preview') return { messages: (await transcript(input.sessionId)).messages.slice(-3).map(row => reactions.overlay(input.sessionId, row)) };
    if (input.operation === 'set') {
     await bindings.select(input.sessionId, input.status);
     if (input.status !== 'active') { attached.delete(input.sessionId); await request('session.detach', { session_id: input.sessionId }).catch(() => {}); }
@@ -123,6 +140,7 @@ export async function createHermesService({ gateway, directory, roots, sharedSes
    deny();
   }
   const id = input.streamId; requireSelected(id);
+  if (input.action === 'react') return reactions.react(id, input, operationId);
   if (input.action === 'changes') { if (!Number.isSafeInteger(input.since) || input.since < 0) deny(); return log.since(id, input.since, { epoch: input.epoch }); }
   if (input.action === 'read') {
    await attach(id);
@@ -131,6 +149,7 @@ export async function createHermesService({ gateway, directory, roots, sharedSes
    const value = projection.get(id), snapshot = structuredClone(value.snapshot), stream = log.head(id);
    const liveText = value.liveText, liveThinking = value.thinking, executions = [...value.tools.values()].map(({ input, output, ...tool }) => tool);
    const page = await transcript(id, input.before);
+   page.messages = page.messages.map(row => reactions.overlay(id, row));
    return bounded({ id, title: snapshot.info?.title ?? 'Hermes session', projectId: null, ...page, controlRef: snapshot.execution_generation, busy: snapshot.running === true, busyUnknown: snapshot.pending?.some(p => p.status === 'unknown') === true,
     liveText, liveThinking, dialogs: dialogs(snapshot), stream, activity: snapshot.running ? { text: liveText, thinking: liveThinking, executions, tools: {} } : null });
   }
@@ -150,7 +169,7 @@ export async function createHermesService({ gateway, directory, roots, sharedSes
    const intent = JSON.parse(entry.fingerprint);
    return { status: intent.action === 'send' && intent.id === id && entry.result?.accepted ? 'accepted' : 'unknown' };
   }
-  if (input.action === 'send') {
+  if (input.action === 'send') return sendExclusive(id, async () => {
    if (!UUID.test(input.id ?? '') || typeof input.text !== 'string' || !input.text.trim() || input.text.length > 32000 || input.attachments?.length || input.mode && !['steer', 'followUp'].includes(input.mode)) deny();
    await attach(id); const snapshot = projection.get(id).snapshot;
    const prior = await journal.lookup(input.id);
@@ -165,7 +184,7 @@ export async function createHermesService({ gateway, directory, roots, sharedSes
     if (!steer && receipt.ref?.session_id !== id) throw Error('Hermes admission session mismatch');
     return { accepted: true, ...(receipt.admission_id ? { admissionId: receipt.admission_id } : {}) };
    }, { retryPending: !steer });
-  }
+  });
   if (input.action === 'stop') {
    await attach(id); const snapshot = projection.get(id).snapshot;
    if (!Number.isInteger(input.controlRef) || !UUID.test(operationId ?? '')) deny();
@@ -187,6 +206,6 @@ export async function createHermesService({ gateway, directory, roots, sharedSes
  return {
   features: FEATURES, log, projection,
   async dispatch(capability, input, operationId) { await profileValidation; if (validatedProfile !== gateway.profileId) throw Error('Hermes profile not validated'); return bounded(await dispatch(capability, input, operationId)); },
-  async stop() { stopped = true; gateway.off('event', onEvent); gateway.off('ready', ready); gateway.off('disconnected', disconnected); await gateway.stop(); },
+  async stop() { stopped = true; await reactions.stop(); gateway.off('event', onEvent); gateway.off('ready', ready); gateway.off('disconnected', disconnected); await gateway.stop(); },
  };
 }

@@ -45,6 +45,12 @@ const reserve = createServer(); await new Promise(resolve => reserve.listen(0, '
 const origin = `http://127.0.0.1:${port}`;
 const dashboard = await createDashboard({ origin, upstream: `http://127.0.0.1:${backend.address().port}` });
 const browser = await chromium.launch({ headless: true });
+// A request observed by the fake backend is not yet a settled browser submission.
+// Finish successful scenarios before clearing calls or arming the next failure.
+const delivered = page => page.waitForFunction(() =>
+ document.querySelector('.bui-composer textarea')?.value === '' &&
+ JSON.parse(sessionStorage.getItem('workspace.pending') ?? '[]').length === 0,
+ null, { timeout: 8000 });
 const start = async (page, name) => {
  await page.goto(origin);
  await page.getByRole('button', { name: '＋ New chat', exact: true }).click();
@@ -78,6 +84,7 @@ try {
  await page.getByRole('button', { name: 'Send ↑', exact: true }).click();
  for (let i = 0; i < 40 && !calls.some(c => c.agent === 'akira' && c.action === 'send' && c.text === 'Noch was'); i++) await new Promise(resolve => setTimeout(resolve, 100));
  assert.equal(calls.find(c => c.agent === 'akira' && c.action === 'send' && c.text === 'Noch was')?.mode, 'steer', 'the delivery mode is sent');
+ await delivered(page);
  assert.ok(!calls.some(c => String(c.route ?? '').startsWith('/api/pi/')), 'nothing is requested from /api/pi/*');
 
  // 2) The folder is optional: sending WITHOUT a choice opens no dialog and sends no cwd (the agent uses its own cwd).
@@ -90,6 +97,7 @@ try {
  assert.ok(calls.some(c => c.agent === 'akira' && c.action === 'create'), 'the chat is created right away');
  assert.equal(calls.find(c => c.agent === 'akira' && c.action === 'create')?.cwd, undefined, 'no choice: no cwd is sent');
  assert.ok(!calls.some(c => c.agent === 'akira' && c.action === 'directories'), 'folders are not even listed without a choice');
+ await delivered(page);
 
  // 2a) Retry after a failed create with a DIFFERENT folder: the shown choice is sent, as a new submission
  //     (own creation key), never the earlier folder.
@@ -111,6 +119,7 @@ try {
  const [failed, retried] = calls.filter(c => c.agent === 'akira' && c.action === 'create');
  assert.equal(failed?.cwd, '/work/sub'); assert.equal(retried?.cwd, '/work', 'the retry sends the folder now shown');
  assert.notEqual(retried?.idempotencyKey, failed?.idempotencyKey, 'a different folder is a new submission, not a replay');
+ await delivered(page);
 
  // 2a') Chat created, first message failed: the unchanged retry stays the SAME submission — same creation
  //      key and folder, so the already created chat is reused, never a second one in another folder.
@@ -130,6 +139,7 @@ try {
  assert.ok(creates.every(c => c.cwd === '/work/sub' && c.idempotencyKey === creates[0].idempotencyKey), 'every create of this submission is the same idempotent creation in the chosen folder');
  const sends = calls.filter(c => c.agent === 'akira' && c.action === 'send');
  assert.equal(sends.length, 2); assert.equal(sends[1].id, sends[0].id, 'the retry is the same message, not a new one');
+ await delivered(page);
 
  // 2a'') Reload while the create is unconfirmed: the pending submission's folder is shown again and an unchanged
  //       retry is the same submission (same creation key, same folder) — no duplicate chat.

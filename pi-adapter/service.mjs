@@ -15,6 +15,7 @@ import { createToolRun, stepFromRecords } from './tool-run.mjs';
 import { choices as modelChoices, currentChoice, checkChoice } from './model-choice.mjs';
 import { historyPage, historyOutline, historyAround, fitMessage, imageChunk, imageSummaries, quiet } from './history-page.mjs';
 import { createEventLog, createPiEventNormalizer } from './event-log.mjs';
+import { createPiReactions } from './reactions.mjs';
 
 export function projectEntries(entries, leafId) {
   const byId = new Map(entries.map(entry => [entry.id, entry]));
@@ -41,10 +42,11 @@ export async function createPiService({ directory, roots, port = 0, executable =
   if (!roots?.length) throw Error('Explicit workspace roots required');
   const allowed = await Promise.all(roots.map(root => realpath(root)));
   const media = createMediaStore();
-  const catalog = new SessionCatalog(sessionRoots);
-  // Legacy configurations predate sessionRoots. Read only PI's standard
-  // same-user history location; never fall back to unbounded owner snapshots.
-  const nativeHistory = new NativeHistoryReader(sessionRoots.length ? sessionRoots : [path.join(homedir(), '.pi', 'agent', 'sessions')]);
+  // Legacy configurations predate sessionRoots. Both readers must use the same
+  // standard history root, otherwise live RPC owners can never find their files.
+  const historyRoots = sessionRoots.length ? sessionRoots : [path.join(homedir(), '.pi', 'agent', 'sessions')];
+  const catalog = new SessionCatalog(historyRoots);
+  const nativeHistory = new NativeHistoryReader(historyRoots);
   await catalog.refresh();
   const owners = await createOwnerServer(directory), workers = new Map(), streams = new Set();
   let pendingCreations = 0, stopping = false;
@@ -54,6 +56,7 @@ export async function createPiService({ directory, roots, port = 0, executable =
   // Extension point: `sinks` observe every stream envelope (auditing, forwarding).
   const log = createEventLog({ sinks });
   const normalizer = createPiEventNormalizer(log, { flushMs: 100 });
+  let reactions;   // created below, once `remotePage` exists
   const toolRun = createToolRun();   // tool calls of the current/last turn, for the Agents panel
   const recordEvent = ({ sessionId, event }) => {
     toolRun.note(sessionId, event);
@@ -117,8 +120,43 @@ export async function createPiService({ directory, roots, port = 0, executable =
   // Forking needs two facts: is the session busy, and which file is it. A native owner answers that with one small page;
   // the complete branch of a large session (megabytes) timed out and made PI drop the connection, so the session vanished
   // from the list for a moment and every request in between failed.
+  async function workerSnapshot(id, worker) {
+    // Avoid get_entries on the bounded RPC pipe; read the validated session file instead.
+    let saved = catalog.list().find(item => item.nativeId === id);
+    if (!saved) { await catalog.refresh(); saved = catalog.list().find(item => item.nativeId === id); }
+    // A brand-new worker may not have written its session file yet. Its
+    // initial snapshot was captured before the worker became addressable;
+    // any subsequent prompt invalidates it synchronously.
+    if (!saved && worker.initialSnapshot) {
+      const initialSnapshot = worker.initialSnapshot;
+      const state = await worker.command('get_state');
+      if (worker.initialSnapshot !== initialSnapshot) throw Error('Session history changed; reload conversation');
+      return { ...initialSnapshot, readOnly: false, currentState: state };
+    }
+    if (!saved) throw Error('Session history unavailable');
+    worker.initialSnapshot = undefined;
+    const state = await worker.command('get_state');
+    const history = { ...await catalog.snapshot(saved.id, { liveWorker: true }) };
+    // The active leaf can move without appending to disk. Ask for the leaf using
+    // a bounded suffix, rather than assuming the last persisted entry is active.
+    if (history.entries.length) {
+      const tail = await worker.command('get_entries', { since: history.entries.at(-1).id });
+      if (!Array.isArray(tail.entries) || tail.entries.length || (tail.leafId !== null && !history.entries.some(entry => entry.id === tail.leafId))) {
+        throw Error('Session history changed; reload conversation');
+      }
+      history.leafId = tail.leafId;
+    }
+    worker.observedBusy = state.isStreaming || state.isCompacting;
+    worker.busy = worker.observedBusy || !!worker.promptReservation;
+    return { ...history, readOnly: false, busy: worker.busy, sessionFile: state.sessionFile, dialogs: [...worker.dialogs.values()].filter(dialog => !dialog.expiresAt || dialog.expiresAt > Date.now()) };
+  }
   async function forkState(id, worker) {
-    if (worker) return worker.snapshot();
+    if (worker) {
+      const state = await worker.command('get_state');
+      worker.observedBusy = state.isStreaming || state.isCompacting;
+      worker.busy = worker.observedBusy || !!worker.promptReservation;
+      return { busy: worker.busy, sessionFile: state.sessionFile };
+    }
     const owner = owners.list().find(item => item.id === id);
     return owners.command(id, owner?.features?.includes('history-page-v1') ? 'snapshot-page' : 'snapshot', {});
   }
@@ -145,12 +183,27 @@ export async function createPiService({ directory, roots, port = 0, executable =
       }
     }
     else {
-      const snapshot = id.startsWith('disk_') ? await catalog.snapshot(id) : worker ? await worker.snapshot() : await owners.command(id, 'snapshot');
+      const snapshot = id.startsWith('disk_') ? await catalog.snapshot(id) : worker ? await workerSnapshot(id, worker) : await owners.command(id, 'snapshot');
       page = { ...historyPage(snapshot.entries, snapshot.leafId, before), busy: snapshot.busy, readOnly: snapshot.readOnly, dialogs: snapshot.dialogs ?? [] };
+      if (!before && snapshot.currentState && page.usage) {
+        const { model, thinkingLevel } = snapshot.currentState;
+        page.usage = { ...page.usage, provider: model?.provider, model: model?.id, thinkingLevel };
+      }
     }
     const { sessionFile, ...visible } = page;
-    return { ...visible, ...(Array.isArray(page.messages) ? { messages: quiet(page.messages) } : {}), ...(await withContext(id, nativeOwner, page, before)), ...live, stream };
+    return { ...visible, ...(Array.isArray(page.messages) ? { messages: quiet(page.messages).map(message => reactions.overlay(id, message)) } : {}), ...(await withContext(id, nativeOwner, page, before)), ...live, stream };
   }
+  // Emoji reactions (`reactions-v1`): annotations live in this gateway; a non-acknowledging one is delivered as the operator's reply, after the current
+  // turn when the chat is busy (`followUp`), so it never interrupts work.
+  reactions = await createPiReactions({
+    directory, log,
+    page: (id, before) => remotePage(id, before),
+    wake: async (id, text) => {
+      const worker = workers.get(id);
+      if (worker) { worker.initialSnapshot = undefined; return worker.command('prompt', { message: text, streamingBehavior: 'followUp' }); }
+      return owners.command(id, 'prompt', { text, mode: 'followUp' });
+    },
+  });
   // Durable entries become bounded stream events. The agent stays the source
   // of truth: this reads its latest bounded page and emits only what is new.
   // Clients merge by message id, so an overlapping tail is harmless.
@@ -275,15 +328,25 @@ export async function createPiService({ directory, roots, port = 0, executable =
         if (stopping) return json(503, { error: 'PI adapter shutting down' });
         const worker = makeRpc({ cwd, executable });
         children.add(worker); worker.once('exit', () => children.delete(worker));
-        try { await worker.ready(); } catch (error) { await worker.close(); throw error; }
+        let changedDuringCapture = false;
+        const noteCaptureEvent = () => { changedDuringCapture = true; };
+        worker.on('event', noteCaptureEvent);
+        try {
+          await worker.ready();
+          // Only new workers, before any client can issue a prompt. Never use
+          // a full RPC snapshot as a fallback for an existing/resumed session.
+          const initialSnapshot = await worker.snapshot();
+          if (!changedDuringCapture) worker.initialSnapshot = initialSnapshot;
+        } catch (error) { await worker.close(); throw error; }
+        finally { worker.off('event', noteCaptureEvent); }
         if (!worker.id || workers.has(worker.id) || owners.list().some(owner => owner.id === worker.id)) { await worker.close(); throw Error('Duplicate PI owner'); }
         workers.set(worker.id, worker);
-        worker.on('event', event => { recordEvent({ sessionId: worker.id, event }); broadcast({ sessionId: worker.id, event }); });
+        worker.on('event', event => { worker.initialSnapshot = undefined; recordEvent({ sessionId: worker.id, event }); broadcast({ sessionId: worker.id, event }); });
         worker.once('exit', () => { workers.delete(worker.id); broadcast({ type: 'sessions', sessions: list() }); });
         broadcast({ type: 'sessions', sessions: list() }); settle?.(worker.id); return json(201, { id: worker.id });
         } finally { fail?.(Error('not created')); pendingCreations--; }
       }
-      const match = /^\/api\/pi\/sessions\/([a-zA-Z0-9_-]{1,128})(?:\/(prompt|abort|snapshot|dialog|release|rename|fork|media|changes|image|outline|around|work|step|resume|models|model))?$/.exec(url.pathname);
+      const match = /^\/api\/pi\/sessions\/([a-zA-Z0-9_-]{1,128})(?:\/(prompt|abort|snapshot|dialog|release|rename|fork|media|changes|image|outline|around|work|step|resume|models|model|react))?$/.exec(url.pathname);
       if (!match) return json(404, { error: 'Unknown PI route' });
       const [, id, action = 'snapshot'] = match, worker = workers.get(id);
       if (req.method === 'POST' && action === 'media') {
@@ -319,12 +382,12 @@ export async function createPiService({ directory, roots, port = 0, executable =
           if (!worker && nativeOwner?.features.includes('history-outline-v1')) result = await owners.command(id, ask.name, ask.data);
           else {
             // The outline of a chat whose process is an older connector reads the file as a stream (any size); `around` needs the entries.
-            const source = id.startsWith('disk_') ? await catalog.snapshot(id) : worker ? await worker.snapshot() : nativeOwner ? await (action === 'outline' ? nativeHistory.outlineEntries(id, nativeOwner.cwd) : nativeHistory.load(id, nativeOwner.cwd)) : null;
+            const source = id.startsWith('disk_') ? await catalog.snapshot(id) : worker ? await workerSnapshot(id, worker) : nativeOwner ? await (action === 'outline' ? nativeHistory.outlineEntries(id, nativeOwner.cwd) : nativeHistory.load(id, nativeOwner.cwd)) : null;
             if (!source) return json(404, { error: 'Session history unavailable' });
             result = ask.pure(source.entries, source.leafId);
           }
           res.setHeader('Cache-Control', 'private, no-store');
-          return json(200, Array.isArray(result?.messages) ? { ...result, messages: quiet(result.messages) } : result);
+          return json(200, Array.isArray(result?.messages) ? { ...result, messages: quiet(result.messages).map(message => reactions.overlay(id, message)) } : result);
         } catch (error) { return json(error.status ?? 500, { error: error.status ? error.message : 'History unavailable' }); }
       }
       if (req.method === 'GET' && action === 'work') {
@@ -355,14 +418,20 @@ export async function createPiService({ directory, roots, port = 0, executable =
         const { models, current } = await read();
         const checked = checkChoice(models, current, { model: body.model, thinking: body.thinking });
         if (checked.refused) return json(409, { error: 'Model choice refused', code: checked.refused });
-        if (worker) {
-          if (worker.busy) return json(409, { error: 'The session is working: stop it or wait', code: 'busy' });
-          if (checked.model) { const [provider, ...rest] = checked.model.split('/'); await worker.command('set_model', { provider, modelId: rest.join('/') }); }
-          if (checked.thinking) await worker.command('set_thinking_level', { level: checked.thinking });
-          const after = await worker.command('get_state');
-          return json(200, { current: currentChoice(after?.model, after?.thinkingLevel) });
+        if (worker?.busy) return json(409, { error: 'The session is working: stop it or wait', code: 'busy' });
+        try {
+          if (worker) {
+            if (checked.model) { const [provider, ...rest] = checked.model.split('/'); await worker.command('set_model', { provider, modelId: rest.join('/') }); }
+            if (checked.thinking) await worker.command('set_thinking_level', { level: checked.thinking });
+            const after = await worker.command('get_state');
+            return json(200, { current: currentChoice(after?.model, after?.thinkingLevel) });
+          }
+          return json(200, await owners.command(id, 'choose-model', checked));
+        } finally {
+          // A choice can partially succeed even if a later command fails. Refresh
+          // authoritative usage for every subscriber in either case.
+          trackEntries(id);
         }
-        return json(200, await owners.command(id, 'choose-model', checked));
       }
       if (req.method === 'GET' && action === 'step') {
         // What ONE step of the turn was asked and what it answered (the Agents panel detail). Only sessions that ran a turn here have steps
@@ -415,7 +484,7 @@ export async function createPiService({ directory, roots, port = 0, executable =
           if (req.headers['if-none-match'] === etag) { res.writeHead(304); res.end(); return; }
           return json(200, closed);
         }
-        const snapshot = id.startsWith('disk_') ? await catalog.snapshot(id) : worker ? await worker.snapshot() : await owners.command(id, 'snapshot');
+        const snapshot = id.startsWith('disk_') ? await catalog.snapshot(id) : worker ? await workerSnapshot(id, worker) : await owners.command(id, 'snapshot');
         const messages = projectEntries(snapshot.entries, snapshot.leafId);
         return json(200, { ...snapshot, liveText: liveTexts.get(id) ?? '', messages });
         } catch (error) {
@@ -555,6 +624,12 @@ export async function createPiService({ directory, roots, port = 0, executable =
         if (!worker || typeof body.id !== 'string' || !body.answer || typeof body.answer !== 'object') return json(409, { error: 'Only pending RPC dialogs accept responses; TUI dialogs stay with their owner' });
         return json(200, worker.respondToDialog(body.id, body.answer));
       }
+      if (req.method === 'POST' && action === 'react') {
+        // Emoji reaction on one message (`reactions-v1`): kept in this gateway; a non-acknowledging emoji reaches the session as the operator's reply.
+        if (!worker && !owners.list().some(owner => owner.id === id)) return json(409, { error: 'Session has no connected owner' });
+        try { return json(200, await reactions.react(id, body)); }
+        catch (error) { return json(400, { error: /^PI reaction unavailable/.test(error?.message) ? error.message : 'PI reaction unavailable' }); }
+      }
       if (req.method !== 'POST' || !['prompt', 'abort'].includes(action)) return json(405, { error: 'Method refused' });
       if (action === 'prompt' && body.attachments !== undefined && (!Array.isArray(body.attachments) || body.attachments.length > 4 || body.attachments.some(item => !item || typeof item.id !== 'string'))) return json(400, { error: 'Invalid image attachments' });
       if (action === 'prompt' && (typeof body.text !== 'string' || (!body.text.trim() && !body.attachments?.length) || body.text.length > 100000 || body.text.trimStart().startsWith('/') && body.text.trim() !== '/reload' || body.mode !== undefined && !['steer', 'followUp'].includes(body.mode))) return json(400, { error: 'Invalid prompt or delivery mode; use native controls for slash commands' });
@@ -567,13 +642,14 @@ export async function createPiService({ directory, roots, port = 0, executable =
             const images = validatePromptImages(action === 'prompt' && body.attachments?.length ? body.attachments.map(attachment => media.get(id, attachment.id)) : []);
       if (images.length > 4) return json(400, { error: 'At most four images' });
       if (images.length && !worker && !owners.list().some(owner => owner.id === id && owner.features.includes('image-prompt-v1'))) return json(409, { error: 'Reload this PI connector to enable image messages' });
+      if (worker && action === 'prompt') worker.initialSnapshot = undefined;
       const result = worker ? await worker.command(action, action === 'prompt' ? { message: body.text, ...(images.length ? { images } : {}), ...(body.mode ? { streamingBehavior: body.mode } : {}) } : {}) : await owners.command(id, action, action === 'prompt' ? { text: body.text, ...(body.mode ? { mode: body.mode } : {}), ...(images.length ? { images } : {}) } : body);
       json(200, result ?? {});
     } catch (error) {
       // Do not log native data, paths, prompts or arbitrary exception messages.
       const reason = ['PI owner rejected command', 'PI disconnected; command outcome may be unknown', 'PI command timed out; outcome unknown; do not automatically retry', 'Session has no connected owner', 'PI owner busy', 'Legacy history unavailable; full snapshot refused to preserve active owner'].includes(error?.message) ? error.message : error?.name ?? 'Error';
       // The route is a fixed word of this adapter (never an id, path or text), so a failing kind of request can be found.
-      const route = /^\/api\/pi\/sessions\/[a-zA-Z0-9_-]{1,128}(?:\/(prompt|abort|snapshot|dialog|release|rename|fork|media|changes|image|outline|around))?(?:\?|$)/.exec(req.url ?? '')?.[1] ?? (req.url?.startsWith('/api/pi/sessions') ? 'snapshot' : 'other');
+      const route = /^\/api\/pi\/sessions\/[a-zA-Z0-9_-]{1,128}(?:\/(prompt|abort|snapshot|dialog|release|rename|fork|media|changes|image|outline|around|react))?(?:\?|$)/.exec(req.url ?? '')?.[1] ?? (req.url?.startsWith('/api/pi/sessions') ? 'snapshot' : 'other');
       console.error('PI request failed:', req.method, route, '-', reason);
       // These three mean the command never reached PI's session (the owner said no, was busy, or is gone): a retry is safe, so the
       // refusal says so with a fixed code and the relay does not keep the attempt as "unknown".

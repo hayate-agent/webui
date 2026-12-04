@@ -75,6 +75,23 @@ test('a saved session that a PI process has opened is listed ONCE, as the live o
   } finally { await h.close(); }
 });
 
+test('live to saved to live replaces the cached writable ghost without losing the chat choice', async () => {
+  let live = true;
+  const h = await harness((req, res) => res.end(JSON.stringify({ sessions: live
+    ? [{ id: 'native-live', owner: 'rpc', name: 'Work', cwd: '/x' }]
+    : [{ id: 'disk_saved', nativeId: 'native-live', owner: 'disk', name: 'Work', cwd: '/x', updatedAt: Date.now() }] })), { 'native-live': { status: 'active' } });
+  try {
+    assert.deepEqual((await h.ask('streams', { action: 'list' })).result.streams.map(s => s.id), ['native-live']);
+    live = false;
+    for (let i = 0; i < 3; i++) {
+      const streams = (await h.ask('streams', { action: 'list' })).result.streams;
+      assert.deepEqual(streams.map(s => [s.id, s.readOnly, s.unavailable]), [['disk_saved', true, false]]);
+    }
+    live = true;
+    assert.deepEqual((await h.ask('streams', { action: 'list' })).result.streams.map(s => [s.id, s.readOnly]), [['native-live', false]]);
+  } finally { await h.close(); }
+});
+
 test('a chat whose PI process is gone stays on the dashboard as a saved session (the choice made for its live id still counts)', async () => {
   const h = await harness((req, res) => res.end(JSON.stringify({ sessions: [{ id: 'disk_xyz', nativeId: '019f-gone', owner: 'disk', name: 'Deployment', cwd: '/x', updatedAt: Date.now() - 3600000 }, { id: 'disk_other', nativeId: '019f-other', owner: 'disk', name: 'Never chosen', cwd: '/x', updatedAt: Date.now() }, { id: 'disk_removed', nativeId: '019f-removed', owner: 'disk', name: 'Removed', cwd: '/x', updatedAt: Date.now() }] })),
     { '019f-gone': { status: 'active' }, '019f-removed': { status: 'deleted' } });

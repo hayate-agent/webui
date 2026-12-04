@@ -69,7 +69,7 @@ try {
   assert.ok(gaps.toolToReceipt >= 14, `receipt keeps its distance from the tool box above (${gaps.toolToReceipt}px)`);
   assert.ok(gaps.receiptToStatus >= 12, `status line keeps its distance from the receipt (${gaps.receiptToStatus}px)`);
   assert.ok(gaps.statusAfterTool >= 14, `"Target is working" keeps its distance from the tool box above (${gaps.statusAfterTool}px)`);
-  assert.ok(gaps.receiptPadding <= 10 && gaps.receiptRadius <= 8, 'receipt looks like a normal user message block, not an oversized bubble');
+  assert.ok(gaps.receiptPadding <= 10 && gaps.receiptRadius === 18, 'receipt looks like a sent user bubble (same radius, no oversized padding)');
 } catch (error) { console.error(error); process.exitCode = 1; }
 finally { await browser.close(); backend.closeAllConnections?.(); setTimeout(() => process.exit(process.exitCode ?? 0), 50); }
 if (!process.exitCode) console.log('upload-ui ok');

@@ -32,7 +32,7 @@ export async function enrollRelay({ endpoint, code, name, stateFile }) {
 /** Uses the existing authenticated central AgentLink relay, not a public local port.
  * Only explicit PI routes cross the link. Productive requests are never replayed. */
 // What every PI host announces (neutral features; see docs/AGENT-PROTOCOL.md). One list for projects, activity and streams.
-const NEUTRAL_FEATURES = ['working-directory-v1', 'directory-create-v1', 'turn-control-v1', 'pi-live-v1', 'work-list-v1', 'work-step-v1', 'session-model-v1'];
+const NEUTRAL_FEATURES = ['working-directory-v1', 'directory-create-v1', 'turn-control-v1', 'pi-live-v1', 'work-list-v1', 'work-step-v1', 'session-model-v1', 'reactions-v1'];
 
 export async function startRelayClient({ stateFile, endpoint, adapterOrigin, WebSocketClass = WebSocket, reconnectMs = 2000, mcpTools = createMcpTools() }) {
  const state = JSON.parse(await readFile(stateFile, 'utf8'));
@@ -204,7 +204,13 @@ export async function startRelayClient({ stateFile, endpoint, adapterOrigin, Web
     for (const id of [...knownChats.keys()]) if (!result.sessions.some(session => session.id === id) && selected[id]?.status !== 'active') knownChats.delete(id);
     const connected = new Set(result.sessions.map(session => session.id));
     // A saved session that a PI process has opened now is listed ONCE, as the live one (its saved entry is no second chat).
-    for (const [id, session] of knownChats) if (session.native && connected.has(session.native)) knownChats.delete(id);
+    const savedNatives = new Set(result.sessions.filter(session => session.owner === 'disk' && chosen(session)?.status === 'active').map(session => session.nativeId));
+    for (const [id, session] of knownChats) {
+      if (session.native && connected.has(session.native)) knownChats.delete(id);
+      // A formerly live chat is now represented by its saved entry. Keeping
+      // BOTH creates a writable-looking ghost whose every read/send gets 409.
+      if (!connected.has(id) && savedNatives.has(id)) knownChats.delete(id);
+    }
     return { streams: [...knownChats.values()].filter(session => chosen(session)?.status === 'active').map(({ native, ...session }) => ({ ...session, unavailable: !connected.has(session.id) })), features: [...NEUTRAL_FEATURES, 'standalone-chats', 'idempotent-stream-create', 'pi-chat-bindings', 'chat-fork-v1', 'fork-eligibility-v1', 'fork-from-message-v1', 'timeline-outline-v1', 'resume-saved-v1'] };
   }
   if (frame.capability === 'messages' && input.action === 'pi-chats') {
@@ -234,6 +240,11 @@ export async function startRelayClient({ stateFile, endpoint, adapterOrigin, Web
     const text = value => value === undefined || typeof value === 'string' && value.length <= 200;
     if (Object.keys(input).some(key => !['action', 'streamId', 'model', 'thinking'].includes(key)) || !text(input.model) || !text(input.thinking) || input.model === undefined && input.thinking === undefined) throw Error('Unsupported PI capability');
     return request(`/api/pi/sessions/${input.streamId}/model`, { ...(input.model !== undefined ? { model: input.model } : {}), ...(input.thinking !== undefined ? { thinking: input.thinking } : {}) });
+  }
+  // Emoji reaction on one message (`reactions-v1`): only the known fields, same as every Hayate agent.
+  if (frame.capability === 'messages' && input.action === 'react' && /^[A-Za-z0-9_-]+$/.test(input.streamId)) {
+    if (Object.keys(input).some(key => !['action', 'streamId', 'messageId', 'emoji', 'remove'].includes(key)) || typeof input.messageId !== 'string' || input.messageId.length > 128 || typeof input.emoji !== 'string' || input.emoji.length > 16 || input.remove !== undefined && typeof input.remove !== 'boolean') throw Error('Unsupported PI capability');
+    return request(`/api/pi/sessions/${input.streamId}/react`, { messageId: input.messageId, emoji: input.emoji, ...(input.remove === true ? { remove: true } : {}) });
   }
   if (frame.capability === 'messages' && input.action === 'around' && /^[A-Za-z0-9_-]+$/.test(input.streamId) && typeof input.messageId === 'string' && input.messageId.length <= 128) {
     const result = await request(`/api/pi/sessions/${input.streamId}/around?message=${encodeURIComponent(input.messageId)}`);

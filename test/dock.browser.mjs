@@ -137,10 +137,41 @@ try {
   assert.equal(await panel.isVisible(), true, 'the operator\'s choice is kept');
   assert.equal(await symbol(/^Hide the Agents panel/).count(), 1, 'and the dock agrees');
 
-  // Narrow screen: no dock at all and no side switch (the phone layout is unchanged).
+  // Tablet and phone: the SAME symbols in one slim row above the chat; a panel that is switched off leaves no bar behind.
+  const shown = locator => locator.evaluate(node => { const r = node.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(node).visibility !== 'hidden'; });
+  for (const width of [900, 600]) {
+    await page.setViewportSize({ width, height: 800 }); await page.waitForTimeout(400);
+    if (width <= 760) await page.locator('.nav-toggle:visible').first().click();
+    await open('Chat eins'); await page.waitForTimeout(500);
+    assert.equal(await shown(dock), true, `${width}px: the dock symbols are shown`);
+    const names = await dock.getByRole('button').evaluateAll(nodes => nodes.map(node => node.getAttribute('aria-label')));
+    assert.ok(names.some(name => /Agents panel/.test(name)) && names.some(name => /dashboard/.test(name)), `${width}px: the same symbols ${JSON.stringify(names)}`);
+    const rect = await dock.getByRole('button').evaluateAll(nodes => nodes.map(node => { const r = node.getBoundingClientRect(); return { x: r.x, y: Math.round(r.y), w: r.width, h: r.height }; }));
+    assert.ok(new Set(rect.map(item => item.y)).size === 1 && rect.every(item => item.w >= 32 && item.h >= 32), `${width}px: one row of touchable symbols ${JSON.stringify(rect)}`);
+    assert.equal(((await dock.textContent()) ?? '').trim(), '', `${width}px: symbols only`);
+    // Switch the Agents panel off through its symbol: nothing of it stays (no folded bar), and the symbol brings it back.
+    if (await panel.isVisible()) await symbol(/^Hide the Agents panel/).click();
+    await page.waitForTimeout(200);
+    assert.equal(await panel.isVisible(), false, `${width}px: the folded panel leaves no bar`);
+    assert.equal(await page.locator('.work-panel-bar').first().isVisible(), false, `${width}px: not even its bar`);
+    await symbol(/^Show the Agents panel/).click(); await panel.waitFor({ state: 'visible' });
+    assert.equal(await symbol(/^Hide the Agents panel/).count(), 1, `${width}px: and the symbol agrees`);
+    if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT.replace(/\.png$/, `-${width}.png`) });
+    // The message pinned at the top is not shown below the wide layout.
+    const pinned = await page.evaluate(() => { const element = document.querySelector('.pinned-message'); element.hidden = false; const display = getComputedStyle(element).display; element.hidden = true; return display; });
+    assert.equal(pinned, 'none', `${width}px: no pinned message`);
+  }
+  await page.setViewportSize({ width: 900, height: 800 }); await page.waitForTimeout(300);
+  const tabletSide = page.locator('.side-toggle').first();
+  assert.equal(await shown(tabletSide), true, 'tablet: the left list can be folded');
+  await tabletSide.click(); await page.locator('aside').first().waitFor({ state: 'hidden' });
+  assert.equal(await page.locator('aside').first().isVisible(), false, 'tablet: the left list is gone when folded');
+  await tabletSide.click(); await page.locator('aside').first().waitFor({ state: 'visible' });
   await page.setViewportSize({ width: 600, height: 800 }); await page.waitForTimeout(300);
-  assert.equal(await dock.isVisible(), false, 'no dock on a phone');
-  assert.equal(await page.locator('.side-toggle').first().isVisible(), false, 'no side switch on a phone');
+  assert.equal(await shown(page.locator('.side-toggle').first()), false, 'no side switch on a phone: it keeps its drawer');
+  await page.setViewportSize({ width: 1600, height: 900 }); await page.waitForTimeout(300);
+  const widePinned = await page.evaluate(() => { const element = document.querySelector('.pinned-message'); element.hidden = false; const display = getComputedStyle(element).display; element.hidden = true; return display; });
+  assert.notEqual(widePinned, 'none', 'wide: the pinned message stays');
   assert.deepEqual(errors, []);
   console.log('Dock: symbols only, no room for what is off, per chat, finished runs and orders reachable, left list folds.');
 } catch (error) { console.error(error); process.exitCode = 1; } finally { await browser.close(); backend.closeAllConnections?.(); backend.close(); process.exit(process.exitCode ?? 0); }

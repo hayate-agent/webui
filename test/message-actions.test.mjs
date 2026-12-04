@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { actionsFor, hasActions, quotedText, quoteOf, replyDraft, QUOTE_LIMIT } from '../dashboard/public/message-actions.js';
+import { reactionsOf, actionsFor, hasActions, quotedText, quoteOf, replyTarget, withReply, splitReply, QUOTE_LIMIT } from '../dashboard/public/message-actions.js';
 
 test('Reply and Copy exist for every agent; Forward and Delete only where the neutral feature is announced', () => {
   assert.deepEqual(actionsFor(undefined), ['reply', 'copy']);
@@ -27,18 +27,32 @@ test('a thinking-only message quotes its thinking, any other its text', () => {
   assert.equal(quotedText({}), '');
 });
 
-test('the quote marks every line, keeps blank lines as a quote and is bounded', () => {
-  assert.equal(quoteOf({ text: 'one\n\ntwo' }), '> one\n>\n> two');
-  assert.equal(quoteOf({ text: '', images: [{}] }), '', 'an image-only message has nothing to quote');
-  const long = quoteOf({ text: 'x'.repeat(QUOTE_LIMIT + 500) });
-  assert.equal(long.length, 2 + QUOTE_LIMIT + 1); assert.ok(long.endsWith('…'));
+test('Reply remembers the WHOLE message, not a part of it', () => {
+  const long = 'Absatz eins.\n\n' + 'x'.repeat(4000) + '\nletzte Zeile';
+  assert.equal(replyTarget({ id: 'a', role: 'assistant', text: long }).text, long, 'every character, long messages too');
+  assert.deepEqual(replyTarget({ id: 'a', role: 'assistant', text: 'Hi' }), { id: 'a', role: 'assistant', text: 'Hi' });
+  assert.equal(replyTarget({ id: 'u', role: 'user', text: 'Hi' }).role, 'user');
+  assert.equal(replyTarget({ id: 'a', role: 'assistant', text: '', images: [{}] }), undefined, 'an image-only message has nothing to quote');
+  assert.equal(replyTarget({ role: 'assistant', text: 'no id' }), undefined);
+  assert.equal(replyTarget({ id: 't', role: 'assistant', text: '', thinking: 'T' }).text, 'T', 'a thinking-only message is quoted by its thinking');
 });
 
-test('Reply keeps what was typed and puts the quote below it', () => {
-  assert.equal(replyDraft('', { text: 'Hi' }), '> Hi\n\n');
-  assert.equal(replyDraft(undefined, { text: 'Hi' }), '> Hi\n\n');
-  assert.equal(replyDraft('My note  \n', { text: 'Hi' }), 'My note\n\n> Hi\n\n');
-  assert.equal(replyDraft('keep', { text: '' }), 'keep', 'nothing to quote: the draft is untouched');
+test('what is sent: the whole quote as a markdown quote, a blank line, then what was typed; commands stay commands', () => {
+  assert.equal(withReply('Ja', { text: 'one\n\ntwo' }), '> one\n>\n> two\n\nJa');
+  assert.equal(withReply('Ja', undefined), 'Ja');
+  assert.equal(withReply('/stop', { text: 'one' }), '/stop', 'a command carries no quote');
+  assert.equal(withReply('  /status', { text: 'one' }), '  /status');
+  const long = 'y'.repeat(QUOTE_LIMIT + 50);
+  assert.equal(withReply('x', replyTarget({ id: 'a', text: long })).length, 2 + QUOTE_LIMIT + 2 + 1, 'only an absurd size is cut');
+});
+
+test('a sent message splits back into the quote bar and its text', () => {
+  const sent = withReply('Ja, genau', { text: 'one\n\ntwo' });
+  assert.deepEqual(splitReply(sent), { quote: 'one\n\ntwo', body: 'Ja, genau' });
+  assert.deepEqual(splitReply('plain'), { quote: '', body: 'plain' });
+  assert.deepEqual(splitReply('> I typed this quote myself\nand went on'), { quote: '', body: '> I typed this quote myself\nand went on' }, 'no blank line after it: it is my own text');
+  assert.deepEqual(splitReply('> only a quote'), { quote: 'only a quote', body: '' });
+  assert.deepEqual(splitReply(undefined), { quote: '', body: '' });
 });
 
 import { copyable, shownActions, copyText, copyToClipboard } from '../dashboard/public/message-actions.js';
@@ -72,4 +86,22 @@ test('copyToClipboard: API first, textarea fallback, never throws', async () => 
   assert.equal(await copyToClipboard('fallback', { clipboard: { writeText: async () => { throw new Error('refused'); } }, doc }), true);
   assert.equal(holder.value, 'fallback');
   assert.deepEqual(calls, ['append', 'select', 'copy', 'remove', 'refocus'], 'field placed, selected, copied, removed, focus back');
+});
+
+test('the emoji action exists only where the agent announces reactions-v1, right after Reply', () => {
+  assert.deepEqual(actionsFor(['reactions-v1']), ['reply', 'react', 'copy']);
+  assert.deepEqual(actionsFor(['reactions-v1', 'fork-at-message-v1', 'rewind-from-message-v1']), ['reply', 'react', 'forward', 'copy', 'delete']);
+  assert.equal(actionsFor(['fork-at-message-v1']).includes('react'), false);
+  assert.equal(actionsFor(undefined).includes('react'), false);
+});
+
+test('an emoji is offered on the agent\'s messages only, not on my own', () => {
+  const all = ['reply', 'react', 'forward', 'copy', 'delete'];
+  assert.deepEqual(shownActions(all, { id: 'a', role: 'assistant', text: 'hi' }), all);
+  assert.deepEqual(shownActions(all, { id: 'u', role: 'user', text: 'hi' }), ['reply', 'forward', 'copy', 'delete']);
+});
+
+test('reactionsOf lists each emoji once, in order, and ignores junk', () => {
+  assert.deepEqual(reactionsOf({ reactions: [{ emoji: '🤔' }, { emoji: '👍' }, { emoji: '🤔' }, { emoji: 3 }, null, {}] }), ['🤔', '👍']);
+  assert.deepEqual(reactionsOf({}), []); assert.deepEqual(reactionsOf(undefined), []); assert.deepEqual(reactionsOf({ reactions: 'x' }), []);
 });

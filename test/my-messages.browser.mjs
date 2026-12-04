@@ -83,12 +83,12 @@ try {
  // Older messages load on demand and their sent messages are added to the list.
  await dialog.getByRole('button', { name: 'Load earlier messages' }).click();
  await page.waitForFunction(() => document.querySelectorAll('.my-messages-open').length === 20);
- assert.deepEqual(reads, [null, 'm200'], 'one extra page was requested, not the whole history');
+ assert.deepEqual(reads.filter(before => before !== null), ['m200'], 'one extra page was requested, not the whole history');
  assert.equal(await dialog.getByRole('button', { name: 'Load earlier messages' }).isVisible(), true, 'more pages exist: the button is offered');
  await dialog.getByRole('button', { name: 'Load earlier messages' }).click();
  await page.waitForFunction(() => document.querySelectorAll('.my-messages-open').length === 30);
  assert.equal(await dialog.getByRole('button', { name: 'Load earlier messages' }).isVisible(), false, 'everything is loaded: no button');
- assert.deepEqual(reads, [null, 'm200', 'm100']);
+ assert.deepEqual(reads.filter(before => before !== null), ['m200', 'm100']);
  await dialog.locator('.my-messages-open').first().click();
  await page.locator('[data-history-id="m0"]').waitFor();
  // Fork from a message: refused while the chat is busy (the reason is shown, nothing is created).

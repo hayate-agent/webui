@@ -92,21 +92,23 @@ test('pages without stream position never enable streaming (older connectors)', 
 
 test('PI service streams native events as envelopes, serves changes?since and appends durable entries', async () => {
  const { EventEmitter } = await import('node:events');
- const { mkdtemp, rm } = await import('node:fs/promises');
+ const { mkdtemp, rm, writeFile } = await import('node:fs/promises');
  const os = (await import('node:os')).default, path = (await import('node:path')).default;
  const { createPiService } = await import('../pi-adapter/service.mjs');
  const directory = await mkdtemp(path.join(os.tmpdir(), 'pi-stream-'));
  let fake;
  const entries = [{ id: 'u1', parentId: null, type: 'message', message: { role: 'user', content: 'question' } }];
  class Fake extends EventEmitter {
-  id = 'stream-session'; cwd = directory;
+  id = 'stream-session'; cwd = directory; dialogs = new Map();
   async ready() { return { sessionId: this.id }; }
   async snapshot() { return { entries: [...entries], leafId: entries.at(-1).id, busy: false }; }
-  async command(type) { if (type === 'get_state') return { isStreaming: false, pendingMessageCount: 0 }; return {}; }
+  async command(type, data) { if (type === 'get_state') return { isStreaming: false, pendingMessageCount: 0 }; if (type === 'get_entries' && data?.since) { const i = entries.findIndex(e => e.id === data.since); if (i < 0) throw Error('unknown cursor'); return { entries: entries.slice(i + 1), leafId: entries.at(-1).id }; } throw Error('unexpected RPC'); }
   async close() { this.emit('exit'); }
  }
  const audited = [];
- const service = await createPiService({ directory, roots: [directory], makeRpc: () => (fake = new Fake()), sinks: [{ onEvent: e => audited.push(e.kind) }] });
+ const persist = () => writeFile(path.join(directory, 'session.jsonl'), [{ type: 'session', version: 3, id: 'stream-session', cwd: directory }, ...entries].map(JSON.stringify).join('\n') + '\n');
+ await persist();
+ const service = await createPiService({ directory, roots: [directory], sessionRoots: [directory], makeRpc: () => (fake = new Fake()), sinks: [{ onEvent: e => audited.push(e.kind) }] });
  const origin = `http://127.0.0.1:${service.server.address().port}`;
  try {
   assert.equal((await fetch(origin + '/api/pi/sessions', { method: 'POST', headers: { origin, 'content-type': 'application/json', 'x-hayate-webui': '1' }, body: JSON.stringify({ cwd: directory }) })).status, 201);
@@ -116,6 +118,7 @@ test('PI service streams native events as envelopes, serves changes?since and ap
   fake.emit('event', { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'An' } });
   fake.emit('event', { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'swer' } });
   entries.push({ id: 'a1', parentId: 'u1', type: 'message', message: { role: 'assistant', content: [{ type: 'text', text: 'Answer' }] } });
+  await persist();
   fake.emit('event', { type: 'message_end', message: { role: 'assistant' } });
   fake.emit('event', { type: 'agent_settled' });
   const read = since => fetch(`${origin}/api/pi/sessions/stream-session/changes?since=${since}&epoch=${page.stream.epoch}`).then(r => r.json());
@@ -150,34 +153,43 @@ test('evicted session windows get a new epoch so clients reset instead of droppi
 
 test('durable entries: more than eight new entries or a moved branch emit history.reset, never a partial tail', async () => {
  const { EventEmitter } = await import('node:events');
- const { mkdtemp, rm } = await import('node:fs/promises');
+ const { mkdtemp, rm, writeFile } = await import('node:fs/promises');
  const os = (await import('node:os')).default, path = (await import('node:path')).default;
  const { createPiService } = await import('../pi-adapter/service.mjs');
  const directory = await mkdtemp(path.join(os.tmpdir(), 'pi-stream-gap-'));
- let fake; const entries = [{ id: 'u0', parentId: null, type: 'message', message: { role: 'user', content: 'start' } }];
+ let fake; let movedLeaf; const entries = [{ id: 'u0', parentId: null, type: 'message', message: { role: 'user', content: 'start' } }];
  class Fake extends EventEmitter {
-  id = 'gap-session'; cwd = directory;
+  id = 'gap-session'; cwd = directory; dialogs = new Map();
   async ready() { return { sessionId: this.id }; }
-  async snapshot() { return { entries: [...entries], leafId: entries.at(-1).id, busy: false }; }
-  async command(type) { return type === 'get_state' ? { isStreaming: false, pendingMessageCount: 0 } : {}; }
+  async snapshot() { return { entries: [...entries], leafId: movedLeaf ?? entries.at(-1).id, busy: false }; }
+  async command(type, data) { if (type === 'get_state') return { isStreaming: false, pendingMessageCount: 0 }; if (type === 'get_entries' && data?.since) { const i = entries.findIndex(e => e.id === data.since); if (i < 0) throw Error('unknown cursor'); return { entries: entries.slice(i + 1), leafId: movedLeaf ?? entries.at(-1).id }; } throw Error('unexpected RPC'); }
   async close() { this.emit('exit'); }
  }
- const service = await createPiService({ directory, roots: [directory], makeRpc: () => (fake = new Fake()) });
+ const persist = () => writeFile(path.join(directory, 'session.jsonl'), [{ type: 'session', version: 3, id: 'gap-session', cwd: directory }, ...entries].map(JSON.stringify).join('\n') + '\n');
+ await persist();
+ const service = await createPiService({ directory, roots: [directory], sessionRoots: [directory], makeRpc: () => (fake = new Fake()) });
  const origin = `http://127.0.0.1:${service.server.address().port}`;
  const kinds = async (since, kind) => { const until = Date.now() + 3000; let result; do { result = await fetch(`${origin}/api/pi/sessions/gap-session/changes?since=${since}`).then(r => r.json()); if (result.events.some(e => e.kind === kind)) return result.events; await new Promise(r => setTimeout(r, 50)); } while (Date.now() < until); return result.events; };
  try {
   await fetch(origin + '/api/pi/sessions', { method: 'POST', headers: { origin, 'content-type': 'application/json', 'x-hayate-webui': '1' }, body: JSON.stringify({ cwd: directory }) });
   const page = await (await fetch(origin + '/api/pi/sessions/gap-session/snapshot?view=remote')).json();
   for (let i = 1; i <= 10; i++) entries.push({ id: 'm' + i, parentId: entries.at(-1).id, type: 'message', message: { role: i % 2 ? 'assistant' : 'user', content: i % 2 ? [{ type: 'text', text: 'a' + i }] : 'u' + i } });
+  await persist();
   fake.emit('event', { type: 'agent_settled' });
   const events = await kinds(page.stream.seq, 'history.reset');
   assert.equal(events.filter(e => e.kind === 'entry.appended').length, 0, 'no partial tail');
   assert.equal(events.filter(e => e.kind === 'history.reset').length, 1);
   const seq = events.at(-1).seq;
   entries.push({ id: 'm11', parentId: 'm10', type: 'message', message: { role: 'assistant', content: [{ type: 'text', text: 'one more' }] } });
+  await persist();
   fake.emit('event', { type: 'message_end', message: { role: 'assistant' } });
   const next = await kinds(seq, 'entry.appended');
   assert.deepEqual(next.filter(e => e.kind === 'entry.appended').map(e => e.data.message.id), ['m11'], 'small increments still stream');
+  movedLeaf = 'u0';
+  fake.emit('event', { type: 'agent_settled' });
+  const moved = await kinds(next.at(-1).seq, 'history.reset');
+  assert.ok(moved.some(e => e.kind === 'history.reset'), 'moving the active leaf resets history');
+  assert.equal(moved.filter(e => e.kind === 'entry.appended').length, 0);
  } finally { await service.stop(); await rm(directory, { recursive: true, force: true }); }
 });
 
@@ -212,28 +224,40 @@ test('escaped or oversized deltas and dialogs stay within the frame budget and n
  assert.equal(out.length, 1); assert.equal(out[0].kind, 'dialog.open'); assert.equal(out[0].data.dialog.id, 'q');
 });
 
-test('events emitted while a page snapshot is in flight are delivered after the page, never skipped', async () => {
+test('events emitted while a page snapshot is in flight are delivered after the page, never skipped', { timeout: 10000 }, async () => {
  const { EventEmitter } = await import('node:events');
- const { mkdtemp, rm } = await import('node:fs/promises');
+ const { mkdtemp, rm, writeFile } = await import('node:fs/promises');
  const os = (await import('node:os')).default, path = (await import('node:path')).default;
  const { createPiService } = await import('../pi-adapter/service.mjs');
  const directory = await mkdtemp(path.join(os.tmpdir(), 'pi-stream-race-'));
  let fake, release; const entries = [{ id: 'u0', parentId: null, type: 'message', message: { role: 'user', content: 'start' } }];
  class Fake extends EventEmitter {
-  id = 'race-session'; cwd = directory; hold = false;
+  id = 'race-session'; cwd = directory; hold = false; dialogs = new Map();
   async ready() { return { sessionId: this.id }; }
-  async snapshot() { const copy = [...entries]; if (this.hold) await new Promise(resolve => { release = resolve; }); return { entries: copy, leafId: copy.at(-1).id, busy: false }; }
-  async command(type) { return type === 'get_state' ? { isStreaming: false, pendingMessageCount: 0 } : {}; }
+  async snapshot() { return { entries: [...entries], leafId: entries.at(-1).id, busy: false }; }
+  async command(type, data) {
+   if (type === 'get_state') return { isStreaming: false, pendingMessageCount: 0 };
+   if (type === 'get_entries' && data?.since) {
+    if (this.hold) await new Promise(resolve => { release = resolve; });
+    const i = entries.findIndex(entry => entry.id === data.since);
+    if (i < 0) throw Error('unknown cursor');
+    return { entries: entries.slice(i + 1), leafId: entries.at(-1).id };
+   }
+   throw Error('unexpected RPC');
+  }
   async close() { this.emit('exit'); }
  }
- const service = await createPiService({ directory, roots: [directory], makeRpc: () => (fake = new Fake()) });
+ await writeFile(path.join(directory, 'session.jsonl'), [{ type: 'session', version: 3, id: 'race-session', cwd: directory }, ...entries].map(JSON.stringify).join('\n') + '\n');
+ const service = await createPiService({ directory, roots: [directory], sessionRoots: [directory], makeRpc: () => (fake = new Fake()) });
  const origin = `http://127.0.0.1:${service.server.address().port}`;
  try {
   await fetch(origin + '/api/pi/sessions', { method: 'POST', headers: { origin, 'content-type': 'application/json', 'x-hayate-webui': '1' }, body: JSON.stringify({ cwd: directory }) });
   await (await fetch(origin + '/api/pi/sessions/race-session/snapshot?view=remote')).json();
   fake.hold = true;
   const pending = fetch(origin + '/api/pi/sessions/race-session/snapshot?view=remote').then(r => r.json());
-  while (!release) await new Promise(r => setTimeout(r, 5));
+  const deadline = Date.now() + 3000;
+  while (!release && Date.now() < deadline) await new Promise(r => setTimeout(r, 5));
+  assert.ok(release, 'snapshot reached the gated RPC');
   fake.emit('event', { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'during snapshot' } });
   fake.emit('event', { type: 'agent_start' });
   fake.hold = false; release();

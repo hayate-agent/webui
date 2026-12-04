@@ -1,7 +1,7 @@
 import { chromium } from 'playwright';
 import { createServer } from 'node:http';
 import { EventEmitter } from 'node:events';
-import { mkdtemp, realpath, rm } from 'node:fs/promises';
+import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import assert from 'node:assert/strict';
@@ -9,15 +9,21 @@ import { createDashboard } from '../server/server.mjs';
 import { createPiService } from '../pi-adapter/service.mjs';
 const directory = await mkdtemp(path.join(os.tmpdir(), 'pi-browser-'));
 let worker, submitted;
+const entries = [{ id: 'hello', parentId: null, type: 'message', message: { role: 'assistant', content: [{ type: 'text', text: 'Native PI history' }] } }];
+await writeFile(path.join(directory, 'session.jsonl'), [{ type: 'session', version: 3, id: 'browser-rpc', cwd: directory }, ...entries].map(JSON.stringify).join('\n') + '\n');
 class FixtureOwner extends EventEmitter {
- id = 'browser-rpc'; cwd = directory; dialogs = [];
- respondToDialog(id, answer) { submitted = { type: 'dialog', id, answer }; this.dialogs = this.dialogs.filter(dialog => dialog.id !== id); this.emit('event', { type: 'dialog_answered', id }); return { submitted: true }; }
+ id = 'browser-rpc'; cwd = directory; dialogs = new Map();
+ respondToDialog(id, answer) { submitted = { type: 'dialog', id, answer }; this.dialogs.delete(id); this.emit('event', { type: 'dialog_answered', id }); return { submitted: true }; }
  async ready() { return { sessionId: this.id }; }
  async snapshot() { return { entries: [{ id: 'hello', parentId: null, type: 'message', message: { role: 'assistant', content: [{ type: 'text', text: 'Native PI history' }] } }], leafId: 'hello', busy: false, dialogs: this.dialogs }; }
- async command(type, data) { submitted = { type, data }; return { disposition: 'started' }; }
+ async command(type, data) {
+  if (type === 'get_state') return { isStreaming: false };
+  if (type === 'get_entries' && data?.since === 'hello') return { entries: [], leafId: 'hello' };
+  submitted = { type, data }; return { disposition: 'started' };
+ }
  async close() { this.emit('exit'); }
 }
-const pi = await createPiService({ directory, roots: [directory], makeRpc: () => (worker = new FixtureOwner()) });
+const pi = await createPiService({ directory, roots: [directory], sessionRoots: [directory], makeRpc: () => (worker = new FixtureOwner()) });
 const central = process.env.PI_WEBUI_CENTRAL_BROWSER_TEST === '1';
 const backend = createServer(async (req, res) => {
  res.setHeader('content-type', 'application/json');
@@ -64,13 +70,13 @@ try {
  const stopped = page.waitForResponse(response => response.request().method() === 'POST' && (central ? response.url().endsWith('/pi-host/request') && response.request().postData()?.includes('/abort') : response.url().endsWith('/abort')));
  await modal.getByRole('button', { name: 'Stop PI', exact: true }).click(); await stopped;
  assert.equal(submitted.type, 'abort');
- worker.dialogs = [{ id: 'question', method: 'input', title: 'Name this result' }];
- worker.emit('event', { type: 'extension_ui_request', ...worker.dialogs[0] });
+ worker.dialogs.set('question', { id: 'question', method: 'input', title: 'Name this result' });
+ worker.emit('event', { type: 'extension_ui_request', ...worker.dialogs.get('question') });
  await modal.getByRole('group', { name: 'Name this result' }).waitFor();
  const question = modal.getByRole('group', { name: 'Name this result' });
  await question.locator('input').fill('Draft survives refresh');
- worker.dialogs.push({ id: 'confirm', method: 'confirm', title: 'Allow operation?' });
- worker.emit('event', { type: 'extension_ui_request', ...worker.dialogs[1] });
+ worker.dialogs.set('confirm', { id: 'confirm', method: 'confirm', title: 'Allow operation?' });
+ worker.emit('event', { type: 'extension_ui_request', ...worker.dialogs.get('confirm') });
  await modal.getByRole('group', { name: 'Allow operation?' }).waitFor();
  assert.equal(await question.locator('input').inputValue(), 'Draft survives refresh');
  await question.getByRole('button', { name: 'Answer PI', exact: true }).click();

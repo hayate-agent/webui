@@ -4,6 +4,8 @@
 import { marked } from 'marked';
 import { stageButtonClass } from './ui/button-class.js';
 import { withDashboardContext } from './dashboard-context.js';
+import { iconAction } from './icon-action.js';
+import { dockIcon } from './dock.js';
 
 const MAX_VERSIONS = 200;
 export const isOpenUILang = lang => (lang ?? '').split(/\s/)[0] === 'openui';
@@ -35,9 +37,25 @@ export function createDashboardStage({ markdown, layout, onChange }) {
   const title = document.createElement('strong'); title.className = 'dashboard-stage-title'; title.textContent = 'Dashboard';
   const button = (label, onclick) => { const item = document.createElement('button'); item.type = 'button'; item.className = stageButtonClass; item.textContent = label; item.onclick = onclick; return item; };
   const previous = button('◀', () => step(-1)), next = button('▶', () => step(1)), latest = button('Latest', () => select(versions.length - 1)), toggle = button('Hide', () => setCollapsed(!isCollapsed()));
+  // Maximise: the dashboard fills the screen except for a narrow frame; a click on the frame (or Escape) puts it back. Transient, never stored.
+  const maximize = iconAction('maximize', 'Maximize dashboard', 'Show the dashboard over the whole screen. Click the frame around it, or press Escape, to go back.');
+  maximize.dataset.stageMaximize = '';
+  let frame;
+  const setMaximized = flag => {
+    if (flag === (frame !== undefined)) return;
+    if (flag) {
+      frame = document.createElement('div'); frame.className = 'dashboard-stage-frame'; frame.dataset.stageFrame = '';
+      frame.setAttribute('aria-label', 'Back to the chat'); frame.title = 'Back to the chat';
+      frame.onclick = () => setMaximized(false);
+      document.body.append(frame); document.addEventListener('keydown', onKey);
+    } else { frame.remove(); frame = undefined; document.removeEventListener('keydown', onKey); }
+    render();
+  };
+  const onKey = event => { if (event.key === 'Escape' && frame) { event.preventDefault(); setMaximized(false); } };
+  maximize.onclick = () => setMaximized(frame === undefined);
   previous.setAttribute('aria-label', 'Previous dashboard version'); next.setAttribute('aria-label', 'Next dashboard version');
   const position = document.createElement('span'); position.className = 'dashboard-stage-position'; position.setAttribute('role', 'status');
-  bar.append(title, previous, position, next, latest, toggle);
+  bar.append(title, previous, position, next, latest, maximize, toggle);
   const content = document.createElement('div'); content.className = 'dashboard-stage-body';
   element.append(bar, content);
   let versions = [], index = -1, selectedId, key, context, shownSignature, fresh = false;
@@ -59,6 +77,7 @@ export function createDashboardStage({ markdown, layout, onChange }) {
   function draw() {
     const collapsed = isCollapsed();
     element.hidden = !versions.length;
+    if (!versions.length && frame) { frame.remove(); frame = undefined; document.removeEventListener('keydown', onKey); element.classList.remove('is-maximized'); }
     if (!versions.length) { element.parentElement?.classList.remove('chat-hidden'); content.replaceChildren(); shownSignature = undefined; return; }
     const version = versions[index];
     position.textContent = `Version ${index + 1} of ${versions.length}`;
@@ -67,6 +86,10 @@ export function createDashboardStage({ markdown, layout, onChange }) {
     const chatHidden = layout?.chatHidden(key) === true && !collapsed;
     element.dataset.chatHidden = chatHidden ? 'true' : 'false';
     element.parentElement?.classList.toggle('chat-hidden', chatHidden);
+    if (collapsed && frame) { frame.remove(); frame = undefined; document.removeEventListener('keydown', onKey); }
+    element.classList.toggle('is-maximized', frame !== undefined);
+    const label = frame ? 'Restore dashboard size' : 'Maximize dashboard';
+    maximize.setAttribute('aria-label', label); maximize.setAttribute('aria-pressed', String(frame !== undefined)); maximize.replaceChildren(dockIcon(frame ? 'restore' : 'maximize'));
     element.classList.toggle('is-collapsed', collapsed); content.hidden = collapsed; toggle.textContent = collapsed ? 'Show dashboard' : 'Hide';
     toggle.setAttribute('aria-expanded', String(!collapsed));
     if (collapsed) { content.replaceChildren(); shownSignature = undefined; return; }
@@ -79,6 +102,7 @@ export function createDashboardStage({ markdown, layout, onChange }) {
     element,
     /** `messages` in display order; `chat` = { key, context } (the agent the dashboard talks to). Call with [] when no chat is shown. */
     update(messages, chat = {}) {
+      if (chat.key !== key && frame) setMaximized(false);
       if (chat.key !== key) { key = chat.key; selectedId = undefined; index = -1; shownSignature = undefined; fresh = false; cache.clear(); }
       context = chat.context;
       const found = [];

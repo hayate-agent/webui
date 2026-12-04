@@ -113,6 +113,34 @@ try {
  assert.equal(await stage.locator('.openui-block').count(), 0, 'hidden dashboard is not mounted');
  await page.locator('.panel-dock').getByRole('button', { name: 'Show the dashboard' }).click();
  await stage.locator('.openui-block[data-openui="live"]').waitFor({ timeout: 10000 });
+ // Maximise: the dashboard fills the screen but for a frame; the frame is clickable and brings the chat back. Escape does the same.
+ await page.setViewportSize({ width: 1180, height: 820 });
+ const maximize = stage.getByRole('button', { name: 'Maximize dashboard' });
+ assert.equal(await maximize.evaluate(node => node.textContent), '', 'an icon, no visible words');
+ const areas = () => page.evaluate(() => { const box = document.querySelector('.dashboard-stage').getBoundingClientRect(); return { left: box.left, top: box.top, right: innerWidth - box.right, bottom: innerHeight - box.bottom, frames: document.querySelectorAll('[data-stage-frame]').length, maximized: document.querySelector('.dashboard-stage').classList.contains('is-maximized') }; });
+ await maximize.click();
+ let maxed = await areas();
+ assert.equal(maxed.maximized, true); assert.equal(maxed.frames, 1);
+ for (const side of ['left', 'top', 'right', 'bottom']) assert.ok(maxed[side] >= 8 && maxed[side] <= 40, `a small frame stays on the ${side}: ${JSON.stringify(maxed)}`);
+ assert.ok(await page.evaluate(() => { const box = document.querySelector('.dashboard-stage').getBoundingClientRect(); return box.width > innerWidth - 90 && box.height > innerHeight - 90; }), 'it fills the screen');
+ assert.equal(await page.evaluate(() => { const top = document.elementFromPoint(innerWidth / 2, innerHeight / 2); return Boolean(top?.closest('.dashboard-stage')); }), true, 'the dashboard is on top');
+ assert.equal(await page.evaluate(() => document.elementFromPoint(4, 4)?.hasAttribute('data-stage-frame')), true, 'the frame is what a click at the edge hits');
+ await page.mouse.click(4, 4);
+ maxed = await areas(); assert.equal(maxed.maximized, false, 'a click on the frame goes back'); assert.equal(maxed.frames, 0);
+ await maximize.click(); assert.equal((await areas()).maximized, true);
+ await page.keyboard.press('Escape'); assert.equal((await areas()).maximized, false, 'Escape goes back');
+ await maximize.click(); await stage.getByRole('button', { name: 'Restore dashboard size' }).click(); assert.equal((await areas()).frames, 0, 'the same icon restores');
+ await maximize.click(); await page.evaluate(() => document.querySelector('.panel-dock [data-dock="dashboard"]').click());   // (not reachable by hand: the dashboard covers the dock)
+ assert.equal((await areas()).frames, 0, 'hiding the dashboard also removes the frame');
+ await page.locator('.panel-dock').getByRole('button', { name: 'Show the dashboard' }).click();
+ // Maximised and then the chat has no dashboard any more: the frame goes with it (nothing is left covering the screen).
+ await maximize.click(); assert.equal((await areas()).frames, 1);
+ messages.length = 0; push('q0', 'user', 'hi'); push('q1', 'assistant', 'plain again'); announce();
+ await page.waitForFunction(() => document.querySelector('.dashboard-stage')?.hidden === true, undefined, { timeout: 10000 });
+ assert.equal(await page.locator('[data-stage-frame]').count(), 0, 'no frame without a dashboard');
+ for (const n of [1, 2, 3]) { push('u' + n, 'user', 'again ' + n); push('a' + n, 'assistant', block(n)); } announce();
+ await page.waitForFunction(() => document.querySelector('.dashboard-stage')?.hidden === false, undefined, { timeout: 10000 });
+ assert.equal((await areas()).maximized, false, 'a dashboard that comes back starts small');
  // A chat without any openui block has no stage.
  messages.length = 0; push('p0', 'user', 'hi'); push('p1', 'assistant', 'plain'); announce();
  await page.waitForFunction(() => document.querySelector('.dashboard-stage')?.hidden === true, undefined, { timeout: 10000 });

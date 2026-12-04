@@ -58,6 +58,7 @@ try {
   await trigger.waitFor({ timeout: 9000 });
   assert.equal((await trigger.textContent()).trim(), 'anthropic/claude-opus · medium', 'the header shows the model and level');
   await trigger.click();
+  await trigger.evaluate(element => { window.originalModelTrigger = element; });
   const picker = page.locator('.model-picker'); await picker.waitFor({ timeout: 4000 });
   await page.getByRole('option').first().waitFor();
   assert.deepEqual(await page.getByRole('option').allTextContents().then(list => list.map(t => t.replace('reasoning', ''))), ['anthropic/claude-opus', 'openai/gpt-5', 'local/plain']);
@@ -72,6 +73,10 @@ try {
   await page.waitForFunction(() => document.querySelector('[data-model-picker]')?.textContent.includes('openai/gpt-5'));
   assert.deepEqual(asked.filter(a => a.action === 'model'), [{ action: 'model', streamId: 's1', model: 'openai/gpt-5', thinking: 'low' }]);
   assert.equal((await trigger.textContent()).trim(), 'openai/gpt-5 · low');
+  await page.waitForTimeout(300);
+  assert.equal(await trigger.evaluate(element => element === window.originalModelTrigger && element.isConnected), true, 'the picker retains its anchor after a choice');
+  const anchorBox = await trigger.boundingBox(), pickerBox = await picker.boundingBox();
+  assert.ok(pickerBox.x > 0 && Math.abs(pickerBox.x - anchorBox.x) < 40, 'the picker stays anchored to the header');
   assert.deepEqual(await page.getByRole('radio').allTextContents(), ['off', 'low', 'high', 'xhigh'], 'the levels follow the new model');
   // A level of the same model: only the level is sent.
   await page.getByRole('radio', { name: 'high', exact: true }).click();

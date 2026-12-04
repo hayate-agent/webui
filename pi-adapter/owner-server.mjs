@@ -1,8 +1,9 @@
 import net from 'node:net';
-import { mkdir, lstat, chmod, unlink } from 'node:fs/promises';
+import { mkdir, lstat, chmod, link, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
+import { acquireOwnerLock, recoverOwnerSocket } from './owner-socket-recovery.mjs';
 
 /** Dedicated daemon boundary. Only the owning PI process executes commands.
  * Unix socket access grants agent control: require a private same-user directory.
@@ -54,9 +55,41 @@ export async function createOwnerServer(directory) {
       owner.pending.clear(); events.emit('change');
     });
   });
-  await new Promise((resolve, reject) => { server.once('error', reject); server.listen(socketPath, resolve); });
-  await chmod(socketPath, 0o600);
-  const bound = await lstat(socketPath);
+  const releaseLock = await acquireOwnerLock(directory);
+  // libuv unlinks the pathname passed to listen on close, regardless of what
+  // now occupies it. Bind a short private name and publish a hard link instead.
+  const bindPath = path.join(directory, `.${randomUUID().slice(0, 7)}`);
+  const ownedSocketPath = path.join(directory, 'owners.sock.identity');
+  let listening = false, published = false, marked = false, bound;
+  const removeOwned = async pathname => {
+    const now = await lstat(pathname).catch(error => { if (error.code !== 'ENOENT') throw error; });
+    if (now && now.dev === bound.dev && now.ino === bound.ino && now.isSocket()) await unlink(pathname);
+  };
+  try {
+    await recoverOwnerSocket(socketPath, { ownedSocketPath });
+    // Any remaining marker predates this locked startup; reject unexpected files.
+    const oldMarker = await lstat(ownedSocketPath).catch(error => { if (error.code !== 'ENOENT') throw error; });
+    if (oldMarker) {
+      if (!oldMarker.isSocket() || oldMarker.uid !== process.getuid()) throw Error('Invalid PI owner socket identity');
+      await unlink(ownedSocketPath);
+    }
+    await new Promise((resolve, reject) => { server.once('error', reject); server.listen(bindPath, resolve); });
+    listening = true;
+    await chmod(bindPath, 0o600);
+    bound = await lstat(bindPath);
+    await link(bindPath, ownedSocketPath);
+    marked = true;
+    await link(bindPath, socketPath);
+    published = true;
+    await unlink(bindPath);
+  } catch (error) {
+    if (listening) await new Promise(resolve => server.close(resolve));
+    try {
+      if (published) await removeOwned(socketPath);
+      if (marked) await removeOwned(ownedSocketPath);
+    } finally { await releaseLock(); }
+    throw error;
+  }
   return {
     events, socketPath,
     list: () => [...owners.values()].map(({ id, cwd, name, features }) => ({ id, cwd, name, features, owner: 'tui', connected: true })),
@@ -86,7 +119,10 @@ export async function createOwnerServer(directory) {
       const closed = new Promise(resolve => server.close(resolve));
       for (const peer of peers) peer.destroy();
       await closed;
-      try { const now = await lstat(socketPath); if (now.ino === bound.ino && now.dev === bound.dev && now.isSocket()) await unlink(socketPath); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+      try {
+        await removeOwned(socketPath);
+        await removeOwned(ownedSocketPath);
+      } finally { await releaseLock(); }
     },
   };
 }

@@ -68,11 +68,39 @@ mode does not accept `roots`, custom executables or gateway-start flags: legacy
 session creation has no verified cwd contract. The profile's configured tools,
 providers, history, skills and memory remain native. No model override is sent.
 
+### Emoji reactions (both transports)
+
+The connector advertises `reactions-v1` for writable WebUI chats. Operator
+reactions are private connector annotations in `reactions.json`, keyed by session
+and stable native message row ID, retained across reconnects/restarts. They are
+**not written into Hermes' database** and do not appear in native Hermes clients.
+This preserves the WebUI's multiple-emoji semantics rather than using canonical
+Hermes' incompatible one-reaction-per-author toggle; the installed native-runs
+API has no reaction endpoint. Back up this file alongside bindings and operation
+receipts. Shared imported history remains read-only.
+
+Adding/removing the same emoji is idempotent. Acknowledgments (including 👍, ❤️,
+🙏, ✅) and removals never wake Hermes. Other new reactions submit an ordinary
+native reply quoting the exact message, using the existing durable submission
+fences. Busy/uncertain sessions refuse an expressive reaction before storing it;
+no implicit steer, interrupt, automatic follow-up or replay occurs. A lost wake
+ACK retains the annotation and a durable pending-wake fence; the UI warns that
+delivery is unconfirmed. It never silently resends, including after remove/re-add
+or restart. Resolve such uncertainty deliberately; do not delete the fence merely
+to retry. Annotation storage is bounded and fails closed instead of pruning.
+Messages are resolved within their authorized native session, scanning at most
+50 history pages; unavailable/older targets are refused, never retargeted.
+
 ### Native-runs safety and reduced capability surface
 
 - Only sessions created by this connector are writable. Optional explicit
   `sharedSessions` are preview/read-only; this prevents adoption of an existing
   live chat as a competing writer. Native IDs and completed receipts persist.
+- `rename-streams` updates connector-created sessions through native
+  `PATCH /api/sessions/{id}` with only the title field. Both the sidebar chat menu
+  and session picker use the same authorized mutation; no prompt, new run or stop
+  is issued. Shared imported history stays read-only. Confirmed native titles are
+  reflected in list/read/Board metadata and retained across connector restarts.
 - Regular prompt admission carries a stable `Idempotency-Key`. Before submission,
   an uncertainty fence is durably written. Lost responses are **not retried**, even
   after restart or the native 24-hour deduplication retention expires. The session
@@ -221,7 +249,9 @@ Installing this service does not restart Hermes. Keep the checkout available.
   implemented yet. Only observed tool steps have the existing Show output affordance.
 - Managed-worker configurations may not expose process-local subagent projections;
   the main runtime label explicitly marks unavailable subagent projection.
-- No media upload, rename, branch, remote secret/sudo entry, arbitrary slash/RPC
+- Canonical mode does not advertise rename until its revision-fenced metadata
+  mutation contract is integrated; native-runs mode supports it as described above.
+- No media upload, branch, remote secret/sudo entry, arbitrary slash/RPC
   forwarding, model-management UI, goal/loop control or OpenUI tool bridge in this
   slice. Unavailable capabilities are not advertised. Clarify supports text (and
   skip/cancel as empty answer); richer multi-select rendering remains native.

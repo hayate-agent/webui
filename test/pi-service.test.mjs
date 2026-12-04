@@ -37,7 +37,7 @@ test('service refuses hostile origin and outside cwd; creates native worker thro
   async close() { this.emit('exit'); }
  }
  let forkOptions;
- const service = await createPiService({ directory, roots: [directory], makeRpc: options => { const fake = new Fake(); if (options.forkFrom) { forkOptions = options; fake.id = 'fork-session'; } return fake; } });
+ const service = await createPiService({ directory, roots: [directory], sessionRoots: [directory], makeRpc: options => { const fake = new Fake(); if (options.forkFrom) { forkOptions = options; fake.id = 'fork-session'; } return fake; } });
  const origin = `http://127.0.0.1:${service.server.address().port}`;
  const post = (route, body, override = {}) => fetch(origin + route, { method: 'POST', headers: { origin, 'content-type': 'application/json', 'x-hayate-webui': '1', ...override }, body: JSON.stringify(body) });
  try {
@@ -75,6 +75,7 @@ test('a retried creation with the same key returns the same session, even while 
  class Slow extends EventEmitter {
   constructor() { super(); this.id = `session-${++spawned}`; this.cwd = directory; }
   async ready() { await gate; return { sessionId: this.id }; }
+  async snapshot() { return { entries: [], leafId: null, busy: false }; }
   async close() { this.emit('exit'); }
  }
  const service = await createPiService({ directory, roots: [directory], makeRpc: () => new Slow() });
@@ -101,7 +102,7 @@ test('a retried creation with the same key returns the same session, even while 
 test('a refused creation can be retried with the same key', async () => {
  const directory = await mkdtemp(path.join(os.tmpdir(), 'pi-service-retry-'));
  let spawned = 0;
- class Fake extends EventEmitter { constructor() { super(); this.id = `ok-${++spawned}`; this.cwd = directory; } async ready() { return { sessionId: this.id }; } async close() { this.emit('exit'); } }
+ class Fake extends EventEmitter { constructor() { super(); this.id = `ok-${++spawned}`; this.cwd = directory; } async ready() { return { sessionId: this.id }; } async snapshot() { return { entries: [], leafId: null, busy: false }; } async close() { this.emit('exit'); } }
  const service = await createPiService({ directory, roots: [directory], makeRpc: () => new Fake() });
  const origin = `http://127.0.0.1:${service.server.address().port}`;
  const post = body => fetch(origin + '/api/pi/sessions', { method: 'POST', headers: { origin, 'content-type': 'application/json', 'x-hayate-webui': '1' }, body: JSON.stringify(body) });

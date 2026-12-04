@@ -4,9 +4,11 @@ import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
 const groups = {
-  sidebar: new Set(['test/sidebar.browser.mjs', 'test/sidebar-footer.browser.mjs']),
+  sidebar: new Set(['test/sidebar.browser.mjs', 'test/sidebar-footer.browser.mjs', 'test/menu-stays.browser.mjs']),
   'session-sort': new Set(['dashboard/public/session-sort.js', 'test/session-sort.test.mjs']),
   'pending-order': new Set(['dashboard/public/pending-order.js', 'test/pending-order.test.mjs']),
+  'chat-browser': new Set(['test/draft-follows-chat.browser.mjs', 'test/pi-main-chat.browser.mjs', 'test/timeline-rail-full.browser.mjs']),
+  'remote-project-browser': new Set(['test/remote-project.browser.mjs']),
 };
 const sha = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value) && !/^0+$/.test(value);
 

@@ -21,7 +21,9 @@ export class SessionCatalog {
     // used the budget up on old sessions and dropped the newest ones from the list.)
     const found = new Map(), candidates = [];
     for (const configured of this.roots) {
-      const root = await realpath(configured);
+      let root;
+      try { root = await realpath(configured); }
+      catch (error) { if (error.code === 'ENOENT') continue; throw error; }
       const visit = async (directory, depth) => {
         if (depth > 2 || candidates.length >= 20000) return;
         for (const dirent of await readdir(directory, { withFileTypes: true })) {
@@ -132,7 +134,12 @@ export class SessionCatalog {
     try {
       const real = await realpath(file);
       let inside = false;
-      for (const configured of this.roots) { const relative = path.relative(await realpath(configured), real); if (real === file && relative && !relative.startsWith('..') && !path.isAbsolute(relative)) inside = true; }
+      for (const configured of this.roots) {
+        let root;
+        try { root = await realpath(configured); } catch (error) { if (error.code === 'ENOENT') continue; throw error; }
+        const relative = path.relative(root, real);
+        if (real === file && relative && !relative.startsWith('..') && !path.isAbsolute(relative)) inside = true;
+      }
       if (!inside) return undefined;
       const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW);
       try {
@@ -148,14 +155,19 @@ export class SessionCatalog {
     } catch { return undefined; }
   }
   /** The entries of a listed session, read when it is OPENED (not for the list). Same root-bound, read-only checks. */
-  async snapshot(id) {
+  async snapshot(id, { liveWorker = false } = {}) {
     const item = this.entries.get(id), file = this.paths.get(id);
     if (!item || !file) throw Error('Session not in allowed catalog');
     // Re-validate at open time (the file may have been swapped for a symlink since the scan): the path must still resolve
     // to itself inside a configured root, it is opened WITHOUT following a final symlink, and the bytes are read from that handle.
     const real = await realpath(file);
     let inside = false;
-    for (const configured of this.roots) { const relative = path.relative(await realpath(configured), real); if (real === file && relative && !relative.startsWith('..') && !path.isAbsolute(relative)) inside = true; }
+    for (const configured of this.roots) {
+      let root;
+      try { root = await realpath(configured); } catch (error) { if (error.code === 'ENOENT') continue; throw error; }
+      const relative = path.relative(root, real);
+      if (real === file && relative && !relative.startsWith('..') && !path.isAbsolute(relative)) inside = true;
+    }
     if (!inside) throw Error('Session not in allowed catalog');
     const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW);
     let text, key; // `text` holds the parsed records
@@ -163,8 +175,10 @@ export class SessionCatalog {
       const info = await handle.stat();
       if (!info.isFile()) throw Error('Session not in allowed catalog');
       key = `${id}:${info.size}:${info.mtimeMs}`;
+      // The full-open budget is for archived catalog reads. A live worker's
+      // history must remain accessible after its session grows past that budget.
+      if (!liveWorker && info.size > this.maxOpen) throw Error('Session file too large to open in full');
       if (this.loaded?.key === key) return this.loaded.value;
-      if (info.size > this.maxOpen) throw Error('Session file too large to open in full');
       // Parsed line by line from the open handle: the file is never held as one string (a 64 MB session needs ~100 MB of heap, not ~300).
       const records = [], reader = jsonlLines(handle);
       let pending;
@@ -178,7 +192,8 @@ export class SessionCatalog {
     const records = text;
     const entries = records.slice(1).filter(entry => entry && typeof entry.id === 'string');
     const value = { entries, leafId: entries.at(-1)?.id ?? null, busy: false, readOnly: true, legacy: item.legacy };
-    this.loaded = { key, value };
+    // Do not retain oversized live sessions in the catalog's full-snapshot cache.
+    if (!liveWorker) this.loaded = { key, value };
     return value;
   }
 }
