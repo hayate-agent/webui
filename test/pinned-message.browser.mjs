@@ -72,10 +72,11 @@ try {
  // Reaching the end by scrolling: the question is out of view again, the pin returns.
  await body.evaluate(node => { node.scrollTop = node.scrollHeight; }); await page.waitForFunction(() => document.querySelector('.pinned-message')?.hidden === false, null, { timeout: 6000 });
  if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT });
- // Narrow screen: it fits and keeps to two lines.
- await page.setViewportSize({ width: 390, height: 780 }); await page.waitForTimeout(500);
- const narrow = await pinned.boundingBox(); assert.ok(narrow && narrow.x >= 0 && narrow.x + narrow.width <= 390, 'fits a phone');
- assert.ok(narrow.height < 90, `two lines at most (${narrow.height})`);
+ // Phone and tablet: the pinned message is not shown at all (it sat in the way there); wide again: it returns.
+ for (const width of [390, 900]) { await page.setViewportSize({ width, height: 780 }); await page.waitForTimeout(500); assert.equal(await pinned.isVisible(), false, `${width}px: no pinned message`); }
+ await page.setViewportSize({ width: 1180, height: 820 }); await page.waitForTimeout(500);
+ await body.evaluate(node => { node.scrollTop = node.scrollHeight; }); await page.waitForFunction(() => document.querySelector('.pinned-message')?.hidden === false, null, { timeout: 6000 });
+ assert.equal(await pinned.isVisible(), true, 'wide again: the pinned message is back');
  assert.deepEqual(errors, []);
  console.log('pinned last message: shown while out of view, jumps there, hides when visible, keeps layout');
 } catch (error) { console.error(error); process.exitCode = 1; }

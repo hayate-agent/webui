@@ -3,9 +3,10 @@ import { privateDirectory, privateRead, atomicWrite, connectorState, operationJo
 import { createEventLog } from '../pi-adapter/event-log.mjs';
 import { createProjection, message } from './projection.mjs';
 import { createRunEventProjection } from './run-events.mjs';
+import { createReactions } from './reactions.mjs';
 
 // Legacy runs have exact run-scoped steer/stop and approval but NO canonical follow-up/clarify.
-export const RUN_FEATURES = ['standalone-chats', 'idempotent-stream-create', 'session-bindings-v1', 'dialog-answer-v1', 'run-control-v1', 'work-list-v1', 'work-step-v1'];
+export const RUN_FEATURES = ['standalone-chats', 'idempotent-stream-create', 'rename-streams', 'reactions-v1', 'session-bindings-v1', 'dialog-answer-v1', 'run-control-v1', 'work-list-v1', 'work-step-v1'];
 const terminal = status => ['completed', 'failed', 'cancelled', 'interrupted', 'unknown', 'abandoned'].includes(status);
 const runID = id => /^run_[a-f0-9]{32}$/.test(id ?? '');
 const refuse = () => { throw Error('Native run operation unavailable; no work resubmitted'); };
@@ -57,14 +58,34 @@ export async function createRunsService({ api, directory, sharedSessions = [], n
   while (Buffer.byteLength(JSON.stringify(messages)) > 100000) { const largest = messages.reduce((a, b) => a.text.length > b.text.length ? a : b); largest.text = largest.text.slice(0, Math.floor(largest.text.length / 2)); largest.truncated = true; }
   return { messages, ...((result.data ?? []).length === 40 ? { before: String(Number(before ?? 0) + 40) } : {}) };
  }
+ const reactions = await createReactions({ directory, log, journal,
+  writable: id => selected(id) && !!local(id), page: history,
+  ready: async id => { const current = await status(id); if (current?.uncertain || current?.runId && !['completed', 'failed', 'cancelled', 'interrupted'].includes(current.status)) refuse(); },
+  wake: (id, text, key) => dispatch('messages', { action: 'send', streamId: id, text, id: key }, key),
+ });
  async function list() {
   const ids = [...new Set([...shared, ...Object.keys(stored.sessions)])].slice(0, 200); const sessions = [];
   // Never export whole profile inventory or run unknown active-history sessions.
   for (const id of ids) {
-   try { const row = await readSession(id), current = await status(id); sessions.push({ id, name: String(row.title ?? 'Hermes session').slice(0, 300), canRename: false, chatStatus: bindings.sessions[id]?.status ?? 'unselected', busy: !!current?.runId && !terminal(current.status), owner: 'gateway' }); }
+   try { const row = await readSession(id), current = await status(id); sessions.push({ id, name: String(row.title ?? 'Hermes session').slice(0, 300), canRename: !!local(id), chatStatus: bindings.sessions[id]?.status ?? 'unselected', busy: !!current?.runId && !terminal(current.status), owner: 'gateway' }); }
    catch { /* Missing/unavailable sessions stay in persisted bindings, not recreated. */ }
   }
   return sessions;
+ }
+ async function rename(id, title, operationId) {
+  // Imported/shared history remains read-only. Only connector-owned sessions
+  // may have native metadata changed, never by submitting a prompt.
+  if (!authorized(id) || !local(id) || !UUID.test(operationId ?? '') || typeof title !== 'string' || !title.trim() || title.trim().length > 300 || /[\u0000-\u001f\u007f]/.test(title)) refuse();
+  title = title.trim();
+  return exclusive(id, () => journal.run(operationId, { action: 'native-rename', id, title }, async () => {
+   const result = await api.json('PATCH', route(id), { title });
+   if (result.session?.id !== id || result.session.title !== title) refuse();
+   await save(next => { next.sessions[id].title = title; });
+   const value = projection.get(id);
+   value.snapshot.info = { ...value.snapshot.info, title };
+   log.append(id, 'history.reset', {});
+   return { renamed: true, name: title, title };
+  }));
  }
  function approvalDialog(current) {
   const prompt = current?.approval;
@@ -76,7 +97,8 @@ export async function createRunsService({ api, directory, sharedSessions = [], n
   if (stopped || !input || typeof input !== 'object' || Array.isArray(input)) refuse();
   if (capability === 'projects' && ['list', 'resolve'].includes(input.action)) return input.action === 'list' ? { projects: [], features: RUN_FEATURES } : { projectId: null, features: RUN_FEATURES };
   if (capability === 'streams') {
-   if (input.action === 'list') return { streams: Object.entries(bindings.sessions).filter(([id, row]) => selected(id)).map(([id]) => ({ id, title: local(id)?.title ?? 'Hermes session', projectId: null })), features: RUN_FEATURES };
+   if (input.action === 'list') return { streams: (await list()).filter(row => selected(row.id)).map(row => ({ id: row.id, title: row.name, projectId: null, canRename: row.canRename })), features: RUN_FEATURES };
+   if (input.action === 'rename') { if (!selected(input.streamId)) refuse(); return rename(input.streamId, input.title, operationId); }
    if (input.action === 'create') {
     if (!UUID.test(input.idempotencyKey ?? '') || input.projectId != null || input.cwd !== undefined) refuse();
     const id = 'hayate_' + input.idempotencyKey.replaceAll('-', '');
@@ -99,11 +121,13 @@ export async function createRunsService({ api, directory, sharedSessions = [], n
   if (input.action === 'sessions') {
    if (input.operation === 'list') return { sessions: await list() };
    if (!authorized(input.sessionId)) refuse();
-   if (input.operation === 'preview') return { messages: (await history(input.sessionId)).messages.slice(-3) };
+   if (input.operation === 'preview') return { messages: (await history(input.sessionId)).messages.slice(-3).map(row => reactions.overlay(input.sessionId, row)) };
+   if (input.operation === 'rename') return rename(input.sessionId, input.name, operationId);
    if (input.operation === 'set') { await bindings.select(input.sessionId, input.status); return { updated: true }; }
    refuse();
   }
   const id = input.streamId; if (!selected(id)) refuse();
+  if (input.action === 'react') return reactions.react(id, input, operationId);
   if (input.action === 'changes') { if (!Number.isSafeInteger(input.since) || input.since < 0) refuse(); return log.since(id, input.since, { epoch: input.epoch }); }
   if (input.action === 'dashboard-tools' && input.op === 'list') return { tools: [] };
   if (input.action === 'read' || input.action === 'work') {
@@ -117,6 +141,7 @@ export async function createRunsService({ api, directory, sharedSessions = [], n
    }
    const stream = log.head(id), value = projection.get(id), liveText = value.liveText, liveThinking = value.thinking;
    const page = await history(id, input.before);
+   page.messages = page.messages.map(row => reactions.overlay(id, row));
    const uncertain = current?.uncertain === true || ['unknown', 'abandoned'].includes(current?.status);
    return { id, title: row.title ?? 'Hermes session', projectId: null, ...page, stream,
     readOnly: !local(id) || uncertain, stale: observers.get(id)?.failed === true && !terminal(current?.status), busy: !!current?.runId && !terminal(current.status), busyUnknown: uncertain || current?.status === 'unknown',
@@ -166,5 +191,5 @@ export async function createRunsService({ api, directory, sharedSessions = [], n
   });
   refuse();
  }
- return { features: RUN_FEATURES, log, projection, async dispatch(...args) { return bound(await dispatch(...args)); }, async stop() { stopped = true; for (const item of observers.values()) item.abort.abort(); await api.stop(); await Promise.allSettled([...observers.values()].map(item => item.task)); await writes; } };
+ return { features: RUN_FEATURES, log, projection, async dispatch(...args) { return bound(await dispatch(...args)); }, async stop() { stopped = true; await reactions.stop(); for (const item of observers.values()) item.abort.abort(); await api.stop(); await Promise.allSettled([...observers.values()].map(item => item.task)); await writes; } };
 }

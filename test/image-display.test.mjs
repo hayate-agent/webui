@@ -94,7 +94,7 @@ test('a live worker is never snapshotted for an image read', async () => {
  class Fake extends (await import('node:events')).EventEmitter {
   id = 'live-sess'; cwd = root;
   async ready() { return { sessionId: this.id }; }
-  async snapshot() { snapshots++; throw Error('whole-session snapshot must not be used for images'); }
+  async snapshot() { snapshots++; return { entries: [], leafId: null, busy: false }; }
   async command(type) { return type === 'get_state' ? { sessionFile: path.join(root, 'p', '2026-live-sess.jsonl'), isStreaming: false, pendingMessageCount: 0 } : {}; }
   async close() { this.emit('exit'); }
  }
@@ -103,7 +103,8 @@ test('a live worker is never snapshotted for an image read', async () => {
  try {
   const created = await fetch(origin + '/api/pi/sessions', { method: 'POST', headers: { origin, 'content-type': 'application/json', 'x-hayate-webui': '1' }, body: JSON.stringify({ cwd: root }) });
   assert.equal(created.status, 201);
+  assert.equal(snapshots, 1, 'creation captures the initial snapshot');
   const res = await fetch(`${origin}/api/pi/sessions/live-sess/image?message=m1&index=0&offset=0`);
-  assert.equal(res.status, 200); assert.equal(snapshots, 0);
+  assert.equal(res.status, 200); assert.equal(snapshots, 1, 'image read must not request another snapshot');
  } finally { await service.stop(); }
 });

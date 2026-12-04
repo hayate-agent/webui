@@ -87,9 +87,11 @@ try {
  const fill = fraction => meter.locator('[role=progressbar] > span').evaluate(element => ({ width: element.style.width, color: getComputedStyle(element).backgroundColor }));
  const normal = await fill();
  assert.equal(normal.width, '45%');
- // Transcript follows PI's TUI: assistant text flows (no card), tool calls are compact mono lines.
+ // Transcript: assistant text and my messages are bubbles, tool calls stay compact mono lines like PI's TUI.
  const flow = await formatted.evaluate(element => { const style = getComputedStyle(element); return { radius: style.borderRadius, border: style.borderTopWidth, background: style.backgroundColor }; });
- assert.deepEqual(flow, { radius: '0px', border: '0px', background: 'rgba(0, 0, 0, 0)' }, 'assistant output flows like the TUI, without a card');
+ assert.equal(flow.border, '0px', 'a bubble has no frame');
+ assert.equal(flow.radius, '18px 18px 18px 4px', 'the agent text is a bubble with the tail at the lower left');
+ assert.notEqual(flow.background, 'rgba(0, 0, 0, 0)', 'the bubble is tinted from the palette');
  // The chat holds what a person reads: the gateway sends no tool calls or outputs (they are in the Agents panel).
  assert.equal(await page.locator('.tui-tool, .tui-result').count(), 0, 'no tool line or tool output in the chat');
  // PI parity: every message shows its time, a finished tool shows `Took 4.2s` in a tinted result box, images are announced.
@@ -187,6 +189,14 @@ try {
 await followupRow.getByText('Follow-up eingereiht · wartet auf PI', { exact: true }).waitFor();
  // Chronology + TUI look: the queued message comes AFTER the running bash output, whose command is not JSON.
  await page.getByText('Running the test suite').waitFor({ timeout: 8000 });
+ const styles = await page.evaluate(() => {
+  const live = [...document.querySelectorAll('article')].find(row => row.textContent.includes('Running the test suite'));
+  const saved = document.querySelector('article[data-message-id="call"]');
+  const style = row => { const s = getComputedStyle(row); return { background: s.backgroundColor, padding: s.padding, radius: s.borderRadius, maxWidth: s.maxWidth, fontSize: s.fontSize }; };
+  return { live: style(live), saved: style(saved), liveBubble: live.classList.contains('bubble') };
+ });
+ assert.equal(styles.liveBubble, true, 'live output uses the same bubble as saved assistant text');
+ assert.deepEqual(styles.live, styles.saved, 'live and saved assistant messages have identical visual styling');
  const order = await page.evaluate(() => { const rows = [...document.querySelectorAll('article, .message')]; const at = pattern => rows.findIndex(row => pattern.test(row.textContent)); return { live: at(/Running the test suite/), queued: at(/Continue in the same session/), tool: document.querySelectorAll('.tui-tool').length, json: rows.some(row => /"command"/.test(row.textContent)) }; });
  assert.ok(order.live >= 0 && order.queued > order.live && order.tool === 0, `queued message follows the live text and no tool line is drawn ${JSON.stringify(order)}`);
  assert.equal(order.json, false, 'no tool JSON in the chat');

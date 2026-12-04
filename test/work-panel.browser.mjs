@@ -220,13 +220,15 @@ try {
   // A narrow screen from the start: the panel is folded (only its bar), sits ABOVE the chat and leaves the chat most of the height.
   const narrow = await browser.newPage({ viewport: { width: 390, height: 780 } }); narrow.on('pageerror', error => errors.push(error.message));
   await narrow.goto(origin); await narrow.locator('.workspace-screen .nav-toggle:visible').first().click(); await narrow.getByRole('button', { name: 'Busy chat', exact: true }).first().click();
-  await narrow.locator('.work-panel').waitFor({ state: 'visible', timeout: 8000 });
+  // Folded at first: NO bar is left behind, only the symbol row (same symbols as the wide dock) above the chat.
+  await narrow.locator('.panel-dock').waitFor({ state: 'visible', timeout: 8000 });
   assert.equal(await narrow.locator('.work-card').count(), 0, 'narrow: folded at first');
-  const nb = await narrow.evaluate(() => { const r = s => document.querySelector(s).getBoundingClientRect(); return { panel: r('.work-panel'), chat: r('.workspace-chat-column'), inner: innerHeight }; });
-  assert.ok(nb.panel.bottom <= nb.chat.top + 1, `narrow: panel above the chat ${JSON.stringify(nb)}`);
-  assert.ok(nb.panel.height < 70, `narrow: only the bar ${nb.panel.height}`);
+  assert.equal(await narrow.locator('.work-panel').isVisible(), false, 'narrow: a folded panel leaves no bar');
+  const nb = await narrow.evaluate(() => { const r = s => document.querySelector(s).getBoundingClientRect(); return { dock: r('.panel-dock'), chat: r('.workspace-chat-column'), inner: innerHeight }; });
+  assert.ok(nb.dock.bottom <= nb.chat.top + 1, `narrow: the symbols sit above the chat ${JSON.stringify(nb)}`);
+  assert.ok(nb.dock.height < 56, `narrow: one slim row ${nb.dock.height}`);
   assert.ok(nb.chat.bottom <= nb.inner + 1 && nb.chat.height > 450, `narrow: chat fully on screen with room ${JSON.stringify(nb)}`);
-  await narrow.locator('.work-panel').getByRole('button', { name: 'Show' }).click();
+  await narrow.locator('.panel-dock').getByRole('button', { name: /^Show the Agents panel/ }).click(); await narrow.locator('.work-panel').waitFor({ state: 'visible' });
   assert.ok(await narrow.locator('.work-card').count() > 0, 'narrow: can be unfolded');
   const open = await narrow.evaluate(() => { const r = s => document.querySelector(s).getBoundingClientRect(); return { panel: r('.work-panel'), chat: r('.workspace-chat-column'), inner: innerHeight }; });
   assert.ok(open.chat.bottom <= open.inner + 1 && open.chat.height > 250, `narrow, unfolded: chat still on screen ${JSON.stringify(open)}`);

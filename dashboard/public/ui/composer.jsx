@@ -12,6 +12,10 @@ export function createComposer() {
   flushSync(() => createRoot(host).render(<>
     <form className="workspace-composer ui-composer bui-composer" ref={element => { refs.composer = element; }}>
       <div className="bui-composer-caption"><span>Nachricht verfassen</span><span>PI · Hayate</span></div>
+      <div className="ui-reply-bar" hidden ref={element => { refs.replyBar = element; }}>
+        <div className="ui-reply-bar-body"><span className="ui-reply-bar-label" ref={element => { refs.replyLabel = element; }} /><span className="ui-reply-bar-text" ref={element => { refs.replyText = element; }} /></div>
+        <Button variant="ghost" size="icon" type="button" ref={element => { refs.replyCancel = element; }} aria-label="Cancel reply" title="Reply verwerfen"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg></Button>
+      </div>
       <div ref={element => { refs.attachments = element; }} aria-label="Attached images" />
       <input type="file" accept="image/png,image/jpeg,image/webp" multiple hidden ref={element => { refs.files = element; }} />
       <textarea ref={element => { refs.input = element; }} rows={3} aria-label="Next project step" placeholder="Message your agent…" />

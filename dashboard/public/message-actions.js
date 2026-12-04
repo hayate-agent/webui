@@ -3,12 +3,21 @@
 
 export const FORWARD_FEATURE = 'fork-at-message-v1';
 export const DELETE_FEATURE = 'rewind-from-message-v1';
-export const QUOTE_LIMIT = 1500;
+export const REACT_FEATURE = 'reactions-v1';
+/** The emojis the picker offers. Acknowledging ones (thumbs up, check ...) only stay on the message; the agent is woken by the others. */
+export const REACTION_EMOJIS = ['👍', '❤️', '😂', '😮', '😢', '🤔', '🙏', '🔥'];
+export const QUOTE_LIMIT = 100000;   // a reply quotes the WHOLE message; this only guards against absurd sizes
 
 /** Reply and Copy work everywhere (they only use what the page already has); Forward / Delete only where the agent announces the neutral feature. */
 export const actionsFor = features => {
   const known = new Set(Array.isArray(features) ? features : []);
-  return ['reply', ...(known.has(FORWARD_FEATURE) ? ['forward'] : []), 'copy', ...(known.has(DELETE_FEATURE) ? ['delete'] : [])];
+  return ['reply', ...(known.has(REACT_FEATURE) ? ['react'] : []), ...(known.has(FORWARD_FEATURE) ? ['forward'] : []), 'copy', ...(known.has(DELETE_FEATURE) ? ['delete'] : [])];
+};
+
+/** The emojis hanging on a message, each once, in the order they were added. */
+export const reactionsOf = message => {
+  const seen = new Set();
+  return (Array.isArray(message?.reactions) ? message.reactions : []).filter(item => typeof item?.emoji === 'string' && !seen.has(item.emoji) && seen.add(item.emoji)).map(item => item.emoji);
 };
 
 /** Rows that are part of the conversation and not a placeholder (live text, pending receipt, tool output) carry actions. */
@@ -18,7 +27,7 @@ export const hasActions = message => Boolean(message?.id) && message.role !== 't
 export const copyable = message => Boolean(message?.id) && !message.live && !message.pendingReceipt && !String(message.id).startsWith('live-') && !String(message.id).startsWith('pending:') && quotedText(message) !== '';
 
 /** The actions one message shows: everything on conversation messages, Copy alone on tool output, nothing on placeholders. */
-export const shownActions = (actions, message) => hasActions(message) ? actions.filter(name => name !== 'copy' || copyable(message)) : copyable(message) && actions.includes('copy') ? ['copy'] : [];
+export const shownActions = (actions, message) => hasActions(message) ? actions.filter(name => (name !== 'copy' || copyable(message)) && (name !== 'react' || message.role === 'assistant')) : copyable(message) && actions.includes('copy') ? ['copy'] : [];
 
 /** What a message says: its text, or (a thinking-only message) its thinking. */
 export const quotedText = message => String(message?.text?.trim() ? message.text : message?.thinking ?? '').trim();
@@ -31,12 +40,25 @@ export const quoteOf = message => {
   return cut.split('\n').map(line => (line ? `> ${line}` : '>')).join('\n');
 };
 
-/** The draft after Reply: what was typed stays, the quote follows, the cursor can start right below it. */
-export const replyDraft = (current, message) => {
-  const quote = quoteOf(message);
-  if (!quote) return current ?? '';
-  const before = String(current ?? '').replace(/\s+$/, '');
-  return `${before ? `${before}\n\n` : ''}${quote}\n\n`;
+/** What Reply remembers about the message it answers: its whole text (never a part). Nothing to quote (image only) = no reply target. */
+export const replyTarget = message => {
+  const text = quotedText(message);
+  return message?.id && text ? { id: message.id, role: message.role === 'assistant' ? 'assistant' : 'user', text: text.length > QUOTE_LIMIT ? text.slice(0, QUOTE_LIMIT) : text } : undefined;
+};
+/** The text that goes to the agent: the whole quoted message as a markdown quote, a blank line, then what was typed. Every agent understands it as it is.
+ * Commands (`/stop`, `/status` ...) never carry a quote: they would stop being commands. */
+export const withReply = (typed, target) => {
+  const body = String(typed ?? '');
+  if (!target?.text || body.trim().startsWith('/')) return body;
+  return `${target.text.split('\n').map(line => (line ? `> ${line}` : '>')).join('\n')}\n\n${body}`;
+};
+/** The other way round, for showing a sent message: a leading markdown quote becomes the quote bar, the rest is the message. */
+export const splitReply = text => {
+  const lines = String(text ?? '').split('\n');
+  let end = 0;
+  while (end < lines.length && /^>( |$)/.test(lines[end])) end++;
+  if (!end || (end < lines.length && lines[end] !== '')) return { quote: '', body: String(text ?? '') };
+  return { quote: lines.slice(0, end).map(line => line.replace(/^> ?/, '')).join('\n'), body: lines.slice(end + 1).join('\n') };
 };
 
 /** The whole text of a message for the clipboard (not the bounded quote): exactly what the message says. */

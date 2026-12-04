@@ -1,5 +1,5 @@
 import { clock, messageTime } from './message-time.js';
-import { shownActions } from '../message-actions.js';
+import { shownActions, reactionsOf, splitReply } from '../message-actions.js';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 
@@ -83,10 +83,12 @@ const ACTION_ICONS = {
   reply: <path d="M9 14 4 9l5-5M4 9h10a6 6 0 0 1 6 6v3" />,
   forward: <path d="m15 14 5-5-5-5M20 9H10a6 6 0 0 0-6 6v3" />,
   delete: <path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3" />,
+  react: <><circle cx="12" cy="12" r="9" /><path d="M8.5 14a4 4 0 0 0 7 0M9 9.5h.01M15 9.5h.01" /></>,
   copy: <><g className="copy-idle"><rect x="9" y="9" width="11" height="11" rx="2" /><path d="M5 15V6a2 2 0 0 1 2-2h9" /></g><path className="copy-done" d="m5 13 4 4 10-10" /></>,
 };
 const ACTION_LABELS = {
   reply: ['Reply', 'Quote this message in your reply'],
+  react: ['React', 'React with an emoji'],
   forward: ['Forward', 'Continue from here in a new chat'],
   delete: ['Delete', 'Delete this message and everything after it'],
   copy: ['Copy', 'Copy this message to the clipboard'],
@@ -98,21 +100,40 @@ function Actions({ actions }) {
     </button>)}
   </div>;
 }
+// The emojis hang on the message they belong to; a click on one takes it back (a plain label when the agent cannot take reactions back).
+function Reactions({ emojis, interactive }) {
+  return <div className="message-reactions" role="group" aria-label="Reactions">
+    {emojis.map(emoji => interactive
+      ? <button key={emoji} type="button" className="message-reaction" data-message-reaction={emoji} aria-pressed="true" aria-label={`Remove reaction ${emoji}`} title="Remove this reaction">{emoji}</button>
+      : <span key={emoji} className="message-reaction">{emoji}</span>)}
+  </div>;
+}
+// What I answered: the quoted message as a set-off bar above my text (the whole quote; long ones are folded to a few lines and open on a click).
+export function ReplyQuote({ quote }) {
+  return <button type="button" className="message-quote" aria-expanded="false" title="Show the whole quoted message"><span className="message-quote-text">{quote}</span></button>;
+}
+function UserText({ text }) {
+  const { quote, body } = splitReply(text);
+  return <>{quote ? <ReplyQuote quote={quote} /> : null}{body ? <p>{body}</p> : null}</>;
+}
 export function Message({ message, expanded, actions = [] }) {
   const role = message.role === 'toolResult' ? 'Tool result' : message.role === 'assistant' ? 'Assistant' : 'You';
   const notice = message.role === 'assistant' && message.notice === true;
   // A step of thinking on its own (no answer text, no tool call) is a quiet line like in PI's TUI: no time row of its own (the time is its tooltip).
   const quiet = message.role === 'assistant' && !!message.thinking && !message.text && !message.error && !(message.toolCalls ?? []).length && !(message.images ?? []).length;
-  return <article className={`message ${message.role} ui-chat-message${notice ? ' command-notice' : ''}${quiet ? ' thinking-only' : ''}`} data-message-id={message.id} title={quiet && messageTime(message) ? clock(messageTime(message)) : undefined}>
+  const emojis = reactionsOf(message);
+  const bubble = !quiet && !notice && message.role !== 'toolResult' && !!message.text && !(message.toolCalls ?? []).length;
+  return <article className={`message ${message.role} ui-chat-message${notice ? ' command-notice' : ''}${quiet ? ' thinking-only' : ''}${bubble ? ' bubble' : ''}${emojis.length ? ' has-reactions' : ''}`} data-message-id={message.id} title={quiet && messageTime(message) ? clock(messageTime(message)) : undefined}>
     <span className="sr-only">{notice ? 'Command reply' : role}</span>
     {shownActions(actions, message).length ? <Actions actions={shownActions(actions, message)} /> : null}
+    {emojis.length ? <Reactions emojis={emojis} interactive={actions.includes('react')} /> : null}
     {!quiet && messageTime(message) && message.role !== 'toolResult' ? <time className="tui-time" dateTime={String(messageTime(message))}>{clock(messageTime(message))}</time> : null}
     {message.thinking ? <div className="tui-thinking"><Lines text={message.thinking} limit={THINKING_LINES} identity={`${message.id}:thinking`} expanded={expanded} rich /></div> : null}
     {message.role === 'toolResult'
       ? <div className={`tui-result ${message.isError ? 'failed' : 'ok'}`}><Lines text={message.text} limit={PREVIEW_LINES} identity={`${message.id}:result`} expanded={expanded} className="tui-output" /><Images images={message.images} messageId={message.id} />{message.durationMs != null ? <div className="tui-took">{took(message.durationMs, false)}</div> : null}</div>
       : <>
         {message.text && (notice ? <p className="tui-notice" title="Reply to a command, not output of the agent"><span className="tui-notice-mark" aria-hidden="true">Command reply</span>{message.text}</p>
-          : message.role === 'assistant' ? <div data-markdown-slot="" /> : <p>{message.text}</p>)}
+          : message.role === 'assistant' ? <div data-markdown-slot="" /> : <UserText text={message.text} />)}
         {message.error ? <div className="tui-result failed" role="alert"><div className="tui-output">{message.stopReason === 'aborted' ? (message.error === 'Aborted' ? 'Aborted' : `Aborted: ${message.error}`) : `Error: ${message.error}`}</div></div> : null}
         <Images images={message.images} messageId={message.id} />
         {(message.toolCalls ?? []).map(call => <ToolLine key={call.id} name={call.name} args={call.arguments} />)}

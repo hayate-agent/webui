@@ -46,6 +46,7 @@ try {
  if (mode !== 'full') {
   assert.equal(await interrupt.count(), 0, 'no stop without the capability'); assert.equal(await stopWork.count(), 0, 'no order control without it');
   assert.equal(await picker.count(), 0, 'no model picker without it');
+  assert.equal(await page.getByRole('button', { name: 'Stop PI', exact: true }).isVisible(), false, 'no composer Stop without the capability');
   await page.locator('.workspace-agent-header').getByRole('button', { name: /for agent/ }).first().click();
   assert.equal(await page.getByRole('menuitem', { name: /Orders/ }).count(), 0, 'no Orders entry without it');
   assert.deepEqual(errors, []); console.log('Local controls: nothing announced, nothing offered.'); process.exit(0);
@@ -54,6 +55,13 @@ try {
  await interrupt.click();
  await page.waitForFunction(() => true); await page.waitForTimeout(200);
  assert.ok(calls.some(call => call.startsWith('/api/workspace/streams/c1/stop')), `stop went over the own route: ${calls}`);
+ // The composer has its own Stop on the dashboard's own agent too (it used to be hidden there), through the same route.
+ calls.length = 0;
+ const composerStop = page.getByRole('button', { name: 'Stop PI', exact: true });
+ assert.equal(await composerStop.isVisible(), true, 'Stop is in the composer of the own agent');
+ await composerStop.click(); await page.waitForTimeout(300);
+ assert.ok(calls.some(call => call.startsWith('/api/workspace/streams/c1/stop')), `the composer Stop used the own route: ${calls}`);
+ assert.equal(calls.some(call => call.includes('/messages')), false, 'Stop is never sent as a message');
  // Order control: stop work on the order card, confirm-free for stop.
  await stopWork.click(); await page.waitForTimeout(200);
  assert.ok(calls.some(call => call.startsWith('/api/workspace/streams/c1/orders/o-1') && call.includes('"op":"stop"')), `order stop: ${calls}`);

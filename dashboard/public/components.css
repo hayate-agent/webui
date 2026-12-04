@@ -76,6 +76,9 @@
   .timeline-rail-dot:focus-visible { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 30%, transparent); }
   .timeline-rail-tip { position: absolute; right: calc(100% + 2px); z-index: 20; width: max-content; max-width: min(320px, 60vw); transform: translateY(-50%); padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--text); box-shadow: 0 6px 20px rgb(0 0 0 / 14%); font-size: 13px; line-height: 1.4; pointer-events: none; }
   .timeline-rail-tip[hidden] { display: none; }
+  /* The one tooltip of every control with a title (tooltip.js). */
+  .app-tooltip { position: fixed; z-index: 80; max-width: min(320px, 80vw); padding: 6px 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--text); box-shadow: 0 6px 20px rgb(0 0 0 / 16%); font-size: 12.5px; line-height: 1.35; pointer-events: none; overflow-wrap: anywhere; }
+  .app-tooltip[hidden] { display: none; }
   .timeline-rail-tip time { display: block; margin-bottom: 2px; color: var(--muted); font-size: 11px; }
   /* The newest message I sent, floating at the top of the chat while it is out of view. It overlays the chat (no layout change). */
   .pinned-message { position: absolute; top: 0; left: 0; right: 28px; z-index: 25; padding: 6px 8px 0; pointer-events: none; }
@@ -98,6 +101,11 @@
   .dashboard-stage-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line); }
   .dashboard-stage.is-collapsed .dashboard-stage-bar { border-bottom: 0; }
   .dashboard-stage-title { margin-right: auto; font-size: 13px; }
+  /* Maximised: over the whole screen but for a frame; the frame is a real element behind it, so a click on it puts the dashboard back. */
+  .dashboard-stage-frame { position: fixed; inset: 0; z-index: 60; background: color-mix(in srgb, var(--bg) 55%, transparent); backdrop-filter: blur(2px); cursor: pointer; }
+  .dashboard-stage.is-maximized { position: fixed; inset: 18px; z-index: 61; margin: 0; display: flex; flex-direction: column; box-shadow: 0 12px 48px rgba(0, 0, 0, .35); }
+  .dashboard-stage.is-maximized .dashboard-stage-body { flex: 1; max-height: none; min-height: 0; }
+  @media (max-width: 700px) { .dashboard-stage.is-maximized { inset: 10px; } }
   .dashboard-stage-position { font-size: 12px; color: var(--muted); min-width: 7.5em; text-align: center; }
   .dashboard-stage-body { max-height: min(40dvh, 380px); overflow: auto; padding: 12px; display: flex; flex-direction: column; gap: 12px; }
   /* The library's shadcn parts draw their borders in currentColor (no preflight here): in the dashboard every border is the theme line, cards and tables are quiet. */
@@ -279,27 +287,33 @@
 .version-notice button { padding: 4px 10px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: inherit; font: inherit; cursor: pointer; }
 .version-notice button:first-of-type { background: var(--accent, var(--text)); color: var(--bg); }
 
-/* Folding panels away (wide screens): a panel that is switched off takes NO room; its symbol in the dock at the right edge brings it back.
-   The left conversation list can be folded too. Narrow screens keep their own layout (bar above the chat, drawer) and have no dock. */
-.panel-dock { display: none; }
+/* Folding panels away (every width): a panel that is switched off takes NO room; its symbol in the dock brings it back. Wide screens: the dock is a
+   column at the right edge; below 1000px (tablet, phone) the panels are stacked above the chat and the dock is one slim row of the same symbols above them.
+   The left conversation list can be folded from 761px up; phones keep their drawer. */
 .side-toggle { display: none; }
+@media (min-width: 761px) {
+  .side-toggle { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; width: 32px; height: 32px; padding: 0; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: var(--text); font: inherit; cursor: pointer; }
+  .side-toggle:hover, .side-toggle:focus-visible { background: var(--panel); }
+}
+/* The newest message I sent floats over the chat; below the wide layout (tablet, phone) it is not shown at all: there it sits in the way. */
+@media (max-width: 999px) { .pinned-message { display: none !important; } }
+.workspace-split > .work-panel.is-collapsed, .workspace-split > .dashboard-stage.is-collapsed { display: none; }
+.workspace-split > .work-panel > .work-panel-bar > button, .workspace-split > .dashboard-stage > .dashboard-stage-bar > button:last-child { display: none; }
+.workspace-split.chat-hidden > .workspace-chat-column { display: none; }
+.workspace-split.chat-hidden > .dashboard-stage { flex: 1 1 0; }
+.panel-dock { display: flex; flex: 0 0 auto; flex-direction: row; justify-content: flex-end; align-items: center; gap: 4px; padding: 6px 0 0; order: -2; }
+.panel-dock[hidden] { display: none; }
+.panel-dock-button { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; padding: 0; border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--muted); cursor: pointer; }
+.panel-dock-button:hover, .panel-dock-button:focus-visible { background: var(--panel); color: var(--text); outline: 2px solid transparent; }
+.panel-dock-button[aria-pressed="true"] { border-color: var(--line); background: var(--panel); color: var(--text); }
+.dock-icon { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.panel-dock-dot { position: absolute; top: 4px; right: 4px; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+.panel-dock-dot[data-status="running"] { background: var(--accent, var(--text)); }
+.panel-dock-dot[data-status="stale"] { background: var(--danger); }
 @media (min-width: 1000px) {
   /* Unlayered, so it must not touch the widths the layered rules above give the chat: only the case "the dock and nothing else". */
   .workspace-split:has(> .panel-dock:not([hidden])) { flex-direction: row; }
   .workspace-split:has(> .panel-dock:not([hidden])):not(:has(> .work-panel:not([hidden]):not(.is-collapsed))):not(:has(> .dashboard-stage:not([hidden]):not(.is-collapsed))) > .workspace-chat-column { flex: 1 1 0; min-width: 0; }
-  .workspace-split > .work-panel.is-collapsed, .workspace-split > .dashboard-stage.is-collapsed { display: none; }
-  .workspace-split > .work-panel > .work-panel-bar > button, .workspace-split > .dashboard-stage > .dashboard-stage-bar > button:last-child { display: none; }
-  .workspace-split.chat-hidden > .workspace-chat-column { display: none; }
-  .workspace-split.chat-hidden > .dashboard-stage { flex: 1 1 0; }
-  .panel-dock { display: flex; flex: 0 0 auto; flex-direction: column; align-items: center; gap: 4px; padding: 12px 6px 0 4px; order: 9; }
-  .panel-dock[hidden] { display: none; }
-  .panel-dock-button { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; padding: 0; border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--muted); cursor: pointer; }
-  .panel-dock-button:hover, .panel-dock-button:focus-visible { background: var(--panel); color: var(--text); outline: 2px solid transparent; }
-  .panel-dock-button[aria-pressed="true"] { border-color: var(--line); background: var(--panel); color: var(--text); }
-  .dock-icon { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
-  .panel-dock-dot { position: absolute; top: 4px; right: 4px; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
-  .panel-dock-dot[data-status="running"] { background: var(--accent, var(--text)); }
-  .panel-dock-dot[data-status="stale"] { background: var(--danger); }
-  .side-toggle { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; width: 32px; height: 32px; padding: 0; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: var(--text); font: inherit; cursor: pointer; }
-  .side-toggle:hover, .side-toggle:focus-visible { background: var(--panel); }
+  .panel-dock { flex-direction: column; justify-content: flex-start; gap: 4px; padding: 12px 6px 0 4px; order: 9; }
+  .panel-dock-button { width: 32px; height: 32px; }
 }

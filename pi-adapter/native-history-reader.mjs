@@ -21,7 +21,8 @@ export class NativeHistoryReader {
   * A session file of any size works; it is never held in memory. Read-only, same root and header checks as load(). */
  async outlineEntries(id, cwd, { maxBytes = 1024 * 1024 * 1024 } = {}) {
   for (const configured of this.roots) {
-   const root = await realpath(configured);
+   let root;
+   try { root = await realpath(configured); } catch (error) { if (error.code === 'ENOENT') continue; throw error; }
    const visit = async (directory, depth) => {
     if (depth > 2) return;
     for (const item of await readdir(directory, { withFileTypes: true })) {
@@ -134,7 +135,8 @@ export class NativeHistoryReader {
  }
  async load(id, cwd) {
   for (const configured of this.roots) {
-   const root = await realpath(configured);
+   let root;
+   try { root = await realpath(configured); } catch (error) { if (error.code === 'ENOENT') continue; throw error; }
    const visit = async (directory, depth) => {
     if (depth > 2) return;
     for (const item of await readdir(directory, { withFileTypes: true })) {

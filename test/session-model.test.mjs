@@ -11,6 +11,7 @@ import { createOwnerServer } from '../pi-adapter/owner-server.mjs';
 import { createPiService } from '../pi-adapter/service.mjs';
 import { startRelayClient } from '../pi-adapter/relay-client.mjs';
 import { createMcpTools } from '../pi-adapter/mcp-tools.mjs';
+import { createStreamState } from '../dashboard/public/stream-state.js';
 
 // The chat header picks model and reasoning of ONE chat (neutral feature `session-model-v1`): PI sessions of both kinds, native console and RPC child.
 const PLAIN = { provider: 'p', id: 'plain', reasoning: false }, THINKER = { provider: 'p', id: 'thinker', reasoning: true }, BIG = { provider: 'q', id: 'big/x', reasoning: true, thinkingLevelMap: { xhigh: 'x' } };
@@ -49,7 +50,11 @@ test('the gateway lists and switches for an RPC child and for a native console; 
   class Fake extends EventEmitter {
     id = 'rpc-1'; cwd = directory; busy = false;
     async ready() { return { sessionId: this.id }; }
-    async snapshot() { return { entries: [], leafId: null, busy: false }; }
+    async snapshot() { return { entries: [
+      { id: 'u', parentId: null, type: 'message', message: { role: 'user', content: [{ type: 'text', text: 'hello' }] } },
+      { id: 'm', parentId: 'u', type: 'model_change', provider: state.model.provider, modelId: state.model.id },
+      { id: 't', parentId: 'm', type: 'thinking_level_change', thinkingLevel: state.thinkingLevel },
+    ], leafId: 't', busy: false }; }
     async command(type, data) {
       sent.push([type, data]);
       if (type === 'get_available_models') return { models: LIST };
@@ -64,14 +69,55 @@ test('the gateway lists and switches for an RPC child and for a native console; 
   const service = await createPiService({ directory, roots: [directory], sessionRoots: [directory], makeRpc: () => fake });
   const origin = `http://127.0.0.1:${service.server.address().port}`;
   const post = (route, body) => fetch(origin + route, { method: 'POST', headers: { origin, 'content-type': 'application/json', 'x-hayate-webui': '1' }, body: JSON.stringify(body) });
+  const subscriptions = [];
   try {
     assert.equal((await post('/api/pi/sessions', { cwd: directory })).status, 201);
     const listed = await (await fetch(origin + '/api/pi/sessions/rpc-1/models')).json();
     assert.deepEqual(listed.models.map(item => item.ref), ['p/plain', 'p/thinker', 'q/big/x']); assert.deepEqual(listed.current, { model: 'p/plain', thinking: 'off' });
+    const page = await (await fetch(origin + '/api/pi/sessions/rpc-1/snapshot?view=remote')).json();
+    const clients = [0, 1].map(() => { const client = createStreamState({ fetchChanges: async () => ({}), reload: () => {} }); client.reset('rpc-1', page); return client; });
+    // Two independent SSE connections, not a manually duplicated changes response.
+    for (const client of clients) {
+      const controller = new AbortController(); subscriptions.push(controller);
+      const response = await fetch(origin + '/api/pi/events', { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]) });
+      assert.equal(response.status, 200);
+      const reader = response.body.getReader(), decoder = new TextDecoder();
+      client.nextUsage = (async () => {
+        let pending = '';
+        while (true) {
+          const { value, done } = await reader.read(); if (done) throw Error('SSE closed before usage.update');
+          pending += decoder.decode(value, { stream: true });
+          let end;
+          while ((end = pending.indexOf('\n\n')) >= 0) {
+            const frame = pending.slice(0, end); pending = pending.slice(end + 2);
+            if (!frame.startsWith('data: ')) continue;
+            const message = JSON.parse(frame.slice(6));
+            if (message.type !== 'stream') continue;
+            client.receive(message.envelope);
+            if (message.envelope.kind === 'usage.update') return message.envelope.data.usage;
+          }
+        }
+      })();
+    }
     sent.length = 0;
     const done = await post('/api/pi/sessions/rpc-1/model', { model: 'q/big/x', thinking: 'xhigh' });
     assert.equal(done.status, 200); assert.deepEqual((await done.json()).current, { model: 'q/big/x', thinking: 'xhigh' });
+    // No session file exists yet: a fresh read must retain the conversation and
+    // report the current model without requesting an unbounded RPC history.
+    const afterChoice = await fetch(origin + '/api/pi/sessions/rpc-1/snapshot?view=remote');
+    assert.equal(afterChoice.status, 200);
+    const currentPage = await afterChoice.json();
+    assert.equal(currentPage.messages.at(-1).id, 'u');
+    assert.equal(currentPage.usage.provider, 'q');
+    assert.equal(currentPage.usage.model, 'big/x');
+    assert.equal(currentPage.usage.thinkingLevel, 'xhigh');
+    assert.equal(sent.some(([type]) => type === 'get_entries'), false);
     assert.deepEqual(sent.filter(([type]) => type.startsWith('set_')), [['set_model', { provider: 'q', modelId: 'big/x' }], ['set_thinking_level', { level: 'xhigh' }]], 'a model id with a slash stays whole');
+    const updates = await Promise.all(clients.map(client => client.nextUsage));
+    for (let i = 0; i < clients.length; i++) {
+      assert.equal(updates[i].provider, 'q'); assert.equal(updates[i].model, 'big/x'); assert.equal(updates[i].thinkingLevel, 'xhigh');
+      assert.deepEqual(clients[i].view.usage, updates[i]);
+    }
     sent.length = 0;
     for (const [body, code] of [[{ model: 'nobody/none' }, 'unknown-model'], [{ thinking: 'max' }, 'unsupported-reasoning'], [{}, 'nothing-chosen'], [{ model: 5 }, 'invalid']]) {
       const refused = await post('/api/pi/sessions/rpc-1/model', body); assert.equal(refused.status, 409, JSON.stringify(body)); assert.equal((await refused.json()).code, code);
@@ -81,7 +127,7 @@ test('the gateway lists and switches for an RPC child and for a native console; 
     assert.equal((await fetch(origin + '/api/pi/sessions/rpc-1/model')).status, 405); assert.equal((await post('/api/pi/sessions/rpc-1/models', {})).status, 405);
     const evil = await fetch(origin + '/api/pi/sessions/rpc-1/model', { method: 'POST', headers: { origin: 'http://evil.test', 'content-type': 'application/json', 'x-hayate-webui': '1' }, body: '{"thinking":"low"}' }); assert.equal(evil.status, 403);
     const saved = await fetch(origin + '/api/pi/sessions/disk_unknown/models'); assert.equal(saved.status, 409); assert.equal((await saved.json()).code, 'not-available');
-  } finally { await service.stop(); await rm(directory, { recursive: true, force: true }); }
+  } finally { for (const controller of subscriptions) controller.abort(); await service.stop(); await rm(directory, { recursive: true, force: true }); }
 });
 
 test('the relay translates the two neutral actions to the two routes; models is a read, model carries only its two fields', async () => {

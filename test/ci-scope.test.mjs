@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { selectScope } from '../scripts/ci-scope.mjs';
@@ -14,9 +14,10 @@ test('explicit groups select only their own paths, including previous head', t =
   writeFileSync(join(cwd, 'base'), 'base'); git('add', '.'); git('commit', '-qm', 'base');
   const base = git('rev-parse', 'HEAD'); git('update-ref', 'refs/remotes/origin/main', base);
   const groups = {
-    sidebar: ['test/sidebar.browser.mjs', 'test/sidebar-footer.browser.mjs'],
+    sidebar: ['test/sidebar.browser.mjs', 'test/sidebar-footer.browser.mjs', 'test/menu-stays.browser.mjs'],
     'session-sort': ['dashboard/public/session-sort.js', 'test/session-sort.test.mjs'],
     'pending-order': ['dashboard/public/pending-order.js', 'test/pending-order.test.mjs'],
+    'chat-browser': ['test/draft-follows-chat.browser.mjs', 'test/pi-main-chat.browser.mjs', 'test/timeline-rail-full.browser.mjs'],
   };
   const commitPath = path => {
     mkdirSync(dirname(join(cwd, path)), { recursive: true });
@@ -32,6 +33,35 @@ test('explicit groups select only their own paths, including previous head', t =
     git('reset', '--hard', base);
     commitPath(paths[0]); assert.equal(scope(commitPath(paths[1])), group);
   }
+  // Exercise the real workflow's allowlist with the selector's actual result.
+  const workflowPath = new URL('../.forgejo/workflows/ci.yml', import.meta.url);
+  let workflow;
+  try { workflow = readFileSync(workflowPath, 'utf8'); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  if (workflow) {
+    assert.match(workflow, /if \[ "\$CI_SCOPE" = sidebar \]; then\s+node test\/menu-stays\.browser\.mjs\s+fi/);
+  }
+  const workflowScope = candidate => {
+    if (!workflow) return candidate; // Public snapshots omit the private workflow.
+    const statement = workflow.match(/case "\$scope_candidate" in [^\n]+\) scope=\$scope_candidate;; esac/);
+    assert.ok(statement);
+    return execFileSync('sh', ['-ec', `scope=full; scope_candidate="$1"; ${statement[0]}; printf %s "$scope"`, 'sh', candidate], { encoding: 'utf8' });
+  };
+  git('reset', '--hard', base);
+  assert.equal(workflowScope(scope(commitPath('test/remote-project.browser.mjs'))), 'remote-project-browser');
+  git('reset', '--hard', base);
+  commitPath('test/remote-project.browser.mjs');
+  assert.equal(workflowScope(scope(commitPath('dashboard/public/workspace-client.js'))), 'full');
+  git('reset', '--hard', base);
+  commitPath('test/remote-project.browser.mjs');
+  assert.equal(scope(commitPath('test/sidebar.browser.mjs')), 'full');
+  for (let mask = 1; mask < 8; mask++) {
+    git('reset', '--hard', base);
+    let head;
+    for (const [i, path] of groups['chat-browser'].entries()) if (mask & (1 << i)) head = commitPath(path);
+    assert.equal(scope(head), 'chat-browser', `chat-browser combination ${mask}`);
+  }
+  git('reset', '--hard', base);
+  commitPath(groups['chat-browser'][0]); assert.equal(scope(commitPath('dashboard/public/workspace-client.js')), 'full');
   git('reset', '--hard', base);
   commitPath(groups['session-sort'][0]); const mixed = commitPath(groups['pending-order'][0]);
   assert.equal(scope(mixed), 'full');
@@ -41,6 +71,43 @@ test('explicit groups select only their own paths, including previous head', t =
   assert.equal(scope(commitPath('dashboard/public/unknown.js')), 'full');
   git('reset', '--hard', base);
   commitPath(groups.sidebar[0]); assert.equal(scope(commitPath('unmapped')), 'full');
+});
+
+test('workflow accepts chat-browser and runs its browser tests with the focused baseline', () => {
+  let workflow;
+  try { workflow = readFileSync(new URL('../.forgejo/workflows/ci.yml', import.meta.url), 'utf8'); }
+  catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    const snapshot = JSON.parse(readFileSync(new URL('../PUBLIC-SNAPSHOT.json', import.meta.url), 'utf8'));
+    assert.equal(snapshot.schema, 1);
+    assert.match(snapshot.sourceSHA, /^[a-f0-9]{40}$/);
+    assert.ok(Array.isArray(snapshot.files));
+    assert.ok(snapshot.files.some(file => file.path === '.github/workflows/ci.yml'));
+    assert.ok(!snapshot.files.some(file => file.path.startsWith('.forgejo/')));
+    const publicWorkflow = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
+    assert.match(publicWorkflow, /runs-on: ubuntu-latest/);
+    assert.match(publicWorkflow, /npm test/);
+    return; // Scope semantics above/below still run; private workflow bytes are authority-pinned by the publisher.
+  }
+  const selection = workflow.match(/case "\$scope_candidate" in ([^\n]+)\) scope=\$scope_candidate;; esac/);
+  assert.ok(selection);
+  assert.ok(selection[1].split('|').includes('chat-browser'));
+  const focused = workflow.match(/if \[ "\$CI_SCOPE" != full \]; then\n([\s\S]*?)\n              exit 0/);
+  assert.ok(focused);
+  const calls = execFileSync('sh', ['-ec', `npm() { :; }; npx() { :; }; node() { echo "$*"; }; CI_SCOPE=chat-browser; ${focused[1]}`], { encoding: 'utf8' }).trim().split('\n');
+  for (const file of ['sidebar', 'sidebar-footer', 'session-picker', 'send-order', 'draft-follows-chat', 'pi-main-chat', 'timeline-rail-full']) {
+    assert.ok(calls.includes(`test/${file}.browser.mjs`), file);
+  }
+  assert.ok(calls.includes('--test test/ci-scope.test.mjs test/session-sort.test.mjs test/pending-order.test.mjs'));
+  assert.ok(selection[1].split('|').includes('remote-project-browser'));
+  const remoteCalls = execFileSync('sh', ['-ec', `npm() { :; }; npx() { :; }; node() { echo "$*"; }; CI_SCOPE=remote-project-browser; ${focused[1]}`], { encoding: 'utf8' }).trim().split('\n');
+  assert.ok(remoteCalls.includes('test/remote-project.browser.mjs'));
+  assert.ok(!remoteCalls.includes('test/draft-follows-chat.browser.mjs'));
+  for (const file of ['sidebar', 'sidebar-footer', 'session-picker', 'send-order']) {
+    assert.ok(remoteCalls.includes(`test/${file}.browser.mjs`), file);
+  }
+  assert.ok(remoteCalls.includes('--test test/ci-scope.test.mjs test/session-sort.test.mjs test/pending-order.test.mjs'));
+  assert.ok(remoteCalls.includes('--test test/ci-playwright-version.test.mjs'));
 });
 
 test('scope selection uses verified branch history and fails closed', t => {

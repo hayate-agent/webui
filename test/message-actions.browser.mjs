@@ -31,6 +31,7 @@ const backend = createServer(async (req, res) => {
  }
  if (req.method === 'POST') { let raw = ''; for await (const chunk of req) raw += chunk; try { const body = JSON.parse(raw); sent.push(body.input);
   if (body.input?.action === 'fork') return json({ id: 'forked', title: 'Action chat · Fork', text: '' });
+  if (body.input?.action === 'react') { const m = history.find(x => x.id === body.input.messageId); const own = (m.reactions ?? []).filter(r => r.emoji !== body.input.emoji); m.reactions = body.input.remove ? own : [...own, { emoji: body.input.emoji, by: 'operator', at: 1 }]; return json({ reacted: true, changed: true, reactions: m.reactions }); }
   if (body.input?.action === 'rewind') { const at = history.findIndex(m => m.id === body.input.entryId); if (at >= 0) history.splice(at); return json({ rewound: true }); } } catch {} return json({ accepted: true }); }
  res.writeHead(404); res.end();
 });
@@ -44,11 +45,14 @@ try {
  const context = await browser.newContext({ viewport: { width: 1200, height: 900 }, permissions: ['clipboard-read', 'clipboard-write'] });
  const page = await context.newPage(); const errors = []; page.on('pageerror', error => errors.push(error.message));
  await page.goto(origin);
- await page.getByRole('button', { name: 'Action chat', exact: true }).first().click(); await page.getByText('Thanks', { exact: true }).waitFor();
+ await page.getByRole('button', { name: 'Action chat', exact: true }).first().click(); await page.locator('.workspace-content article.message').filter({ hasText: 'Thanks' }).first().waitFor();
  const row = text => page.locator('.workspace-content article.message').filter({ hasText: text }).first();
  const names = async text => row(text).locator('[data-message-action]').evaluateAll(nodes => nodes.map(node => node.dataset.messageAction));
- const wanted = FEATURES.includes('fork-at-message-v1') ? FEATURES.includes('rewind-from-message-v1') ? ['reply', 'forward', 'copy', 'delete'] : ['reply', 'forward', 'copy'] : FEATURES.includes('rewind-from-message-v1') ? ['reply', 'copy', 'delete'] : ['reply', 'copy'];
- for (const text of ['Start the job', 'Working on it', 'Let me think about it', 'Thanks']) assert.deepEqual(await names(text), wanted, `${text}: actions on every message kind`);
+ const withReact = list => FEATURES.includes('reactions-v1') ? [list[0], 'react', ...list.slice(1)] : list;
+ const wanted1 = FEATURES.includes('fork-at-message-v1') ? FEATURES.includes('rewind-from-message-v1') ? ['reply', 'forward', 'copy', 'delete'] : ['reply', 'forward', 'copy'] : FEATURES.includes('rewind-from-message-v1') ? ['reply', 'copy', 'delete'] : ['reply', 'copy'];
+ const wanted = withReact(wanted1);
+ for (const text of ['Working on it', 'Let me think about it']) assert.deepEqual(await names(text), wanted, `${text}: actions on every agent message kind`);
+ for (const text of ['Start the job', 'Thanks']) assert.deepEqual(await names(text), wanted1, `${text}: my own messages get no emoji`);
  // hidden until hover, visible on hover
  const bar = row('Working on it').locator('.message-actions');
  assert.equal(await bar.evaluate(node => getComputedStyle(node).opacity), '0', 'quiet while not hovered');
@@ -59,15 +63,35 @@ try {
  const box = await row('Working on it').locator('[data-message-action=reply]').boundingBox();
  assert.ok(box.width <= 28 && box.height <= 28, `small icons ${JSON.stringify(box)}`);
  if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT });
- // Reply: quote in the composer, typed text stays
+ // Reply: the WHOLE message is a set-off bar above the field, never text inside it; what was typed stays
  const editor = page.getByRole('textbox').first();
  await editor.fill('My note');
  await row('Working on it').hover(); await row('Working on it').locator('[data-message-action=reply]').click();
- assert.equal(await editor.inputValue(), 'My note\n\n> Working on it\n> second line\n\n');
- await row('Let me think about it').hover(); await row('Let me think about it').locator('[data-message-action=reply]').click();
- assert.match(await editor.inputValue(), /> Let me think about it\n\n$/, 'a thinking block is quoted by its thinking');
+ const replyBar = page.locator('.ui-reply-bar');
+ assert.equal(await replyBar.isVisible(), true, 'a bar above the field shows what is answered');
+ assert.equal(await replyBar.locator('.ui-reply-bar-text').textContent(), 'Working on it\nsecond line', 'the whole message, not a part');
+ assert.equal(await editor.inputValue(), 'My note', 'nothing is copied into the field');
  assert.equal(await editor.evaluate(node => document.activeElement === node), true, 'the cursor is in the composer');
  assert.equal(sent.length, 0, 'Reply sends nothing');
+ await row('Let me think about it').hover(); await row('Let me think about it').locator('[data-message-action=reply]').click();
+ assert.equal(await replyBar.locator('.ui-reply-bar-text').textContent(), 'Let me think about it', 'a thinking block is quoted by its thinking; a new Reply replaces the old target');
+ if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT.replace(/\.png$/, '-reply.png') });
+ // the bar belongs to this chat's draft and can be dismissed
+ await page.getByRole('button', { name: 'Cancel reply' }).click();
+ assert.equal(await replyBar.isVisible(), false); assert.equal(await editor.inputValue(), 'My note');
+ // sending: the whole quote goes to the agent in front of what was typed; the sent message shows the bar again
+ await row('Working on it').hover(); await row('Working on it').locator('[data-message-action=reply]').click();
+ await editor.fill('Yes please'); await page.locator('.bui-composer button[type=submit]').click();
+ await page.waitForFunction(() => document.querySelector('.bui-composer textarea').value === '');
+ const sentMessage = sent.find(item => item.action === 'send'); assert.ok(sentMessage, 'the message was sent');
+ assert.equal(sentMessage.text, '> Working on it\n> second line\n\nYes please');
+ assert.equal(await replyBar.isVisible(), false, 'the bar is gone after sending');
+ await page.waitForSelector('.message-quote');
+ const quoteBox = await page.locator('.workspace-content .message-quote').last().boundingBox();
+ assert.ok(quoteBox && quoteBox.width > 60, 'the sent message shows the quote as a bar');
+ assert.equal(await page.locator('.workspace-content article.message').filter({ hasText: 'Yes please' }).last().locator('p').last().textContent(), 'Yes please');
+ if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT.replace(/\.png$/, '-sent.png') });
+ sent.length = 0;
  await editor.fill('');
  // Copy: the whole text of the message on the clipboard, also while the agent is running and events keep arriving (the reported case).
  const clip = () => page.evaluate(() => navigator.clipboard.readText());
@@ -115,7 +139,7 @@ try {
   await page.waitForFunction(() => document.querySelector('.workspace-content')?.textContent.includes('Working on it') && !document.querySelector('.workspace-content')?.textContent.includes('Thanks'));
   const fork = sent.find(item => item.action === 'fork'); assert.ok(fork, 'a fork was requested'); assert.equal(fork.entryId, 'a0'); assert.equal(fork.at, true, 'up to and including this message'); assert.equal(fork.streamId, 'chat');
   assert.equal(await page.getByRole('textbox').first().evaluate(node => document.activeElement === node), true, 'the composer of the new chat has the cursor');
-  await page.getByRole('button', { name: 'Action chat', exact: true }).first().click(); await page.getByText('Thanks', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Action chat', exact: true }).first().click(); await page.locator('.workspace-content article.message').filter({ hasText: 'Thanks' }).first().waitFor();
  }
  if (wanted.includes('delete')) {
   await row('Thanks').hover(); await row('Thanks').locator('[data-message-action=delete]').click();
@@ -128,6 +152,54 @@ try {
   const rewind = sent.find(item => item.action === 'rewind'); assert.equal(rewind.entryId, 'u1'); assert.equal(rewind.streamId, 'chat');
   assert.equal(await page.getByText('Let me think about it').count() > 0, true, 'what came before stays');
  }
+ if (wanted.includes('react')) {
+  // The icon is there, a picker opens beside the message, the choice hangs on THAT message and goes to the agent.
+  await row('Working on it').hover(); await row('Working on it').locator('[data-message-action=react]').click();
+  const picker = row('Working on it').locator('.reaction-picker'); await picker.waitFor();
+  { const p = await picker.boundingBox(), b = await row('Working on it').locator('.message-actions').boundingBox(), m = await row('Working on it').boundingBox();
+    assert.ok(p.x >= m.x + m.width - 1 && Math.abs(p.x - b.x) <= 6, `the picker opens at the action bar, beside the bubble ${JSON.stringify({ p, b, m })}`);
+    assert.ok(p.y + p.height <= b.y + 2, `directly above the bar, not below the bubble ${JSON.stringify({ p, b })}`);
+    assert.ok(p.y + p.height < m.y + m.height, 'not at the bottom edge under the message'); }
+  assert.deepEqual(await picker.locator('[data-reaction-choice]').evaluateAll(n => n.map(x => x.dataset.reactionChoice)), ['👍', '❤️', '😂', '😮', '😢', '🤔', '🙏', '🔥']);
+  await page.keyboard.press('Escape'); assert.equal(await picker.count(), 0, 'Escape closes the picker');
+  assert.equal(sent.some(item => item.action === 'react'), false, 'opening the picker sends nothing');
+  await row('Working on it').hover(); await row('Working on it').locator('[data-message-action=react]').click();
+  await row('Working on it').locator('[data-reaction-choice="🤔"]').click();
+  await page.waitForFunction(() => document.querySelector('[data-message-id="a0"] [data-message-reaction]'));
+  const reacted = sent.find(item => item.action === 'react'); assert.deepEqual({ ...reacted }, { action: 'react', streamId: 'chat', messageId: 'a0', emoji: '🤔' }, 'one request: which chat, which message, which emoji');
+  assert.deepEqual(await row('Working on it').locator('[data-message-reaction]').evaluateAll(n => n.map(x => x.dataset.messageReaction)), ['🤔']);
+  assert.equal(await row('Start the job').locator('[data-message-reaction]').count(), 0, 'it hangs on that message only');
+  // geometry: the emoji sits on the upper edge of its own bubble
+  const bubble = await row('Working on it').boundingBox(), chip = await row('Working on it').locator('[data-message-reaction]').boundingBox();
+  assert.ok(chip.y < bubble.y + 8 && chip.y + chip.height > bubble.y - 20 && chip.x >= bubble.x && chip.x + chip.width <= bubble.x + bubble.width + 1, `emoji on the bubble edge ${JSON.stringify({ chip, bubble })}`);
+  if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT.replace(/\.png$/, '-react.png') });
+  // the second emoji stacks; a click on a chip takes THAT emoji back
+  await row('Working on it').hover(); await row('Working on it').locator('[data-message-action=react]').click();
+  assert.equal(await row('Working on it').locator('[data-reaction-choice="🤔"]').getAttribute('aria-checked'), 'true', 'the picker shows what is already set');
+  await row('Working on it').locator('[data-reaction-choice="👍"]').click();
+  await page.waitForFunction(() => document.querySelectorAll('[data-message-id="a0"] [data-message-reaction]').length === 2);
+  await row('Working on it').locator('[data-message-reaction="🤔"]').click();
+  await page.waitForFunction(() => document.querySelectorAll('[data-message-id="a0"] [data-message-reaction]').length === 1);
+  const removed = sent.filter(item => item.action === 'react').at(-1); assert.equal(removed.remove, true); assert.equal(removed.emoji, '🤔');
+  // a click on the emoji that is picked again in the picker also removes it
+  await row('Working on it').hover(); await row('Working on it').locator('[data-message-action=react]').click();
+  await row('Working on it').locator('[data-reaction-choice="👍"]').click();
+  await page.waitForFunction(() => !document.querySelector('[data-message-id="a0"] [data-message-reaction]'));
+  // bubbles: mine on the right, the agent's on the left, the action bar beside the bubble
+  const mine = await row('Start the job').boundingBox(), theirs = await row('Working on it').boundingBox(), lane = await page.locator('.workspace-content').boundingBox();
+  assert.ok(mine.x + mine.width > theirs.x + theirs.width + 20, `my bubble is on the right ${JSON.stringify({ mine, theirs })}`);
+  assert.ok(theirs.x < lane.x + lane.width / 2, 'the agent bubble starts on the left');
+  await row('Working on it').hover(); await page.waitForTimeout(200);
+  const bar = await row('Working on it').locator('.message-actions').boundingBox();
+  assert.ok(Math.abs(bar.y + bar.height - (theirs.y + theirs.height)) <= 4 && bar.y + bar.height / 2 > theirs.y + theirs.height / 2, `the bar sits at the BOTTOM of the bubble, not in its middle ${JSON.stringify({ bar, theirs })}`);
+  assert.ok(bar.x >= theirs.x + theirs.width - 1, `the bar is beside the agent bubble ${JSON.stringify({ bar, theirs })}`);
+  await row('Start the job').hover(); await page.waitForTimeout(200);
+  const mineBar = await row('Start the job').locator('.message-actions').boundingBox();
+  assert.ok(mineBar.x + mineBar.width <= mine.x + 1, `the bar is beside my bubble ${JSON.stringify({ mineBar, mine })}`);
+  // the bar stays reachable: moving from the bubble to the bar keeps it visible
+  await row('Working on it').hover(); await row('Working on it').locator('[data-message-action=copy]').hover(); await page.waitForTimeout(200);
+  assert.equal(await row('Working on it').locator('.message-actions').evaluate(n => getComputedStyle(n).opacity), '1');
+ } else assert.equal(await page.locator('[data-message-action=react]').count(), 0, 'no emoji icon on an agent that does not take reactions');
  assert.deepEqual(errors, []);
  console.log(`Message actions (${wanted.join(', ')}) work.`);
 } catch (error) { console.error(error); process.exitCode = 1;

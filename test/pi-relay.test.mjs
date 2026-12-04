@@ -63,22 +63,30 @@ test('authenticated relay scopes routes, never forwards cookies and rejects repl
   assert.equal((await neutral('messages', { action: 'stop', streamId: 'existing' })).ok, true); assert.equal(calls, before + 1, 'stop reaches the abort route');
   assert.equal(postUrls.at(-1), '/api/pi/sessions/existing/abort', 'and exactly that route');
   assert.equal((await neutral('messages', { action: 'stop', streamId: '../x' })).ok, false); assert.equal(calls, before + 1);
-  assert.deepEqual((await neutral('projects', { action: 'list' })).result.features, ['working-directory-v1', 'directory-create-v1', 'turn-control-v1', 'pi-live-v1', 'work-list-v1', 'work-step-v1', 'session-model-v1']);
-  const denied = once(ws, 'response'); ws.emit('message', Buffer.from(JSON.stringify({ ...frame, id: randomUUID(), input: { action: 'pi', route: '/api/auth/session' } })), false); assert.equal((await denied)[0].ok, false); assert.equal(calls, 2);
+  // Emoji reaction (reactions-v1): exactly that route with the known fields; anything else never reaches the adapter.
+  const afterStop = calls;
+  assert.equal((await neutral('messages', { action: 'react', streamId: 'existing', messageId: 'm1', emoji: '🤔' })).ok, true);
+  assert.equal(postUrls.at(-1), '/api/pi/sessions/existing/react', 'reactions go to exactly that route');
+  assert.equal(calls, afterStop + 1);
+  for (const input of [{ streamId: '../x', messageId: 'm1', emoji: '👍' }, { streamId: 'existing', messageId: 5, emoji: '👍' }, { streamId: 'existing', messageId: 'm1', emoji: 'x'.repeat(17) }, { streamId: 'existing', messageId: 'm1', emoji: '👍', remove: 'yes' }, { streamId: 'existing', messageId: 'm1', emoji: '👍', route: '/abort' }])
+    assert.equal((await neutral('messages', { action: 'react', ...input })).ok, false, JSON.stringify(input));
+  assert.equal(calls, afterStop + 1, 'a malformed reaction never reaches the adapter');
+  assert.deepEqual((await neutral('projects', { action: 'list' })).result.features, ['working-directory-v1', 'directory-create-v1', 'turn-control-v1', 'pi-live-v1', 'work-list-v1', 'work-step-v1', 'session-model-v1', 'reactions-v1']);
+  const denied = once(ws, 'response'); ws.emit('message', Buffer.from(JSON.stringify({ ...frame, id: randomUUID(), input: { action: 'pi', route: '/api/auth/session' } })), false); assert.equal((await denied)[0].ok, false); assert.equal(calls, 3);
   const creation = { action: 'create', projectId: null, cwd: '/fixture', title: 'New', idempotencyKey: randomUUID() };
   const invoke = async input => { const answer = once(ws, 'response'); ws.emit('message', Buffer.from(JSON.stringify({ type: 'request', id: randomUUID(), capability: 'streams', input })), false); return (await answer)[0]; };
-  assert.equal((await invoke(creation)).result.id, 'created-session'); assert.equal(calls, 3);
-  assert.equal((await invoke(creation)).result.id, 'created-session'); assert.equal(calls, 3);
+  assert.equal((await invoke(creation)).result.id, 'created-session'); assert.equal(calls, 4);
+  assert.equal((await invoke(creation)).result.id, 'created-session'); assert.equal(calls, 4);
   const message = async input => { const answer = once(ws, 'response'); ws.emit('message', Buffer.from(JSON.stringify({ type: 'request', id: randomUUID(), capability: 'messages', input })), false); return (await answer)[0]; };
   const submission = { action: 'send', streamId: 'existing', id: randomUUID(), text: 'followup', mode: 'followUp' };
   assert.equal((await message({ ...submission, action: 'submission-status' })).result.status, 'unknown');
-  assert.equal((await message(submission)).ok, true); assert.equal(calls, 4);
-  assert.equal((await message({ ...submission, action: 'submission-status' })).result.status, 'accepted'); assert.equal(calls, 4, 'lookup never resends');
-  assert.equal((await message(submission)).ok, false); assert.equal(calls, 4, 'same attempt never executes twice');
+  assert.equal((await message(submission)).ok, true); assert.equal(calls, 5);
+  assert.equal((await message({ ...submission, action: 'submission-status' })).result.status, 'accepted'); assert.equal(calls, 5, 'lookup never resends');
+  assert.equal((await message(submission)).ok, false); assert.equal(calls, 5, 'same attempt never executes twice');
   await client.stop();
   client = await startRelayClient({ endpoint: 'https://relay.example', stateFile, adapterOrigin: `http://127.0.0.1:${local.address().port}`, WebSocketClass: FakeWS, mcpTools: noMcp });
-  assert.equal((await invoke(creation)).result.id, 'created-session'); assert.equal(calls, 4, 'creation replay after restart does not spawn twice');
-  assert.equal((await invoke({ ...creation, cwd: '/changed' })).ok, false); assert.equal(calls, 4);
+  assert.equal((await invoke(creation)).result.id, 'created-session'); assert.equal(calls, 5, 'creation replay after restart does not spawn twice');
+  assert.equal((await invoke({ ...creation, cwd: '/changed' })).ok, false); assert.equal(calls, 5);
   assert.equal((await message({ ...submission, action: 'submission-status' })).result.status, 'unknown', 'lost in-memory receipt never claims acceptance');
   for (let index = 0; index < 4100; index++) assert.equal((await message({ ...submission, action: 'submission-status' })).ok, true, 'polling must not exhaust mutation replay ledger');
   const fork = { action: 'fork', streamId: 'existing', idempotencyKey: randomUUID() };
@@ -91,27 +99,27 @@ test('authenticated relay scopes routes, never forwards cookies and rejects repl
   assert.equal(eligibility.result.eligible, false);
   assert.equal(eligibility.result.reason, 'Reload original connector');
   const refused = await invoke(fork);
-  assert.equal(refused.ok, false); assert.equal(calls, 4, 'definite preflight rejection does not create a worker');
+  assert.equal(refused.ok, false); assert.equal(calls, 5, 'definite preflight rejection does not create a worker');
   forkEligible = true;
-  assert.equal((await invoke(fork)).result.id, 'created-session'); assert.equal(calls, 5, 'same identity can retry after connector update');
-  assert.equal((await invoke(fork)).result.id, 'created-session'); assert.equal(calls, 5, 'fork replay does not spawn twice');
-  assert.equal((await invoke({ ...fork, streamId: 'different' })).ok, false); assert.equal(calls, 5);
+  assert.equal((await invoke(fork)).result.id, 'created-session'); assert.equal(calls, 6, 'same identity can retry after connector update');
+  assert.equal((await invoke(fork)).result.id, 'created-session'); assert.equal(calls, 6, 'fork replay does not spawn twice');
+  assert.equal((await invoke({ ...fork, streamId: 'different' })).ok, false); assert.equal(calls, 6);
   // Fork from one message: the message id travels to the adapter, is part of the replay identity, and is validated.
   const partial = { action: 'fork', streamId: 'existing', entryId: 'abc123', idempotencyKey: randomUUID() };
   const checksBefore = forkChecks.length;
-  assert.equal((await invoke(partial)).result.id, 'created-session'); assert.equal(calls, 6);
+  assert.equal((await invoke(partial)).result.id, 'created-session'); assert.equal(calls, 7);
   // The fork itself asks the adapter before it creates anything: for a message it must ask the message question, otherwise a
   // running turn would still refuse every fork from a message.
   assert.ok(forkChecks.length > checksBefore && forkChecks.slice(checksBefore).every(url => url.endsWith('/fork?message=1')), `a fork from a message asks the message question (${forkChecks.slice(checksBefore)})`);
   assert.deepEqual(JSON.parse(forkBodies.at(-1)), { entryId: 'abc123' }, 'adapter receives the chosen message');
-  assert.equal((await invoke(partial)).result.id, 'created-session'); assert.equal(calls, 6, 'replay of a partial fork does not spawn twice');
-  assert.equal((await invoke({ ...partial, entryId: 'other' })).ok, false, 'same identity with another message is refused'); assert.equal(calls, 6);
-  assert.equal((await invoke({ ...partial, idempotencyKey: randomUUID(), entryId: '../etc/passwd' })).ok, false, 'malformed message id refused'); assert.equal(calls, 6);
+  assert.equal((await invoke(partial)).result.id, 'created-session'); assert.equal(calls, 7, 'replay of a partial fork does not spawn twice');
+  assert.equal((await invoke({ ...partial, entryId: 'other' })).ok, false, 'same identity with another message is refused'); assert.equal(calls, 7);
+  assert.equal((await invoke({ ...partial, idempotencyKey: randomUUID(), entryId: '../etc/passwd' })).ok, false, 'malformed message id refused'); assert.equal(calls, 7);
   assert.deepEqual(JSON.parse(forkBodies[0]), {}, 'a plain fork still sends no message id');
   await client.stop();
   client = await startRelayClient({ endpoint: 'https://relay.example', stateFile, adapterOrigin: `http://127.0.0.1:${local.address().port}`, WebSocketClass: FakeWS, mcpTools: noMcp });
-  assert.equal((await invoke(fork)).result.id, 'created-session'); assert.equal(calls, 6, 'fork receipt survives relay restart');
-  assert.equal((await invoke(partial)).result.id, 'created-session'); assert.equal(calls, 6, 'partial fork receipt survives relay restart too');
+  assert.equal((await invoke(fork)).result.id, 'created-session'); assert.equal(calls, 7, 'fork receipt survives relay restart');
+  assert.equal((await invoke(partial)).result.id, 'created-session'); assert.equal(calls, 7, 'partial fork receipt survives relay restart too');
   listedSessions = [{ id: 'created-session', name: 'Long running chat', owner: 'tui', cwd: '/fixture' }];
   assert.equal((await invoke({ action: 'list' })).result.streams[0].title, 'Long running chat');
   // Dashboard tool list_sessions: only the selected chat, name + busy only (no cwd, no owner, no message text).

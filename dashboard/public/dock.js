@@ -13,6 +13,8 @@ const SHAPES = {
   stop: [['circle', { cx: 12, cy: 12, r: 9 }], ['rect', { x: 9, y: 9, width: 6, height: 6, rx: 1 }]],
   interrupt: [['rect', { x: 6, y: 6, width: 12, height: 12, rx: 2 }]],
   done: [['circle', { cx: 12, cy: 12, r: 9 }], ['path', 'm8 12.5 3 3 5-6']],
+  maximize: [['path', 'M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7']],
+  restore: [['path', 'M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7']],
   side: [['path', 'M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM9 3v18']],
 };
 export const DOCK_ICONS = Object.keys(SHAPES);

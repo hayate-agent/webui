@@ -15,10 +15,10 @@ async function setup(t, { age = 60_000, makeRpc } = {}) {
   const old = new Date(Date.now() - age); await utimes(file, old, old);
   const spawned = [];
   class Fake extends EventEmitter {
-    constructor(options) { super(); this.options = options; this.cwd = options.cwd; this.id = options.resume ? nativeId : 'other'; spawned.push(options); }
+    constructor(options) { super(); this.options = options; this.cwd = options.cwd; this.id = options.resume ? nativeId : 'other'; this.dialogs = new Map(); spawned.push(options); }
     async ready() { return { sessionId: this.id }; }
     async snapshot() { return { entries: [], leafId: null, busy: false, sessionFile: file, dialogs: [] }; }
-    async command() { return {}; }
+    async command(type) { return type === 'get_entries' ? { entries: [], leafId: 'm1' } : {}; }
     async close() { this.closed = true; this.emit('exit'); }
   }
   const service = await createPiService({ directory: root, roots: [root], sessionRoots: [path.join(root, 'sessions')], makeRpc: makeRpc ?? (options => new Fake(options)) });
@@ -42,6 +42,36 @@ test('a saved session is continued: PI opens exactly its file, the live session 
   // Asking again continues nothing new.
   const again = await post(`/api/pi/sessions/${saved.id}/resume`);
   assert.equal(spawned.length, 1, 'no second PI for the same session'); assert.equal((await again.json()).id, nativeId);
+});
+
+test('a resumed large session loads without fetching entries through RPC', async t => {
+  const { post, get, saved, file, nativeId, root } = await setup(t);
+  const header = { type: 'session', version: 3, id: nativeId, cwd: root };
+  const message = { type: 'message', id: 'm1', parentId: null, timestamp: new Date().toISOString(), message: { role: 'user', content: 'x'.repeat(17 * 1024 * 1024), timestamp: Date.now() } };
+  await writeFile(file, JSON.stringify(header) + '\n' + JSON.stringify(message) + '\n');
+  const old = new Date(Date.now() - 60000); await utimes(file, old, old);
+  assert.equal((await post(`/api/pi/sessions/${saved.id}/resume`)).status, 201);
+  const page = await get(`/api/pi/sessions/${nativeId}?view=remote`);
+  assert.equal(page.readOnly, false);
+  assert.equal(page.messages.length, 1);
+  assert.equal((await get('/api/pi/sessions')).sessions.find(item => item.id === nativeId).connected, true);
+});
+
+test('a resumed session shows the active RPC branch, not the last stored branch', async t => {
+  const nativeId = '019f0000-aaaa-7bbb-8ccc-000000000009';
+  const { post, get, saved, file, root } = await setup(t, { makeRpc: options => {
+    const fake = new EventEmitter();
+    Object.assign(fake, { cwd: options.cwd, id: nativeId, dialogs: new Map(), ready: async () => ({ sessionId: nativeId }),
+      command: async (type, data) => type === 'get_entries' ? { entries: [], leafId: 'm1' } : {}, close: async () => fake.emit('exit') });
+    return fake;
+  } });
+  const header = { type: 'session', version: 3, id: nativeId, cwd: root };
+  const entry = (id, parentId, text) => ({ type: 'message', id, parentId, timestamp: new Date().toISOString(), message: { role: 'user', content: text, timestamp: Date.now() } });
+  await writeFile(file, [header, entry('m1', null, 'active'), entry('m2', 'm1', 'other branch')].map(JSON.stringify).join('\n') + '\n');
+  const old = new Date(Date.now() - 60000); await utimes(file, old, old);
+  assert.equal((await post(`/api/pi/sessions/${saved.id}/resume`)).status, 201);
+  const page = await get(`/api/pi/sessions/${nativeId}?view=remote`);
+  assert.deepEqual(page.messages.map(message => message.id), ['m1']);
 });
 
 test('overlapping resumes of one session start exactly ONE PI', async t => {
