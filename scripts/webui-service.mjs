@@ -16,6 +16,7 @@ export function servicePlist({ config, logs, node = process.execPath }) {
 <key>ProgramArguments</key><array>${[node, script, 'run', config].map(arg => `<string>${xml(arg)}</string>`).join('')}</array>
 <key>WorkingDirectory</key><string>${xml(root)}</string>
 <key>EnvironmentVariables</key><dict><key>PATH</key><string>${xml(path.dirname(node))}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string></dict>
+<key>AbandonProcessGroup</key><true/>
 <key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ThrottleInterval</key><integer>15</integer>
 <key>StandardOutPath</key><string>${xml(path.join(logs, 'stdout.log'))}</string>
 <key>StandardErrorPath</key><string>${xml(path.join(logs, 'stderr.log'))}</string>
@@ -23,7 +24,7 @@ export function servicePlist({ config, logs, node = process.execPath }) {
 }
 export function serviceUnit({ config, node = process.execPath }) {
  const quote = value => '"' + String(value).replaceAll('\\', '\\\\').replaceAll('"', '\\"').replaceAll('%', '%%').replaceAll('$', () => '$$').replaceAll('\n', '\\n').replaceAll('\r', '\\r') + '"';
- return `[Unit]\nDescription=Hayate PI WebUI gateway\nAfter=network-online.target\n\n[Service]\nType=simple\nExecStart=${[node, script, 'run', config].map(quote).join(' ')}\nRestart=on-failure\nRestartSec=15\nUMask=0077\n\n[Install]\nWantedBy=default.target\n`;
+ return `[Unit]\nDescription=Hayate PI WebUI gateway\nAfter=network-online.target\n\n[Service]\nType=simple\nExecStart=${[node, script, 'run', config].map(quote).join(' ')}\nRestart=on-failure\nRestartSec=15\nKillMode=process\nUMask=0077\n\n[Install]\nWantedBy=default.target\n`;
 }
 function systemctl(args, tolerateMissing = false) {
  const result = spawnSync('systemctl', ['--user', ...args], { encoding: 'utf8' });

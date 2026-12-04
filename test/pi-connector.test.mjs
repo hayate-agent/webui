@@ -77,6 +77,8 @@ test('connected sessions are told that the WebUI renders openui blocks; unconnec
   const hook = handlers.get('before_agent_start');
   assert.equal(hook({ systemPrompt: 'BASE' }), undefined, 'not connected yet: plain code would be shown, so say nothing');
   const registered = once(server.events, 'change'); handlers.get('session_start')({}, ctx); await registered;
+  // Registration is complete only after the connector receives its ACK.
+  for (let i = 0; i < 100 && !hook({ systemPrompt: 'BASE' }); i++) await new Promise(resolve => setTimeout(resolve, 5));
   const result = hook({ systemPrompt: 'BASE' });
   assert.ok(result.systemPrompt.startsWith('BASE\n\n<webui_openui>\n'));
   assert.ok(result.systemPrompt.includes('language `openui`'), 'names the fence language');
@@ -109,6 +111,7 @@ test('connected sessions are told that the WebUI renders openui blocks; unconnec
   try { assert.equal(hook({ systemPrompt: 'BASE' }), undefined, 'disconnected for longer than the grace period: say nothing'); } finally { Date.now = realNow; }
  } finally {
   handlers.get('session_shutdown')?.({});
+  await server.close();
   if (prior === undefined) delete process.env.PI_WEBUI_BRIDGE_DIR; else process.env.PI_WEBUI_BRIDGE_DIR = prior;
   await rm(directory, { recursive: true, force: true });
  }

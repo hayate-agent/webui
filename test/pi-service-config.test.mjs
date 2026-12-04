@@ -4,7 +4,7 @@ import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { loadConfig, configEnvironment } from '../pi-adapter/config.mjs';
-import { servicePlist } from '../scripts/webui-service.mjs';
+import { servicePlist, serviceUnit } from '../scripts/webui-service.mjs';
 test('service config is strict, absolute and maps to stable local ports', async () => {
  const dir = await mkdtemp(path.join(os.tmpdir(), 'webui-config-')); const file = path.join(dir, 'config.json');
  const valid = { version: 1, hayateUrl: 'http://127.0.0.1:9999', roots: [dir], piExecutable: '/opt/homebrew/bin/pi' };
@@ -22,6 +22,8 @@ test('launchd definition uses direct argv, escapes XML, keeps service alive and 
  assert.ok(plist.includes('<string>/node with space/bin/node</string>'));
  assert.ok(plist.includes('/tmp/a &amp; b/config.json'));
  assert.ok(plist.includes('<key>KeepAlive</key><true/>'));
+ assert.ok(plist.includes('<key>AbandonProcessGroup</key><true/>'));
+ assert.match(serviceUnit({ config: '/tmp/config.json' }), /^KillMode=process$/m);
  assert.ok(!plist.includes('/bin/sh'));
  assert.ok(plist.includes('/tmp/logs/stderr.log'));
 });

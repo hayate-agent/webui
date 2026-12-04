@@ -1,4 +1,5 @@
 import net from 'node:net';
+import { displayEvent, lineReader } from './wire-events.mjs';
 import { validatePromptImages } from './media.mjs';
 import { historyPage, historyOutline, historyAround } from './history-page.mjs';
 import { OPENUI_GUIDE } from './openui-guide.mjs';
@@ -23,42 +24,55 @@ export function connectorDirectory(env = process.env, configFile = path.join(hom
 /** Thin connector only: the adapter daemon is a separate process. Reads the
  * user service config; PI_WEBUI_BRIDGE_DIR remains available for isolated tests. */
 export default function piWebUIConnector(pi) {
-  let socket, retry, active = false, context, promptReserved = false, connected = false, lastConnected = 0;
+  let socket, retry, generation = 0, active = false, context, promptReserved = false, connected = false, lastConnected = 0;
+  const diagnostic = (reason, ctx = context) => console.error(JSON.stringify({ component: 'pi-connector', at: new Date().toISOString(), session: ctx?.sessionManager.getSessionId(), reason }));
   pi.registerCommand('webui-reload-runtime', {
     description: 'Reload the native PI runtime from the authenticated WebUI bridge',
     handler: async (_args, ctx) => { await ctx.reload(); },
   });
   const send = record => {
     if (!socket || socket.destroyed) return;
-    if (socket.writableLength > 8 * 1024 * 1024) { socket.destroy(); return; }
-    socket.write(JSON.stringify(record) + '\n');
+    // Display notifications are disposable, command receipts are not. Never
+    // destroy the owner's control channel just because a consumer is slow.
+    if (record.type === 'event' && socket.writableLength > 512 * 1024) return;
+    if (socket.writableLength > 8 * 1024 * 1024) { diagnostic('response-backpressure'); return; }
+    let bytes = JSON.stringify(record);
+    if (Buffer.byteLength(bytes) > 1024 * 1024) {
+      if (record.type !== 'response') return;
+      bytes = JSON.stringify({ type: 'response', id: record.id, success: false, reason: 'response-too-large' });
+    }
+    socket.write(bytes + '\n');
   };
   pi.on('session_start', (_event, ctx) => {
     const directory = connectorDirectory();
     if (!directory || ctx.mode !== 'tui') return;
-    context = ctx; active = true;
+    const current = ++generation;
+    clearTimeout(retry); socket?.destroy(); socket = undefined;
+    context = ctx; active = true; connected = false;
     const connect = () => {
-      if (!active) return;
+      if (!active || current !== generation) return;
       try {
         const info = lstatSync(directory);
         if (!path.isAbsolute(directory) || !info.isDirectory() || info.isSymbolicLink() || info.uid !== process.getuid() || info.mode & 0o077) throw Error('Unsafe bridge directory');
       } catch { retry = setTimeout(connect, 5000); return; }
       const peer = net.createConnection(path.join(directory, 'owners.sock'));
-      socket = peer; peer.setEncoding('utf8'); let buffer = '';
-      peer.on('connect', () => { connected = true; lastConnected = Date.now(); });
-      peer.on('connect', () => send({ type: 'register', sessionId: ctx.sessionManager.getSessionId(), cwd: ctx.cwd, name: ctx.sessionManager.getSessionName(), features: ['reload-v1', 'history-page-v1', 'image-prompt-v1', 'history-images-v1', 'history-outline-v1', 'session-model-v1'] }));
-      peer.on('error', () => {});
-      peer.on('close', () => { if (socket === peer) { socket = undefined; if (connected) lastConnected = Date.now(); connected = false; } if (active) retry = setTimeout(connect, 5000); });
-      peer.on('data', chunk => {
-        buffer += chunk;
-        if (Buffer.byteLength(buffer) > 8 * 1024 * 1024) return peer.destroy();
-        let n;
-        while ((n = buffer.indexOf('\n')) !== -1) {
-          let record;
-          try { record = JSON.parse(buffer.slice(0, n)); } catch { peer.destroy(); return; }
-          buffer = buffer.slice(n + 1);
-          if (!record || typeof record !== 'object' || Array.isArray(record)) { peer.destroy(); return; }
-          if (record.type === 'registered') continue;
+      socket = peer; peer.setEncoding('utf8');
+      const registrationTimer = setTimeout(() => { diagnostic('registration-timeout', ctx); peer.destroy(); }, 5000);
+      peer.on('connect', () => send({ type: 'register', sessionId: ctx.sessionManager.getSessionId(), cwd: ctx.cwd, name: ctx.sessionManager.getSessionName(), features: ['reload-v1', 'history-page-v1', 'image-prompt-v1', 'history-images-v1', 'history-outline-v1', 'session-model-v1', 'bounded-events-v1'] }));
+      peer.on('error', () => diagnostic('socket-error', ctx));
+      peer.on('close', () => {
+        clearTimeout(registrationTimer);
+        if (socket !== peer || current !== generation) return;
+        socket = undefined; if (connected) lastConnected = Date.now(); connected = false;
+        diagnostic('socket-closed', ctx);
+        if (active) retry = setTimeout(connect, 500);
+      });
+      peer.on('data', lineReader({ maxBytes: 8 * 1024 * 1024,
+        onDiscard: () => diagnostic('oversized-command', ctx),
+        onInvalid: () => { diagnostic('invalid-command', ctx); peer.destroy(); },
+        onRecord: record => {
+          if (socket !== peer || current !== generation) return;
+          if (record.type === 'registered') { clearTimeout(registrationTimer); connected = true; lastConnected = Date.now(); diagnostic('registered', ctx); return; }
           if (record.type !== 'command' || typeof record.id !== 'string') { peer.destroy(); return; }
           void Promise.resolve().then(async () => {
             const { command, data = {} } = record;
@@ -111,7 +125,7 @@ export default function piWebUIConnector(pi) {
             if (socket === peer) send({ type: 'response', id: record.id, success: false, reason });
           });
         }
-      });
+      }));
     };
     connect();
   });
@@ -123,7 +137,7 @@ export default function piWebUIConnector(pi) {
     return { systemPrompt: event.systemPrompt + '\n\n<webui_openui>\n' + OPENUI_GUIDE + '\n</webui_openui>' };
   });
   for (const name of ['agent_start', 'agent_settled', 'message_start', 'message_update', 'message_end', 'tool_execution_start', 'tool_execution_update', 'tool_execution_end', 'session_info_changed', 'ui_prompt_start', 'ui_prompt_end']) {
-    pi.on(name, event => { if (name === 'agent_settled') promptReserved = false; if (active && context) send({ type: 'event', event }); });
+    pi.on(name, event => { if (name === 'agent_settled') promptReserved = false; if (active && context) send({ type: 'event', event: displayEvent(event) }); });
   }
-  pi.on('session_shutdown', () => { active = false; connected = false; lastConnected = 0; promptReserved = false; clearTimeout(retry); socket?.destroy(); socket = undefined; context = undefined; });
+  pi.on('session_shutdown', () => { active = false; generation++; connected = false; lastConnected = 0; promptReserved = false; clearTimeout(retry); socket?.destroy(); socket = undefined; context = undefined; });
 }

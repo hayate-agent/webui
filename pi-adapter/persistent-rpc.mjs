@@ -1,0 +1,183 @@
+import net from 'node:net';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { fork } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import { mkdir, readdir, readFile, lstat, writeFile, rename, unlink } from 'node:fs/promises';
+import { privateFile } from './rpc-broker.mjs';
+import { lineReader } from './wire-events.mjs';
+import { constants } from 'node:fs';
+import { open } from 'node:fs/promises';
+
+export class PersistentRpc extends EventEmitter {
+ pending = new Map(); dialogs = new Map(); persistent = true;
+ constructor({ directory, descriptor, ...options }) {
+  super(); this.directory = directory; this.options = options; this.cwd = descriptor?.cwd ?? options.cwd;
+  this.key = descriptor?.key ?? randomUUID().replaceAll('-', '').slice(0, 16); this.id = descriptor?.id;
+  this.creationKey = descriptor?.creationKey ?? options.creationKey; this.starting = descriptor?.starting === true;
+  if (!descriptor) { this.id = options.nativeId ?? `starting_${this.key}`; this.starting = true; }
+  this.attached = this.open(descriptor).catch(async error => {
+   this.closed = true;
+   if (!descriptor && !this.mayOwnNative) await unlink(path.join(this.directory, 'rpc', this.key + '.json')).catch(() => {});
+   throw error;
+  });
+ }
+ async open(descriptor) {
+  const info = await lstat(this.directory);
+  if (!info.isDirectory() || info.isSymbolicLink() || info.uid !== process.getuid() || info.mode & 0o077) throw Error('Unsafe broker directory');
+  if (!descriptor) {
+   // Publish admission atomically BEFORE spawning anything. The gateway owner
+   // lock serializes this with restart/recovery; a crash leaves a conservative
+   // reservation even if the child has not started yet.
+   const registry = path.join(this.directory, 'rpc'); await mkdir(registry, { recursive: true, mode: 0o700 });
+   const registryInfo = await lstat(registry);
+   if (!registryInfo.isDirectory() || registryInfo.isSymbolicLink() || registryInfo.uid !== process.getuid() || registryInfo.mode & 0o077) throw Error('Unsafe broker registry');
+   const admission = { version: 1, key: this.key, id: this.id, cwd: this.cwd, starting: true, ...(this.options.resume ? { resume: this.options.resume } : {}), ...(this.creationKey ? { creationKey: this.creationKey } : {}) };
+   const manifest = path.join(registry, this.key + '.json'), temporary = manifest + '.tmp';
+   await writeFile(temporary, JSON.stringify(admission), { flag: 'wx', mode: 0o600 }); await rename(temporary, manifest);
+   const diagnostic = await open(path.join(this.directory, 'rpc-diagnostics.log'), constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
+   const info = await diagnostic.stat();
+   if (!info.isFile() || info.uid !== process.getuid() || info.mode & 0o077) { await diagnostic.close(); throw Error('Unsafe broker diagnostics file'); }
+   this.mayOwnNative = true;
+   const child = fork(fileURLToPath(new URL('./rpc-broker.mjs', import.meta.url)), [this.directory, this.key, JSON.stringify(this.options)], { detached: true, execArgv: [], stdio: ['ignore', 'ignore', diagnostic.fd, 'ipc'] });
+   await diagnostic.close();
+   await new Promise((resolve, reject) => {
+    // HTTP callers may time out, but that is not authority to abandon a
+    // detached startup. Keep its promise/idempotency reservation until the
+    // broker reports readiness or actually exits; no timer admits a duplicate.
+    const finish = error => { child.off('message', message); child.off('exit', exited); child.off('error', finish); if (child.connected) child.disconnect(); child.unref(); error ? reject(error) : resolve(); };
+    const message = value => { if (value?.ready) finish(); };
+    const exited = async () => {
+     // Manifest deletion is performed only before native spawn or after its
+     // verified exit. A retained manifest means a crash, not an exit proof.
+     const retained = await lstat(manifest).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
+     if (!retained) { this.mayOwnNative = false; this.nativeExited = true; }
+     finish(Error('PI broker exited before ready'));
+    };
+    child.on('message', message); child.once('error', finish); child.once('exit', exited);
+   });
+  }
+  const endpoint = path.join(this.directory, `.r${this.key}`); await privateFile(endpoint, true);
+  const peer = net.createConnection(endpoint); this.peer = peer; peer.setEncoding('utf8');
+  peer.on('error', () => {});
+  peer.on('data', lineReader({ maxBytes: 16 * 1024 * 1024, onInvalid: () => peer.destroy(), onRecord: record => {
+   if (record.type === 'native-exit') { this.nativeExited = true; }
+   else if (record.type === 'state') {
+    this.busy = record.busy; this.dialogs = new Map(record.dialogs.map(dialog => [dialog.id, dialog]));
+    this.emit('event', { type: record.busy ? 'agent_start' : 'agent_settled' });
+    for (const dialog of this.dialogs.values()) this.emit('event', dialog);
+   }
+   else if (record.type === 'response') {
+    const request = this.pending.get(record.id); if (!request) return;
+    clearTimeout(request.timer); this.pending.delete(record.id);
+    record.success ? request.resolve(record.data) : request.reject(Object.assign(Error(record.notDelivered ? 'PI owner rejected command' : 'PI broker rejected command; acceptance may be unknown'), record.notDelivered ? { notDelivered: true, reason: record.reason } : {}));
+   } else if (record.type === 'event') {
+    this.busy = record.busy;
+    if (record.event.type === 'extension_ui_request') this.dialogs.set(record.event.id, record.event);
+    if (record.event.type === 'dialog_answered') this.dialogs.delete(record.event.id);
+    if (record.event.type === 'agent_settled') this.dialogs.clear();
+    this.emit('event', record.event);
+   }
+  } }));
+  peer.on('close', () => {
+   if (this.peer !== peer) return;
+   this.closed = true;
+   for (const request of this.pending.values()) { clearTimeout(request.timer); request.reject(Error('PI broker disconnected; outcome unknown; do not retry automatically')); }
+   this.pending.clear();
+   if (this.nativeExited) this.emit('exit');
+   else {
+    this.emit('interrupted');
+    // Transport loss is NOT process exit. Keep the owner reserved in service's
+    // map, reconnect only to this broker, and never respawn/replay a prompt.
+    this.scheduleReconnect();
+   }
+  });
+  await new Promise((resolve, reject) => { peer.once('connect', resolve); peer.once('error', reject); });
+  this.closed = false;
+  const hello = await this.request('hello');
+  if (descriptor && !this.starting && hello.state.sessionId !== descriptor.id) { peer.destroy(); throw Error('PI broker session identity changed'); }
+  this.starting = false;
+  this.id = hello.state.sessionId; this.sessionFile = hello.state.sessionFile; this.busy = hello.busy;
+  this.dialogs = new Map(hello.dialogs.map(dialog => [dialog.id, dialog]));
+  return hello.state;
+ }
+ scheduleReconnect() {
+  if (this.detached || this.nativeExited || this.retry || !this.id) return;
+  this.retry = setTimeout(() => {
+   this.retry = undefined;
+   if (this.detached || this.nativeExited) return;
+   const attachment = this.open({ id: this.id }); this.attached = attachment;
+   attachment.then(() => this.emit('event', { type: 'session_info_changed' }), () => this.scheduleReconnect());
+  }, 500);
+ }
+ request(type, data, extra = {}) {
+  if (this.closed || !this.peer || this.peer.destroyed || this.pending.size >= 32 || this.peer.writableLength > 1024 * 1024) return Promise.reject(Error('PI broker unavailable'));
+  const id = randomUUID();
+  return new Promise((resolve, reject) => {
+   const timer = setTimeout(() => { this.pending.delete(id); reject(Error('PI broker timed out; outcome unknown; do not retry automatically')); }, 30000);
+   this.pending.set(id, { resolve, reject, timer }); this.peer.write(JSON.stringify({ type, id, data, ...extra }) + '\n');
+  });
+ }
+ async ready() {
+  await this.attached;
+  const hello = await this.request('hello'), state = hello.state;
+  this.id = state.sessionId; this.sessionFile = state.sessionFile;
+  this.busy = hello.busy;
+  return state;
+ }
+ async command(type, data = {}) {
+  await this.attached;
+  if (type === 'get_state') {
+   const hello = await this.request('hello'); this.busy = hello.busy;
+   // The reservation is authoritative in the broker, including when a prompt
+   // acknowledgement was lost before native streaming began. Callers must not
+   // infer idle from the native get_state response alone.
+   return { ...hello.state, isStreaming: hello.state.isStreaming || hello.busy, brokerBusy: hello.busy };
+  }
+  return this.request(type, data);
+ }
+ async snapshot() { const state = await this.command('get_state'); const entries = await this.command('get_entries'); return { ...entries, busy: this.busy, sessionFile: state.sessionFile, dialogs: [...this.dialogs.values()] }; }
+ respondToDialog(id, answer) { return this.request('dialog', undefined, { dialog: id, answer }); }
+ detach() { this.detached = true; clearTimeout(this.retry); this.peer?.destroy(); }
+ async close() {
+  await this.attached;
+  if (this.closed) {
+   if (this.nativeExited) return;
+   throw Error('PI broker unavailable; native exit unverified; owner retained');
+  }
+  // The broker closes the connection only AFTER the native process has exited.
+  await new Promise((resolve, reject) => {
+   const finish = error => { clearTimeout(timer); this.off('exit', exited); this.off('interrupted', interrupted); error ? reject(error) : resolve(); };
+   const timer = setTimeout(() => finish(Error('PI broker shutdown timed out; owner retained')), 35000);
+   const exited = () => finish(); this.once('exit', exited);
+   const interrupted = () => finish(Error('PI broker channel lost; native exit unverified; owner retained')); this.once('interrupted', interrupted);
+   // Socket close is expected here, not proof of process death on a broken
+   // channel. The broker only deliberately closes after actual native exit.
+   this.request('close').catch(error => { if (!this.closed) finish(error); });
+  });
+ }
+}
+
+export async function recoverRpc(directory) {
+ await mkdir(path.join(directory, 'rpc'), { recursive: true, mode: 0o700 });
+ const registry = await lstat(path.join(directory, 'rpc'));
+ if (!registry.isDirectory() || registry.isSymbolicLink() || registry.uid !== process.getuid() || registry.mode & 0o077) throw Error('Unsafe PI broker registry');
+ const workers = [];
+ for (const name of await readdir(path.join(directory, 'rpc'))) {
+  if (!/^[a-f0-9]{16}\.json$/.test(name)) continue;
+  try {
+   const file = path.join(directory, 'rpc', name); await privateFile(file);
+   const descriptor = JSON.parse(await readFile(file, 'utf8'));
+   if (descriptor.version !== 1 || descriptor.key !== name.slice(0, -5) || !/^[a-zA-Z0-9_-]{1,128}$/.test(descriptor.id) || !path.isAbsolute(descriptor.cwd)) continue;
+   const worker = new PersistentRpc({ directory, descriptor });
+   try { await worker.ready(); } catch {
+    // Reserve identity even when the endpoint cannot be reached. This is not
+    // a saved/unowned session and must never offer a second writer.
+    worker.closed = true; worker.scheduleReconnect();
+   }
+   workers.push(worker);
+  } catch { /* No respawn, unlink or prompt replay for an unreachable owner. */ }
+ }
+ return workers;
+}

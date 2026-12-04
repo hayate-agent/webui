@@ -7,7 +7,7 @@ import { mkdir, readdir, realpath, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { homedir } from 'node:os';
 import { createOwnerServer } from './owner-server.mjs';
-import { RpcOwner } from './rpc-owner.mjs';
+import { PersistentRpc, recoverRpc } from './persistent-rpc.mjs';
 import { SessionCatalog } from './catalog.mjs';
 import { NativeHistoryReader } from './native-history-reader.mjs';
 import { readWork, joinTurn } from './work-list.mjs';
@@ -38,7 +38,7 @@ export function validFolderName(name) {
 
 /** Loopback-only HTTP surface, reached through the dashboard's same-origin proxy.
  * This is not a remotely deployable multiuser authentication service. */
-export async function createPiService({ directory, roots, port = 0, executable = 'pi', makeRpc = options => new RpcOwner(options), sessionRoots = [], sinks = [], workDirectory }) {
+export async function createPiService({ directory, roots, port = 0, executable = 'pi', makeRpc = options => new PersistentRpc({ directory, ...options }), sessionRoots = [], sinks = [], workDirectory }) {
   if (!roots?.length) throw Error('Explicit workspace roots required');
   const allowed = await Promise.all(roots.map(root => realpath(root)));
   const media = createMediaStore();
@@ -89,6 +89,7 @@ export async function createPiService({ directory, roots, port = 0, executable =
     const bytes = `data: ${JSON.stringify(value)}\n\n`;
     for (const response of streams) { if (response.writableLength > 1024 * 1024) response.destroy(); else response.write(bytes); }
   };
+  owners.events.on('diagnostic', value => console.error(JSON.stringify({ component: 'pi-owner-server', ...value })));
   owners.events.on('change', () => broadcast({ type: 'sessions', sessions: list() }));
   log.subscribe(envelope => broadcast({ type: 'stream', envelope }));
   owners.events.on('event', value => { recordEvent(value); broadcast(value); });
@@ -133,6 +134,10 @@ export async function createPiService({ directory, roots, port = 0, executable =
       if (worker.initialSnapshot !== initialSnapshot) throw Error('Session history changed; reload conversation');
       return { ...initialSnapshot, readOnly: false, currentState: state };
     }
+    if (!saved && worker.persistent && !worker.busy) {
+      const state = await worker.command('get_state');
+      return { entries: [], leafId: null, busy: worker.busy, sessionFile: state.sessionFile, dialogs: [...worker.dialogs.values()], readOnly: false };
+    }
     if (!saved) throw Error('Session history unavailable');
     worker.initialSnapshot = undefined;
     const state = await worker.command('get_state');
@@ -147,14 +152,14 @@ export async function createPiService({ directory, roots, port = 0, executable =
       history.leafId = tail.leafId;
     }
     worker.observedBusy = state.isStreaming || state.isCompacting;
-    worker.busy = worker.observedBusy || !!worker.promptReservation;
+    worker.busy = worker.observedBusy || state.brokerBusy === true || !!worker.promptReservation;
     return { ...history, readOnly: false, busy: worker.busy, sessionFile: state.sessionFile, dialogs: [...worker.dialogs.values()].filter(dialog => !dialog.expiresAt || dialog.expiresAt > Date.now()) };
   }
   async function forkState(id, worker) {
     if (worker) {
       const state = await worker.command('get_state');
       worker.observedBusy = state.isStreaming || state.isCompacting;
-      worker.busy = worker.observedBusy || !!worker.promptReservation;
+      worker.busy = worker.observedBusy || state.brokerBusy === true || !!worker.promptReservation;
       return { busy: worker.busy, sessionFile: state.sessionFile };
     }
     const owner = owners.list().find(item => item.id === id);
@@ -313,7 +318,13 @@ export async function createPiService({ directory, roots, port = 0, executable =
         // A retried creation (same idempotency key) returns the same worker instead of starting a second one.
         const key = typeof body.idempotencyKey === 'string' && /^[0-9a-f-]{36}$/i.test(body.idempotencyKey) ? body.idempotencyKey : undefined;
         const earlier = key ? creations.get(key) : undefined;
-        if (earlier) { try { const id = await earlier; if (workers.has(id)) return json(200, { id }); } catch { /* A failed attempt may be retried. */ } creations.delete(key); }
+        if (earlier) { try {
+          const id = await earlier;
+          if (workers.has(id)) {
+            if (workers.get(id).closed) return json(409, { error: 'PI startup/owner requires reconciliation', code: 'owner-unavailable' });
+            return json(200, { id: workers.get(id).id });
+          }
+        } catch { /* A failed attempt may be retried. */ } creations.delete(key); }
         let settle, fail;
         if (key) { const attempt = new Promise((resolve, reject) => { settle = resolve; fail = reject; }); attempt.catch(() => {}); creations.set(key, attempt); if (creations.size > 256) creations.delete(creations.keys().next().value); }
         if (children.size + pendingCreations >= 8) { fail?.(Error('limit')); return json(409, { error: 'PI worker limit reached' }); }
@@ -326,7 +337,7 @@ export async function createPiService({ directory, roots, port = 0, executable =
         const cwd = await realpath(wanted ?? (home && allowed.some(root => home === root || !path.relative(root, home).startsWith('..') && !path.isAbsolute(path.relative(root, home))) ? home : allowed[0]));
         if (!allowed.some(root => cwd === root || !path.relative(root, cwd).startsWith('..') && !path.isAbsolute(path.relative(root, cwd)))) return json(403, { error: 'Workspace outside allowed roots' });
         if (stopping) return json(503, { error: 'PI adapter shutting down' });
-        const worker = makeRpc({ cwd, executable });
+        const worker = makeRpc({ cwd, executable, ...(key ? { creationKey: key } : {}) });
         children.add(worker); worker.once('exit', () => children.delete(worker));
         let changedDuringCapture = false;
         const noteCaptureEvent = () => { changedDuringCapture = true; };
@@ -337,7 +348,22 @@ export async function createPiService({ directory, roots, port = 0, executable =
           // a full RPC snapshot as a fallback for an existing/resumed session.
           const initialSnapshot = await worker.snapshot();
           if (!changedDuringCapture) worker.initialSnapshot = initialSnapshot;
-        } catch (error) { await worker.close(); throw error; }
+        } catch (error) {
+          if (worker.persistent && worker.mayOwnNative) {
+            workers.set(worker.id, worker); worker.closed = true; worker.scheduleReconnect();
+            // HTTP failure is not authority to delete an admitted creation.
+            settle?.(worker.id);
+            worker.on('event', event => {
+              for (const [oldId, current] of workers) if (current === worker && oldId !== worker.id) workers.delete(oldId);
+              workers.set(worker.id, worker);
+              if (key) creations.set(key, Promise.resolve(worker.id));
+              recordEvent({ sessionId: worker.id, event }); broadcast({ sessionId: worker.id, event });
+            });
+          } else if (worker.persistent && !worker.mayOwnNative) {
+            children.delete(worker); workers.delete(worker.id);
+          } else await worker.close();
+          throw error;
+        }
         finally { worker.off('event', noteCaptureEvent); }
         if (!worker.id || workers.has(worker.id) || owners.list().some(owner => owner.id === worker.id)) { await worker.close(); throw Error('Duplicate PI owner'); }
         workers.set(worker.id, worker);
@@ -525,7 +551,10 @@ export async function createPiService({ directory, roots, port = 0, executable =
         let reservedSlot = false;
         try {
           const connected = workers.get(item.nativeId)?.id ?? owners.list().find(owner => owner.id === item.nativeId)?.id;
-          if (connected) return json(200, { id: connected });
+          if (connected) {
+            if (workers.get(item.nativeId)?.closed) return json(409, { error: 'PI owner unavailable; reconcile existing process before resume', code: 'owner-unavailable' });
+            return json(200, { id: connected });
+          }
           // The file is checked AGAIN now: swapped for a symlink or another file since the scan -> refused; its CURRENT write time (not the
           // list's) says whether a terminal PI may be writing to it right now.
           const checked = await catalog.verify(id);
@@ -538,9 +567,20 @@ export async function createPiService({ directory, roots, port = 0, executable =
           if (!allowed.some(root => cwd === root || !path.relative(root, cwd).startsWith('..') && !path.isAbsolute(path.relative(root, cwd)))) return json(403, { error: 'Workspace outside allowed roots' });
           if (stopping) return json(503, { error: 'PI adapter shutting down' });
           pendingCreations++; reservedSlot = true;
-          const worker = makeRpc({ cwd, executable, resume: file });
+          const worker = makeRpc({ cwd, executable, resume: file, nativeId: item.nativeId });
           children.add(worker); worker.once('exit', () => children.delete(worker));
-          try { await worker.ready(); if (worker.id !== item.nativeId) throw Error('PI opened a different session'); } catch (error) { await worker.close().catch(() => {}); throw error; }
+          try { await worker.ready(); if (worker.id !== item.nativeId) throw Error('PI opened a different session'); }
+          catch (error) {
+            if (worker.persistent && worker.mayOwnNative) {
+              workers.set(item.nativeId, worker); worker.closed = true;
+              if (worker.id === item.nativeId) worker.scheduleReconnect();
+              else worker.detach(); // Mismatch remains reserved, never routable as the requested session.
+              worker.on('event', event => { recordEvent({ sessionId: item.nativeId, event }); broadcast({ sessionId: item.nativeId, event }); });
+              worker.once('exit', () => { workers.delete(item.nativeId); children.delete(worker); broadcast({ type: 'sessions', sessions: list() }); });
+            } else if (worker.persistent) children.delete(worker);
+            else await worker.close();
+            throw error;
+          }
           if (workers.has(worker.id) || owners.list().some(owner => owner.id === worker.id)) { await worker.close(); return json(409, { error: 'This session is already connected' }); }
           workers.set(worker.id, worker);
           // The continued session keeps the name it had as a saved one (not "PI · browser session").
@@ -585,7 +625,11 @@ export async function createPiService({ directory, roots, port = 0, executable =
               await fork.ready();
               await discardCopy(fork.sessionFile);
             }
-          } catch (error) { await fork.close().catch(() => {}); await discardCopy(); throw error; }
+          } catch (error) {
+            // A transport failure/timeout is not proof of native exit. Never
+            // unlink a fork file while its actual writer may still be alive.
+            await fork.close(); await discardCopy(); throw error;
+          }
           workers.set(fork.id, fork);
           fork.on('event', event => { recordEvent({ sessionId: fork.id, event }); broadcast({ sessionId: fork.id, event }); });
           fork.once('exit', () => { workers.delete(fork.id); broadcast({ type: 'sessions', sessions: list() }); });
@@ -622,7 +666,7 @@ export async function createPiService({ directory, roots, port = 0, executable =
       if (worker?.releasing && req.method === 'POST') return json(409, { error: 'Session ownership release in progress' });
       if (req.method === 'POST' && action === 'dialog') {
         if (!worker || typeof body.id !== 'string' || !body.answer || typeof body.answer !== 'object') return json(409, { error: 'Only pending RPC dialogs accept responses; TUI dialogs stay with their owner' });
-        return json(200, worker.respondToDialog(body.id, body.answer));
+        return json(200, await worker.respondToDialog(body.id, body.answer));
       }
       if (req.method === 'POST' && action === 'react') {
         // Emoji reaction on one message (`reactions-v1`): kept in this gateway; a non-acknowledging emoji reaches the session as the operator's reply.
@@ -657,12 +701,27 @@ export async function createPiService({ directory, roots, port = 0, executable =
       if (!res.headersSent) json(409, { error: 'PI operation failed or acceptance unknown; not automatically retried', ...(notDelivered ? { code: 'not-delivered', ...(error.reason ? { reason: error.reason } : {}) } : {}) }); else res.destroy();
     }
   });
+  // Rediscover actual live owners; never resume a file or replay an input here.
+  for (const worker of await recoverRpc(directory)) {
+    if (workers.has(worker.id) || owners.list().some(owner => owner.id === worker.id)) { worker.detach(); continue; }
+    workers.set(worker.id, worker); children.add(worker);
+    if (/^[0-9a-f-]{36}$/i.test(worker.creationKey ?? '')) creations.set(worker.creationKey, Promise.resolve(worker.id));
+    worker.on('event', event => {
+      for (const [oldId, current] of workers) if (current === worker && oldId !== worker.id) workers.delete(oldId);
+      workers.set(worker.id, worker);
+      if (worker.creationKey) creations.set(worker.creationKey, Promise.resolve(worker.id));
+      recordEvent({ sessionId: worker.id, event }); broadcast({ sessionId: worker.id, event });
+    });
+    worker.once('exit', () => { children.delete(worker); workers.delete(worker.id); broadcast({ type: 'sessions', sessions: list() }); });
+  }
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(port, '127.0.0.1', resolve); });
   return { server, owners, async stop() {
     stopping = true;
     for (const stream of streams) stream.destroy();
     const closed = new Promise(resolve => server.close(resolve));
-    const results = await Promise.allSettled([...children].map(worker => worker.close()));
+    // Gateway shutdown is not authorization to stop an agent turn. Persistent
+    // brokers retain native stdin, prompt reservations and dialogs across restart.
+    const results = await Promise.allSettled([...children].map(worker => worker.persistent ? worker.detach() : worker.close()));
     await closed;
     // Keep the private owner socket alive when a child could still be writing.
     // Shutdown failure is explicit; a later stop can retry after actual exit.

@@ -360,8 +360,14 @@ export async function startRelayClient({ stateFile, endpoint, adapterOrigin, Web
       response = { type: 'response', id: frame.id, ok: false, reason };
     }
     const text = JSON.stringify(response);
-    if (Buffer.byteLength(text) > 250000 || current.bufferedAmount > 500000) current.close(1009, 'Response limit');
-    else if (!stopped && current.readyState === 1) current.send(text, () => {});
+    // A single oversized read must not disconnect every chat on this host.
+    if (!stopped && current.readyState === 1) {
+      if (current.bufferedAmount > 500000) {
+        console.error('PI relay: response backpressure; connection retained, request outcome may be unknown');
+      } else if (Buffer.byteLength(text) > 250000) {
+        current.send(JSON.stringify({ type: 'response', id: frame.id, ok: false, reason: 'too-large' }), () => {});
+      } else current.send(text, () => {});
+    }
    })().finally(() => { totalActive--; inFlight.delete(work); });
    inFlight.add(work);
   });
