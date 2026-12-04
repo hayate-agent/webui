@@ -1,4 +1,5 @@
 import net from 'node:net';
+import { displayEvent, lineReader } from './wire-events.mjs';
 import { mkdir, lstat, chmod, link, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -16,39 +17,34 @@ export async function createOwnerServer(directory) {
   const owners = new Map(), peers = new Set(), events = new EventEmitter();
   const server = net.createServer(peer => {
     peers.add(peer); peer.setEncoding('utf8');
-    let buffer = '', owner;
-    const timeout = setTimeout(() => peer.destroy(), 5000);
+    let owner, reason = 'peer-closed';
+    const disconnect = why => { reason = why; peer.destroy(); };
+    const timeout = setTimeout(() => disconnect('registration-timeout'), 5000);
     peer.on('error', () => {});
-    peer.on('data', chunk => {
-      buffer += chunk;
-      // Legacy connectors send the complete branch before HTTP pagination.
-      // Keep a bounded compatibility allowance; new connectors compact remote snapshots.
-      if (Buffer.byteLength(buffer) > 32 * 1024 * 1024) return peer.destroy();
-      let n;
-      while ((n = buffer.indexOf('\n')) !== -1) {
-        let record;
-        try { record = JSON.parse(buffer.slice(0, n)); } catch { return peer.destroy(); }
-        buffer = buffer.slice(n + 1);
-        if (!record || typeof record !== 'object' || Array.isArray(record)) return peer.destroy();
+    peer.on('data', lineReader({ maxBytes: 32 * 1024 * 1024,
+      onDiscard: () => events.emit('diagnostic', { at: new Date().toISOString(), session: owner?.id, reason: 'oversized-frame-discarded' }),
+      onInvalid: () => disconnect('invalid-frame'),
+      onRecord: record => {
         if (!owner) {
-          if (record.type !== 'register' || typeof record.sessionId !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(record.sessionId) || typeof record.cwd !== 'string' || !path.isAbsolute(record.cwd) || owners.has(record.sessionId)) return peer.destroy();
+          if (record.type !== 'register' || typeof record.sessionId !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(record.sessionId) || typeof record.cwd !== 'string' || !path.isAbsolute(record.cwd) || owners.has(record.sessionId)) return disconnect('invalid-or-duplicate-registration');
           clearTimeout(timeout);
-          owner = { id: record.sessionId, cwd: record.cwd, name: typeof record.name === 'string' ? record.name.slice(0, 300) : 'PI session', features: Array.isArray(record.features) ? ['reload-v1', 'history-page-v1', 'image-prompt-v1', 'history-images-v1', 'history-outline-v1', 'session-model-v1'].filter(feature => record.features.includes(feature)) : [], pending: new Map(), peer };
+          owner = { id: record.sessionId, cwd: record.cwd, name: typeof record.name === 'string' ? record.name.slice(0, 300) : 'PI session', features: Array.isArray(record.features) ? ['reload-v1', 'history-page-v1', 'image-prompt-v1', 'history-images-v1', 'history-outline-v1', 'session-model-v1', 'bounded-events-v1'].filter(feature => record.features.includes(feature)) : [], pending: new Map(), peer };
           owners.set(owner.id, owner);
           peer.write(JSON.stringify({ type: 'registered' }) + '\n'); events.emit('change');
         } else if (record.type === 'response' && typeof record.id === 'string') {
           const request = owner.pending.get(record.id);
-          if (!request) continue;
+          if (!request) return;
           clearTimeout(request.timer); owner.pending.delete(record.id);
           if (record.success === true) request.resolve(record.data);
           else request.reject(Object.assign(Error('PI owner rejected command'), ['busy', 'slash-command', 'invalid-mode'].includes(record.reason) ? { reason: record.reason } : {}));
         } else if (record.type === 'event' && record.event && typeof record.event.type === 'string') {
-          events.emit('event', { sessionId: owner.id, event: record.event });
-        } else return peer.destroy();
+          events.emit('event', { sessionId: owner.id, event: displayEvent(record.event) });
+        } else return disconnect('invalid-record');
       }
-    });
+    }));
     peer.on('close', () => {
       clearTimeout(timeout); peers.delete(peer);
+      events.emit('diagnostic', { at: new Date().toISOString(), session: owner?.id, reason });
       if (!owner) return;
       if (owners.get(owner.id) === owner) owners.delete(owner.id);
       for (const request of owner.pending.values()) { clearTimeout(request.timer); request.reject(Error('PI disconnected; command outcome may be unknown')); }
@@ -60,7 +56,7 @@ export async function createOwnerServer(directory) {
   // now occupies it. Bind a short private name and publish a hard link instead.
   const bindPath = path.join(directory, `.${randomUUID().slice(0, 7)}`);
   const ownedSocketPath = path.join(directory, 'owners.sock.identity');
-  let listening = false, published = false, marked = false, bound;
+  let listening = false, published = false, marked = false, bound, closing;
   const removeOwned = async pathname => {
     const now = await lstat(pathname).catch(error => { if (error.code !== 'ENOENT') throw error; });
     if (now && now.dev === bound.dev && now.ino === bound.ino && now.isSocket()) await unlink(pathname);
@@ -115,7 +111,8 @@ export async function createOwnerServer(directory) {
       }
       return result;
     },
-    async close() {
+    close() {
+      return closing ??= (async () => {
       const closed = new Promise(resolve => server.close(resolve));
       for (const peer of peers) peer.destroy();
       await closed;
@@ -123,6 +120,7 @@ export async function createOwnerServer(directory) {
         await removeOwned(socketPath);
         await removeOwned(ownedSocketPath);
       } finally { await releaseLock(); }
+      })();
     },
   };
 }

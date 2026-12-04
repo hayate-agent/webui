@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
+import { displayEvent, lineReader } from './wire-events.mjs';
 
 /** A browser-created PI session has one RPC owner. Terminal clients must attach
  * through the adapter, not resume the same active file with a second PI. */
@@ -14,19 +15,14 @@ export class RpcOwner extends EventEmitter {
     this.shutdownTimeoutMs = shutdownTimeoutMs;
     this.exitPromise = new Promise(resolve => { this.resolveExit = resolve; });
     this.child = spawnProcess(executable, ['--mode', 'rpc', ...(sessionDir ? ['--session-dir', sessionDir] : []), ...(forkFrom ? ['--fork', forkFrom] : []), ...(resume ? ['--session', resume] : [])], { cwd, stdio: ['pipe', 'pipe', 'pipe'] });
-    const decoder = new StringDecoder('utf8'); let buffer = '';
-    const consume = text => {
-      buffer += text;
-      if (Buffer.byteLength(buffer) > 16 * 1024 * 1024) { this.fail(); this.child.kill(); return; }
-      let n;
-      while ((n = buffer.indexOf('\n')) !== -1) {
-        const line = buffer.slice(0, n).replace(/\r$/, ''); buffer = buffer.slice(n + 1);
-        let record;
-        try { record = JSON.parse(line); } catch { this.fail(); this.child.kill(); return; }
-        if (!record || typeof record !== 'object' || Array.isArray(record)) { this.fail(); this.child.kill(); return; }
+    const decoder = new StringDecoder('utf8');
+    const consume = lineReader({ maxBytes: 16 * 1024 * 1024,
+      onDiscard: () => this.emit('diagnostic', { at: new Date().toISOString(), session: this.id, reason: 'oversized-rpc-frame-discarded' }),
+      onInvalid: () => this.emit('diagnostic', { at: new Date().toISOString(), session: this.id, reason: 'invalid-rpc-frame-discarded' }),
+      onRecord: record => {
         if (record.type === 'response') {
           const request = this.pending.get(record.id);
-          if (!request) continue;
+          if (!request) return;
           clearTimeout(request.timer); this.pending.delete(record.id);
           if (!record.success && request.promptReservation && this.promptReservation === record.id) {
             this.promptReservation = undefined; this.busy = this.observedBusy === true;
@@ -40,10 +36,10 @@ export class RpcOwner extends EventEmitter {
           if (record.type === 'agent_settled') this.dialogs.clear();
           if (record.type === 'agent_start') { this.observedBusy = true; this.busy = true; }
           if (record.type === 'agent_settled') { this.observedBusy = false; this.busy = false; this.promptReservation = undefined; }
-          this.emit('event', record);
+          this.emit('event', displayEvent(record));
         }
       }
-    };
+    });
     this.child.stdout.on('data', bytes => consume(decoder.write(bytes)));
     this.child.stdout.on('end', () => consume(decoder.end()));
     this.child.stderr.resume();

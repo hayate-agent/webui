@@ -53,6 +53,36 @@ npm run service -- uninstall
 
 Uninstall removes only the service definition, not histories, configuration, relay identity or connector. Remove the generated connector explicitly after inspection if retiring the integration. Do not delete PI session files.
 
+## Session continuity and upgrading older gateways
+
+Browser-created RPC sessions now run in private detached brokers, independently of
+HTTP/relay gateway lifetime. Restarting or stopping the gateway detaches its client;
+startup reconnects the **same running PI process**, including busy reservations and
+pending dialogs. It does not resume a file or replay an unanswered prompt. Explicit
+idle-session release still exits PI. Terminal PI processes are never reparented.
+
+The private bridge directory contains `rpc/<identity>.json`, `.r<identity>` sockets,
+`rpc-locks/` and `rpc-diagnostics.log` (fixed reason codes, no prompt content).
+Unreachable descriptors are deliberately retained: inspect the process before any
+manual recovery. A broken broker transport is not proof that PI exited. A broker
+crash or host reboot is not transparent recovery; persisted history remains available
+for an explicitly confirmed resume. Files and keys must not be deleted to force it.
+
+**Migration:** old in-process browser workers cannot be transferred to a detached
+broker while running. Before the first upgrade, inspect each RPC worker and wait for
+idle/no queued input, then use its explicit release action. Do not restart the old
+gateway while it owns a running turn. Updating the source alone does not migrate it.
+Reinstall/update the generated service definition too: macOS uses
+`AbandonProcessGroup=true`; Linux uses `KillMode=process` so a service-manager stop
+cannot kill retained brokers. Existing service definitions are not silently replaced.
+User logout/login policies and system shutdown may still end these processes.
+
+Connector activation is separate: update the bundle from the installed checkout,
+reload at an idle boundary, and verify `bounded-events-v1` in the connected owner's
+features. A gateway restart alone is not activation. Native histories are unchanged;
+only live display events are bounded. Oversized legacy frames are discarded through
+the next newline without killing PI; lost command receipts remain outcome-unknown.
+
 ## Verification and security
 
 Run `npm test` and `npm run test:browser` before release. On each new platform verify service start/restart/logout behavior, session discovery, authenticated enrollment, send/stop, relay reconnect and single-owner history behavior. Loopback is not multi-user authentication; only the authenticated AgentLink is intended for remote access. Do not expose adapter3211 or dashboard3210 publicly, proxy arbitrary routes, or embed tokens in service definitions.

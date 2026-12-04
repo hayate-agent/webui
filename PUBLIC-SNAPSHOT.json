@@ -1,5 +1,5 @@
 {
-  "contentDigest": "eb9533b4ccb8a82e519693027919c0b22027ff625af3d6fcb5c555284a0fb47c",
+  "contentDigest": "e694d931b020ee8b6a754e15a10503201f1f9708f1abe45d976d35b0105af1ce",
   "files": [
     {
       "mode": "100644",
@@ -39,7 +39,7 @@
     {
       "mode": "100644",
       "path": "PUBLIC-SOURCE.json",
-      "sha256": "410421466a9c0a776bf3e14b1452412b0e0b58fa4529cd473d543a174d3f36ea"
+      "sha256": "dc61f1d3a7b798ed1bfa5bdba8b09648a90a6ffa104ddd3a556be0b70121b4cc"
     },
     {
       "mode": "100644",
@@ -654,7 +654,7 @@
     {
       "mode": "100644",
       "path": "docs/PORTABLE-GATEWAY.md",
-      "sha256": "5ab192cda789b8fee565ce6ed0e936d5247072e8bc82eba7efd38c77de506498"
+      "sha256": "e859e5b86d8929f0f82bc0b11d76926f222d9881bdbbf1e4c413303bf48368da"
     },
     {
       "mode": "100644",
@@ -759,7 +759,7 @@
     {
       "mode": "100644",
       "path": "pi-adapter/extension.mjs",
-      "sha256": "717fd4b869ddcaeea359813b4ef20bc4b4550a7cb430a1e0ba39f0da84fac196"
+      "sha256": "434227c589fb896747cc9daa882b715706a41df570a6c9c61b3f0c97875101ad"
     },
     {
       "mode": "100644",
@@ -809,12 +809,17 @@
     {
       "mode": "100644",
       "path": "pi-adapter/owner-server.mjs",
-      "sha256": "e34fde2e267e3cb506aaeb5d9b3bfbd094e076967f3e5f1db2f281caabba01ae"
+      "sha256": "099d68066b0f87459f23395db10582b24f3b6a2bee82fec03e9dddc685a7c076"
     },
     {
       "mode": "100644",
       "path": "pi-adapter/owner-socket-recovery.mjs",
       "sha256": "b416b3835c92a21f2d6285f00cc90b990100c00b101ba3deae221d705cba46fa"
+    },
+    {
+      "mode": "100644",
+      "path": "pi-adapter/persistent-rpc.mjs",
+      "sha256": "f09d16e9a3254f2275ba3a7873285e9fa2f16e6b6108d11120cff5dd7294d993"
     },
     {
       "mode": "100644",
@@ -824,22 +829,32 @@
     {
       "mode": "100644",
       "path": "pi-adapter/relay-client.mjs",
-      "sha256": "271d3dac1e4868c2efc44e833c48790ec8dcb76d75e7c40f15a599bea88a1172"
+      "sha256": "4a5db6e3c447dafa60e47b876838948dee841df1ab1b0a09f5cf19d76ae57b1b"
+    },
+    {
+      "mode": "100644",
+      "path": "pi-adapter/rpc-broker.mjs",
+      "sha256": "b4e995f17eb4410bb3d5a1b7e91e2a301f9a4c89fa4969a0893bece4ae9b381c"
     },
     {
       "mode": "100644",
       "path": "pi-adapter/rpc-owner.mjs",
-      "sha256": "4c507ec1128dc02f61a0ae43b799fd041ec95cc08b3615b1c22c9127890cdadb"
+      "sha256": "debf6fa9d7c4f71c281cc5b35c9a16dc875810cfc0cc85e2bbabf7e90b2ca087"
     },
     {
       "mode": "100644",
       "path": "pi-adapter/service.mjs",
-      "sha256": "36f4f21d28f62fb328d94d1f0f55689823517f0e1034b2e5edfe1b34ac58aed1"
+      "sha256": "07624300a7342f7cd45cf1bfddac3a87d33d7c9e598d7dc2b80c85a81b4bc9c9"
     },
     {
       "mode": "100644",
       "path": "pi-adapter/tool-run.mjs",
       "sha256": "0469161b0d705a2a080e98526fff2ebc9c677fa42a06b60f80bf906b2c6282d0"
+    },
+    {
+      "mode": "100644",
+      "path": "pi-adapter/wire-events.mjs",
+      "sha256": "a0216b6900bf1e64ece9d90e4b443ec33ba4e3469740889e7c5182f5bf9908c8"
     },
     {
       "mode": "100644",
@@ -939,7 +954,7 @@
     {
       "mode": "100644",
       "path": "scripts/webui-service.mjs",
-      "sha256": "a607b219f316b5aebba3f6f3e6bd90d4873da9c5b55fc8d28305d93137fb4706"
+      "sha256": "e5641439f887a4325911022647e4d8c9142dd1e2de852c7ba2dc5c9eba24cfe3"
     },
     {
       "mode": "100644",
@@ -1469,7 +1484,7 @@
     {
       "mode": "100644",
       "path": "test/pi-connector.test.mjs",
-      "sha256": "b915d188654107981bfc25eb238db68b84aa96a69f02ace4fe03000b98aab2ff"
+      "sha256": "e63b15ac8d274e9e58b3d05691b1bcb4ea741997e1dd837e79750944f80f0658"
     },
     {
       "mode": "100644",
@@ -1480,6 +1495,11 @@
       "mode": "100644",
       "path": "test/pi-context-usage.test.mjs",
       "sha256": "5f1e5777f692ef1f20b042bb9e16195f1da8668ce766cc2bd597e7475cac8303"
+    },
+    {
+      "mode": "100644",
+      "path": "test/pi-continuity.test.mjs",
+      "sha256": "d09a5e282f5b656f1c329189a959e24c3cc5776ccfbf94da103276efd649d3a7"
     },
     {
       "mode": "100644",
@@ -1599,7 +1619,7 @@
     {
       "mode": "100644",
       "path": "test/pi-service-config.test.mjs",
-      "sha256": "8bc2a541cc12df26142a4fd89217068e6c9b5ed71126306a0b6d1580ccf50cd6"
+      "sha256": "540b409f2e69b60a3ecf3fa11abcd15cdbb9f39cc318177697a9014dd8688a54"
     },
     {
       "mode": "100644",
@@ -1904,5 +1924,5 @@
   ],
   "historyPolicy": "fresh public snapshot; no private ancestry or source author metadata",
   "schema": 1,
-  "sourceSHA": "5587f11213fdfc44b5a22e2f90a0cfdec444d5eb"
+  "sourceSHA": "4c432d59f0dcb1ab4f0b9022a865e362414921ef"
 }
