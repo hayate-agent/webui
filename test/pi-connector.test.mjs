@@ -44,6 +44,12 @@ test('connector controls existing owner and relays live output without creating 
   await server.command('existing-session', 'abort'); assert.equal(aborted, true);
   await assert.rejects(server.command('existing-session', 'reload'), /rejected/);
   busy = false; handlers.get('agent_settled')({ type: 'agent_settled' });
+  for (const text of ['/commit-and-push', '/new', '/skill:arbitrary args', '/unknown-command']) {
+   await server.command('existing-session', 'prompt', { text });
+   assert.equal(prompts.at(-1)[0], text);
+   assert.equal(prompts.at(-1)[1].expandPromptTemplates, true);
+   handlers.get('agent_settled')({ type: 'agent_settled' });
+  }
   const image = { type: 'image', mimeType: 'image/png', data: Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex').toString('base64') };
   await server.command('existing-session', 'prompt', { text: 'Describe the image', images: [image] });
   assert.deepEqual(prompts.at(-1)[0], [{ type: 'text', text: 'Describe the image' }, image], 'native PI receives actual image content');
@@ -58,6 +64,50 @@ test('connector controls existing owner and relays live output without creating 
   const output = once(server.events, 'event');
   handlers.get('message_update')({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'live' } });
   assert.equal((await output)[0].event.assistantMessageEvent.delta, 'live');
+ } finally {
+  handlers.get('session_shutdown')(); await server.close(); await rm(directory, { recursive: true, force: true });
+  if (prior === undefined) delete process.env.PI_WEBUI_BRIDGE_DIR; else process.env.PI_WEBUI_BRIDGE_DIR = prior;
+ }
+});
+
+test('native handled terminal commands need no settled event; model prompts still reserve admission', async () => {
+ const directory = await mkdtemp(path.join(os.tmpdir(), 'pi-handled-'));
+ const prior = process.env.PI_WEBUI_BRIDGE_DIR; process.env.PI_WEBUI_BRIDGE_DIR = directory;
+ const server = await createOwnerServer(directory), handlers = new Map(), prompts = [];
+ let busy = false, finishAsync;
+ const ctx = { mode: 'tui', cwd: directory, isIdle: () => !busy, sessionManager: {
+  getSessionId: () => 'handled-session', getSessionName: () => 'Handled', getBranch: () => [], getLeafId: () => null,
+ } };
+ connector({ registerCommand: () => {}, on: (name, callback) => handlers.set(name, callback),
+  getCommands: () => [{ name: 'status', source: 'extension' }, { name: 'start-work', source: 'extension' }, { name: 'async-command', source: 'extension' }, { name: 'template', source: 'prompt' }],
+  sendUserMessage: (text, options) => {
+   prompts.push([text, options]);
+   if (text === '/start-work') busy = true;
+   if (text === '/async-command') void new Promise(resolve => { finishAsync = resolve; });
+  }, setSessionName: () => {} });
+ try {
+  const registered = once(server.events, 'change'); handlers.get('session_start')({}, ctx); await registered;
+  // Native extension handlers may return without ever emitting agent_settled.
+  for (const text of ['/status', '/status args', '/status']) {
+   assert.deepEqual(await server.command('handled-session', 'prompt', { text }), { accepted: true });
+  }
+  // Match native PI: awaiting extension handlers are not model turns and do
+  // not serialize other command submissions. Their own concurrency policy applies.
+  await server.command('handled-session', 'prompt', { text: '/async-command' });
+  await server.command('handled-session', 'prompt', { text: '/status' });
+  finishAsync();
+  await server.command('handled-session', 'prompt', { text: '/start-work' });
+  await assert.rejects(server.command('handled-session', 'prompt', { text: 'busy native turn' }), /rejected/);
+  busy = false; handlers.get('agent_settled')({ type: 'agent_settled' });
+  for (const text of ['plain message', '/template', '/skill:arbitrary', '/unknown-command']) {
+   await server.command('handled-session', 'prompt', { text });
+   await assert.rejects(server.command('handled-session', 'prompt', { text: 'ambiguous second send' }), /rejected/);
+   handlers.get('agent_settled')({ type: 'agent_settled' });
+  }
+  await server.command('handled-session', 'prompt', { text: '/status' });
+  assert.equal((await server.command('handled-session', 'reload')).operation, 'reload', 'handled command does not block reload');
+  await new Promise(resolve => setTimeout(resolve, 40));
+  assert.equal(prompts.at(-1)[0], '/webui-reload-runtime');
  } finally {
   handlers.get('session_shutdown')(); await server.close(); await rm(directory, { recursive: true, force: true });
   if (prior === undefined) delete process.env.PI_WEBUI_BRIDGE_DIR; else process.env.PI_WEBUI_BRIDGE_DIR = prior;
@@ -121,4 +171,12 @@ test('the committed openui guide matches the component library', async () => {
  const { renderGuide } = await import('../scripts/openui-guide.mjs');
  const { readFile } = await import('node:fs/promises');
  assert.equal(await readFile(new URL('../pi-adapter/openui-guide.mjs', import.meta.url), 'utf8'), await renderGuide());
+});
+
+test('the agent-facing dashboard reference is generated from the same library and the guide document names every component', async () => {
+ const { renderReference } = await import('../scripts/openui-guide.mjs');
+ const { readFile } = await import('node:fs/promises');
+ assert.equal(await readFile(new URL('../docs/AGENT-DASHBOARD-REFERENCE.md', import.meta.url), 'utf8'), await renderReference(), 'regenerate with: node scripts/openui-guide.mjs --doc');
+ const guide = await readFile(new URL('../docs/AGENT-DASHBOARDS.md', import.meta.url), 'utf8');
+ for (const name of ['LineChart', 'BarChart', 'PieChart', 'Heatmap', 'Tabs', 'Query', 'Mutation', 'StartChat', 'Hermes', 'hayate-app', 'useTool', 'sandboxed']) assert.ok(guide.includes(name), `docs/AGENT-DASHBOARDS.md mentions ${name}`);
 });

@@ -56,10 +56,13 @@ try {
   await dialog.getByLabel('Spracheingabe aktivieren').check();
   await dialog.getByLabel('API-Basis-URL').fill(providerOrigin + '/v1');
   await dialog.getByLabel('Modell', { exact: true }).fill('test-model');
+  assert.equal(await dialog.getByLabel('Sprache', { exact: true }).count(), 0, 'no language switch');
+  assert.equal(await dialog.getByLabel('Transkriptionshinweis (optional)', { exact: true }).count(), 0, 'no prompt workaround');
   await dialog.getByLabel('API-Schlüssel (leer = unverändert)').fill('test-secret');
   await dialog.getByRole('button', { name: 'Speichern', exact: true }).click();
   await dialog.getByText(/Gespeichert\. Mikrofonbutton/).waitFor();
   assert.equal(await dialog.getByLabel('API-Schlüssel (leer = unverändert)').inputValue(), '');
+  assert.equal(await dialog.getByRole('button', { name: 'large-v3-turbo herunterladen / auswählen', exact: true }).count(), 1, 'stronger managed model is discoverable');
   await dialog.getByRole('button', { name: 'Close', exact: true }).click();
   await editor.fill('Vorhandener Text.');
   const mic = page.locator('.bui-composer button[aria-pressed]');

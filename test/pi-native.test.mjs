@@ -24,7 +24,9 @@ test('installed PI supports native RPC state and entry snapshots', { skip: !proc
  });
  await new Promise(resolve => provider.listen(0, '127.0.0.1', resolve));
  await writeFile(path.join(home, 'models.json'), JSON.stringify({ providers: { 'handoff-fixture': { baseUrl: `http://127.0.0.1:${provider.address().port}/v1`, api: 'openai-completions', models: [{ id: 'fixture', input: ['text', 'image'], contextWindow: 32000, maxTokens: 1000 }] } } }));
- const launch = extra => new RpcOwner({ cwd: temp, sessionDir: path.join(temp, 'sessions'), spawnProcess: (executable, args, options) => spawn(executable, [...args, ...extra, '--provider', 'handoff-fixture', '--model', 'fixture', '--api-key', 'fixture', '--offline', '--no-extensions', '--no-skills', '--no-context-files', '--no-approve'], { ...options, env: { ...process.env, PI_CODING_AGENT_DIR: home, PI_OFFLINE: '1' } }) });
+ const statusExtension = path.join(temp, 'status.mjs');
+ await writeFile(statusExtension, `export default pi => pi.registerCommand('fixture-status', { handler: async (_args, ctx) => ctx.ui.notify('fixture command reached native PI', 'info') });`);
+ const launch = extra => new RpcOwner({ cwd: temp, sessionDir: path.join(temp, 'sessions'), spawnProcess: (executable, args, options) => spawn(executable, [...args, ...extra, '--provider', 'handoff-fixture', '--model', 'fixture', '--api-key', 'fixture', '--offline', '--no-extensions', '-e', statusExtension, '--no-skills', '--no-context-files', '--no-approve'], { ...options, env: { ...process.env, PI_CODING_AGENT_DIR: home, PI_OFFLINE: '1' } }) });
  const worker = launch([]);
  let resumed, fork, reopenedFork, adapter;
  try {
@@ -72,6 +74,14 @@ test('installed PI supports native RPC state and entry snapshots', { skip: !proc
   const createdResponse = await post('/api/pi/sessions', { cwd: temp }); assert.equal(createdResponse.status, 201);
   const source = await createdResponse.json();
   const sourceOwner = managed[0];
+  const requestsBeforeCommands = providerRequests.length;
+  for (let i = 0; i < 2; i++) {
+   const command = await post(`/api/pi/sessions/${source.id}/prompt`, { text: '/fixture-status' });
+   assert.equal(command.status, 200);
+   assert.deepEqual(await command.json(), { disposition: 'handled' });
+   assert.equal(sourceOwner.busy, false, 'native extension commands without a model run do not wedge admission');
+  }
+  assert.equal(providerRequests.length, requestsBeforeCommands, 'slash command executes natively, not through the model');
   const sourceSettled = new Promise(resolve => { const observe = event => { if (event.type === 'agent_settled') { sourceOwner.off('event', observe); resolve(); } }; sourceOwner.on('event', observe); });
   assert.equal((await post(`/api/pi/sessions/${source.id}/prompt`, { text: 'HTTP source history' })).status, 200);
   await sourceSettled;

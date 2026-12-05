@@ -61,7 +61,9 @@ try {
  const beforeDrop = reads.length;
  push({ type: 'changed', revision: 'third' });
  await page.getByText('Final answer after dropped event', { exact: true }).waitFor();
- assert.deepEqual(reads.slice(beforeDrop).map(input => input.action), ['changes'], 'dropped final event is repaired by one changes read');
+ const dropReads = reads.slice(beforeDrop).map(input => input.action);
+ assert.deepEqual(dropReads.filter(action => action !== 'list'), ['changes'], 'dropped final event is repaired by one changes read, never a transcript reload');
+ assert.ok(dropReads.filter(action => action === 'list').length <= 1, 'at most one independent lifecycle metadata refresh');
  push({ type: 'event', agentId: 'peer', envelope: envelope(6, 'dialog.open', { dialog: { id: 'q1', method: 'confirm', title: 'Deploy now?' } }) });
  await page.getByText('Deploy now?').waitFor();
  await page.getByRole('button', { name: 'Confirm' }).waitFor();

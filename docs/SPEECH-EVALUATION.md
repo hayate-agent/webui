@@ -1,4 +1,4 @@
-# German/English CPU smoke test: Parakeet v3 versus Whisper base
+# German/English CPU screening: Parakeet v3, Qwen3-ASR and Whisper base
 
 Measured **2026-12-05**. This is a small synthetic **screening test**, not a model
 qualification, production-server benchmark or general accuracy ranking. It tests
@@ -40,9 +40,10 @@ recognizers were asked to transcribe, not translate.
 **Conclusion:** Parakeet is promising for separate DE/EN and preserves more of the
 DE→EN example, but **fails the mid-sentence omission gate**. It must not be
 promoted to the default on this evidence. Whisper base also does not qualify as
-reliable code-switching. Qwen3-ASR remains an **untested challenger**, not an
-asserted solution. A larger consented corpus with natural speech and explicit
-omission/foreign-term checks is needed before choosing the default.
+reliable code-switching. The subsequent [Qwen3-ASR CPU screening](#qwen3-asr-06b-cpu-follow-up)
+also failed verbatim mixed-language transcription. A larger consented corpus
+with natural speech and explicit omission/foreign-term checks is needed before
+choosing a new default.
 
 ## Resource observations (not container sizing guarantees)
 
@@ -133,3 +134,83 @@ container or change the default. Before an optional bundled Parakeet profile is
 shippable: address omission cases, qualify natural speech, test the target Linux
 CPU/runtime, implement/verify the multipart API and browser codecs, and meet the
 security/persistence/cancellation gates in [SPEECH-MODELS.md](SPEECH-MODELS.md).
+
+## Qwen3-ASR 0.6B CPU follow-up
+
+Also measured 2026-12-05 on the **same six WAV bytes**, Apple M4 CPU, four
+threads. This tests a specific community ONNX conversion/runtime, **not all
+Qwen3-ASR implementations**. No production service or model was changed.
+
+- Runtime: `sherpa-onnx==2.0.3` / `sherpa-onnx-core==2.0.3`, CPU provider,
+  `from_qwen3_asr`, default automatic language (no forced-language stream option).
+- Conversion: `csukuangfj2/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25`, exact
+  revision `68818b2313fe77bd06f6a7c5068ff3ef59d02b8a`.
+  The conversion card attributes the export to Wasser1462/Qwen3-ASR-onnx and
+  acquisition from ModelScope. Original Qwen3-ASR weights: Apache-2.0. This test
+  neither redistributes weights nor independently establishes export parity.
+- `max_total_len=512`, `max_new_tokens=128`, `temperature=1e-6`, `top_p=0.8`,
+  seed 42. Inputs are short; long-input/token-limit behavior is unqualified.
+- Loaded from verified local artifacts, `HF_HUB_OFFLINE=1`; two calls per clip.
+  Test driver uses `soundfile` float32 audio, `create_stream`, `accept_waveform`,
+  `decode_stream`, then `stream.result.text`.
+
+### Results
+
+| Clip | Observed Qwen3-ASR output | Disposition |
+| --- | --- | --- |
+| DE | Guten Morgen, dies ist ein Test der lokalen Spracheingabe. | Correct |
+| EN | Please keep the original English wording and deploy the next version after the test's pass. | Words preserved; erroneous apostrophe |
+| DE→EN | Bitte behalten Sie den deutschen Text bei. Please keep the original English wording and deploy the next version after the tests pass. | Both languages retained, but informal imperative changed to formal wording (`behalte` → `behalten Sie`) |
+| EN→DE | Please keep the original English wording and deploy the next version after the tests pass. Bitte behalten in deutschem Text by. | German suffix corrupted |
+| Mid-sentence EN→DE | Please deploy the next version and be sure the German fachbegriffe are unchanged. | **Unwanted translation/paraphrase of the German suffix**, not original-language transcription |
+| Silence | Empty | No hallucination on this clip |
+
+Both repetitions produced identical text. This conversion **does not pass the
+verbatim code-switching gate**. It avoids Parakeet's total English-prefix omission
+on this example but substitutes translation/paraphrase instead. Merely switching
+the default to Qwen would not solve the operator requirement. Compare an official
+Transformers backend or another conversion before attributing these failures to
+the model family; that comparison has **not** been run.
+
+### Resources and timing
+
+Model load: **26.22s**, process lifetime peak RSS: **2.37GiB**. Three ONNX files
+sum to **982,554,174 bytes (~937MiB)** plus tokenizer/config. Measured recognition
+call times (seconds, first/second call per clip):
+
+| Clip | Seconds |
+| --- | --- |
+| DE | 6.201 / 9.386 |
+| EN | 8.886 / 3.258 |
+| DE→EN | 4.507 / 3.041 |
+| EN→DE | 2.284 / 2.293 |
+| Mid-sentence | 1.400 / 1.435 |
+| Silence | 0.635 / 1.027 |
+
+Timing varied substantially; this is not a latency percentile or production
+container-sizing result. The first download was interrupted and required HTTP
+Range resume; final artifacts were accepted only after SHA-256 verification.
+Keep downloads out of request-time startup. No browser codec/HTTP adapter, Linux
+container, target Kubernetes node or concurrent load was tested here.
+
+### Verified Qwen artifacts
+
+| File | SHA-256 |
+| --- | --- |
+| `conv_frontend.onnx` | `d22dc4423e0940e49884e903d2ea2f7e5567c14fc1aed97e4e26d6b8f208ef9e` |
+| `decoder.int8.onnx` | `4f6885be5959ae26af3089d38ee7972c5fafbeeb1cf8d5e76eab6d8b61ca5771` |
+| `encoder.int8.onnx` | `60748d3e6744a57c9c91e1b17424a6c2990567e8adceb0783940c03ed98fa9d9` |
+| `tokenizer/tokenizer_config.json` | `4942d005604266809309cabc9f4e9cb89ce855d59b14681fdc0e1cc62ea26c4c` |
+| `tokenizer/merges.txt` | `8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5` |
+| `tokenizer/vocab.json` | `ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910` |
+
+Sources: [conversion card](https://huggingface.co/csukuangfj2/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25),
+[upstream sherpa-onnx API example](https://github.com/k2-fsa/sherpa-onnx/blob/master/python-api-examples/offline-qwen3-asr-decode-files.py),
+[official Qwen3-ASR card](https://huggingface.co/Qwen/Qwen3-ASR-0.6B).
+
+**Recommendation after both screens:** keep the existing working service and
+automatic-language default available, explicitly document its mixed-language
+limits, and do not promote either screened alternative as a verified bilingual
+default. The shipped optional Whisper container remains replaceable/disableable.
+A new bundled model profile needs natural-speech quality and Linux container
+qualification first; research prototypes are not shipped profiles.

@@ -95,6 +95,25 @@ try {
   await page.getByRole('button', { name: 'Old chat', exact: true }).first().click();
   await page.locator('.workspace-content').first().waitFor(); await page.waitForTimeout(500);
   assert.equal(await page.locator('[data-model-picker]').count(), 0, 'a saved chat cannot switch its model');
+  const dot = page.locator('.agent-connection-dot');
+  assert.equal(await dot.getAttribute('data-state'), 'disconnected', 'saved history has no live owner');
+  // Hold authoritative reads: the cached page must initialize its own indicator,
+  // not reuse the previous conversation's connection state or tooltip.
+  const heldReads = [];
+  await page.route('**/api/workspace/agents/h/request', route => {
+    const input = route.request().postDataJSON()?.input;
+    if (input?.action === 'read') heldReads.push(route);
+    else void route.continue();
+  });
+  await page.getByRole('button', { name: 'Chat one', exact: true }).first().click();
+  await page.waitForFunction(() => document.querySelector('.agent-connection-dot')?.dataset.state === 'connected');
+  assert.match(await dot.getAttribute('aria-label'), /Agent connected/);
+  while (heldReads.length) await heldReads.shift().continue();
+  await page.getByRole('button', { name: 'Old chat', exact: true }).first().click();
+  await page.waitForFunction(() => document.querySelector('.agent-connection-dot')?.dataset.state === 'disconnected');
+  assert.match(await dot.getAttribute('title'), /Saved history/);
+  while (heldReads.length) await heldReads.shift().continue();
+  await page.unroute('**/api/workspace/agents/h/request');
   assert.deepEqual(errors, []);
   if (process.env.SHOT) { await page.getByRole('button', { name: 'Chat one', exact: true }).first().click(); await page.locator('[data-model-picker]').click(); await page.getByRole('option').first().waitFor(); await page.screenshot({ path: process.env.SHOT }); }
   console.log('session model: header picker, search, level follows model, refusal shown, saved chat has none');

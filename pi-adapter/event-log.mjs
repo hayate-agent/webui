@@ -124,6 +124,14 @@ export function createPiEventNormalizer(log, { flushMs = 50, maxDeltaChars = 160
    else if (event.type === 'message_end' && ['assistant', 'toolResult', 'user'].includes(event.message?.role)) log.append(session, 'message.end', { role: event.message.role });
    else if (event.type === 'tool_execution_start') log.append(session, 'tool.status', { id: clip(event.toolCallId, 200), name: clip(event.toolName, 200), status: 'running', arguments: preview(event.args) });
    else if (event.type === 'tool_execution_end') log.append(session, 'tool.status', { id: clip(event.toolCallId, 200), name: clip(event.toolName, 200), status: event.isError ? 'failed' : 'completed', ...(Number.isFinite(event.durationMs) ? { durationMs: event.durationMs } : {}) });
+   else if (event.type === 'webui_compaction_start') {
+    log.append(session, 'turn.status', { busy: true, waiting: 'Compacting context' });
+    log.append(session, 'maintenance.status', { operation: 'compact', status: 'running' });
+   }
+   else if (event.type === 'webui_compaction_end') {
+    log.append(session, 'maintenance.status', { operation: 'compact', status: event.success ? 'completed' : 'failed', ...(event.reason === 'provider-refused' ? { reason: 'provider-refused' } : {}) });
+    log.append(session, 'history.reset', { reason: 'compaction' });
+   }
    else if (event.type === 'session_info_changed') log.append(session, 'session.info', { name: clip(event.name ?? event.sessionName, 300) ?? null });
   },
  };

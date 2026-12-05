@@ -1,4 +1,5 @@
 import { openActionMenu } from './ui/menu.jsx';
+import { lifecyclePresentation, setText } from './agent-header.js';
 import { openWorkspaceDialog } from './ui/dialog.jsx';
 import { pickDirectory } from './dir-picker.js';
 import { canChooseDirectory, canControlTurn, canCreateDirectory, directoryRequest, makeDirectoryRequest, stopRequest, canBindSessions, sessionBindingRequest, dialogAnswerRequest, captureDeliveryIntent } from './agent-kind.js';
@@ -198,7 +199,26 @@ export async function mountWorkspace({ request, notice, markdown }) {
   const projectLabel = node('label', 'Project (optional)'); projectLabel.className = 'agent-picker';
   const projectPicker = createSelect({ label: 'Chat project' }); projectLabel.append(projectPicker.element);
   const chatContext = node('p', '', 'workspace-context'); chatContext.hidden = true;
-  const headingIdentity = node('div', undefined, 'chat-heading-identity'); const meterSlot = node('div', undefined, 'chat-heading-meter'); headingIdentity.append(headingText, chatContext, meterSlot);
+  const headingIdentity = node('div', undefined, 'chat-heading-identity'); const meterSlot = node('div', undefined, 'chat-heading-meter');
+  const agentMeta = node('div', undefined, 'agent-header-meta');
+  const connectionStatus = node('span', '', 'agent-connection-dot'); connectionStatus.hidden = true;
+  connectionStatus.setAttribute('role', 'img'); connectionStatus.tabIndex = 0;
+  const lifecycleLabel = node('span', '', 'agent-lifecycle'); lifecycleLabel.hidden = true;
+  agentMeta.append(connectionStatus, chatContext, lifecycleLabel);
+  headingIdentity.append(headingText, agentMeta, meterSlot);
+  function connection(connected, detail = '') {
+    connectionStatus.hidden = false;
+    connectionStatus.dataset.state = connected ? 'connected' : 'disconnected';
+    const label = connected ? 'Agent connected' : 'Agent disconnected · retained history · draft kept; nothing resubmitted';
+    connectionStatus.setAttribute('aria-label', label);
+    connectionStatus.title = detail || label;
+  }
+  function renderAgentLifecycle(value) {
+    const presentation = lifecyclePresentation(value);
+    setText(lifecycleLabel, presentation.label);
+    lifecycleLabel.title = presentation.detail;
+    lifecycleLabel.hidden = !presentation.label;
+  }
   const myMessages = button('My messages', run(() => showMyMessages())); myMessages.classList.add('my-messages-button'); myMessages.hidden = true;
   myMessages.setAttribute('aria-label', 'My messages: jump to a message I sent'); myMessages.title = 'My messages';
   const headingControls = node('div', undefined, 'chat-heading-controls'); headingControls.append(agentLabel, projectLabel, myMessages, menu);
@@ -806,7 +826,9 @@ export async function mountWorkspace({ request, notice, markdown }) {
     const source = agentId ? agentSnapshots.get(agentId) : state;
     projectPicker.setOptions([{ value: '', label: 'No project' }, ...(source?.projects ?? []).filter(p => !p.deleted && !p.archived && p.importSource !== 'webui').map(p => ({ value: p.id, label: p.title }))]);
     projectPicker.value = projectId ?? '';
-    chatContext.textContent = `${agentId ? agentRoster.find(a => a.id === agentId)?.name ?? 'Remote agent' : state.agent}${projectId ? ' · ' + (source?.projects.find(p => p.id === projectId)?.title ?? 'Project') : ''}`;
+    setText(chatContext, `${agentId ? agentRoster.find(a => a.id === agentId)?.name ?? 'Remote agent' : state.agent}${projectId ? ' · ' + (source?.projects.find(p => p.id === projectId)?.title ?? 'Project') : ''}`);
+    renderAgentLifecycle(remoteSelection?.conversation?.lifecycle ?? source?.lifecycle);
+    if (existing && !remoteSelection) connection(!source?.unavailable);
   }
   function renderDashboard() {
     clearLocalHistory();
@@ -887,6 +909,8 @@ export async function mountWorkspace({ request, notice, markdown }) {
   }
   function renderConversation(stream) {
     headingText.textContent = stream.title;
+    connection(!stream.unavailable && !stream.readOnly);
+    renderAgentLifecycle(stream.lifecycle ?? state.lifecycle);
     // Stop in the composer, as on every other agent: only where this agent announces it (`local-turn-control-v1`).
     piStop.hidden = stream.readOnly === true || !controls.canStop('local');
     // The same model picker as a relayed agent's chat (feature `local-model-v1` of this dashboard's own agent).
@@ -924,10 +948,6 @@ export async function mountWorkspace({ request, notice, markdown }) {
     if (stream.unread) run(() => change('streams', stream.id, { read: true }))();
   }
   const refreshHealth = createRefreshHealth();
-  const connectionStatus = node('span', '', 'workspace-context');
-  connectionStatus.setAttribute('role', 'status');
-  connectionStatus.hidden = true;
-  chatContext.after(connectionStatus);
   let recoveryTimer;
   function refreshFailed(target, revision) {
     if (revision !== navigationRevision) return;
@@ -936,14 +956,13 @@ export async function mountWorkspace({ request, notice, markdown }) {
     recoveryTimer = setTimeout(() => {
       if (revision === navigationRevision && target === JSON.stringify([browsingAgent, projectId, remoteSelection?.streamId])) void refreshRemote();
     }, state.delay + 1);
-    connectionStatus.hidden = false;
-    connectionStatus.textContent = `Connection interrupted · showing retained history · retry in ${Math.ceil(state.delay / 1000)}s. Draft kept; nothing resubmitted.`;
+    connection(false);
   }
   function refreshRecovered(target, revision) {
     if (revision !== navigationRevision) return;
     if (remoteSelection?.stale) { refreshFailed(target, revision); return; }
     clearTimeout(recoveryTimer);
-    refreshHealth.success(target); connectionStatus.hidden = true;
+    refreshHealth.success(target); connection(!remoteSelection?.conversation?.readOnly);
   }
   let refreshPending = false;
   function refreshFinished() {
@@ -962,6 +981,19 @@ export async function mountWorkspace({ request, notice, markdown }) {
         // A selected conversation does not depend on refreshing the sidebar
         // catalog first. Read it directly; discovery has its own navigation path.
         if (remoteSelection) {
+          // Refresh host metadata independently of transcript streaming. No message reload or mutation.
+          if (remoteSelection.stream?.streaming && !remoteSelection.headerReadPending && Date.now() - (remoteSelection.headerReadAt ?? 0) > 15000) {
+            remoteSelection.headerReadAt = Date.now();
+            const selection = remoteSelection;
+            selection.headerReadPending = true;
+            void peerRequest(selection.agentId, 'streams', { action: 'list' }).then(snapshot => {
+              if (remoteSelection !== selection || refreshRevision !== navigationRevision) return;
+              agentSnapshots.set(selection.agentId, mergeSnapshot(agentSnapshots.get(selection.agentId), snapshot));
+              if (snapshot.lifecycle && selection.conversation) selection.conversation.lifecycle = snapshot.lifecycle;
+              renderAgentLifecycle(snapshot.lifecycle);
+            }).catch(() => { /* Optional metadata does not determine connection health. */ })
+              .finally(() => { selection.headerReadPending = false; });
+          }
           if (remoteSelection.stream?.streaming) { if (resyncStream) { resyncStream = false; await remoteSelection.stream.resync(); } }
           else await showRemote(remoteSelection);
           refreshRecovered(target, refreshRevision);
@@ -1006,6 +1038,10 @@ export async function mountWorkspace({ request, notice, markdown }) {
       // A reset (moved branch, lost window, new epoch) starts from a fresh page:
       // previously retained pages may belong to an obsolete branch.
       reload: () => { if (remoteSelection !== selection) return; selection.history = undefined; selection.before = undefined; selection.detached = false; return showRemote(selection); },
+      onMaintenance: data => {
+        if (remoteSelection !== selection || data.operation !== 'compact') return;
+        notice(data.status === 'completed' ? 'Kontext kompaktiert.' : data.status === 'failed' ? data.reason === 'provider-refused' ? 'Anbieter lehnt Zusammenfassung ab. Kein automatischer Neuversuch.' : 'Kompaktierung fehlgeschlagen. Verlauf prüfen.' : 'Kontextkompaktierung läuft …');
+      },
       onUpdate: () => scheduleStreamRender(selection),
       onError: () => { if (remoteSelection === selection) void showRemote(selection).catch(() => {}); },
     });
@@ -1058,14 +1094,19 @@ export async function mountWorkspace({ request, notice, markdown }) {
     if (!cached) chatCache.set(cacheKey, conversation);
     if (!cached) startStreaming(selection, conversation);
     selection.conversation = conversation;
+    if (!cached && conversation.lifecycle) {
+      const previous = agentSnapshots.get(selection.agentId);
+      if (previous) agentSnapshots.set(selection.agentId, { ...previous, lifecycle: conversation.lifecycle });
+    }
     const agent = remoteProjects.get(projectId)?.agents.find(agent => agent.agentId === selection.agentId) ?? agentRoster.find(agent => agent.id === selection.agentId);
     const knownTitle = agentSnapshots.get(selection.agentId)?.streams?.find(stream => stream.id === selection.streamId)?.title;
     headingText.textContent = knownTitle || conversation.title;
     if (/^(Target unavailable;|Agent refresh failed;)/.test(errorBox.textContent)) notice('');
-    if (conversation.stale) {
-      connectionStatus.hidden = false;
-      connectionStatus.textContent = 'Connection interrupted · retained history is read-only until the owner reconnects. Draft kept; nothing resubmitted.';
+    if (!cached || !selection.connectionInitialized) {
+      connection(!conversation.stale && !conversation.readOnly, conversation.readOnly && !conversation.stale ? 'Saved history · no live owner connected' : '');
+      selection.connectionInitialized = true;
     }
+    renderAgentLifecycle(conversation.lifecycle ?? agentSnapshots.get(selection.agentId)?.lifecycle);
     selection.stale = conversation.stale === true;
     const isPi = canControlTurn(agent?.features);
     piMode.hidden = !isPi; piStop.hidden = !isPi;
@@ -1075,7 +1116,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
     if (runControl && piMode.value === 'followUp') piMode.value = '';
     input.disabled = conversation.readOnly === true; send.disabled = sending || creatingModelChat || !!selection.modelPending || conversation.readOnly === true;
     resumeBar.show(conversation.readOnly === true && !conversation.stale && (agentSnapshots.get(selection.agentId)?.features ?? agentRoster.find(item => item.id === selection.agentId)?.features ?? []).includes(RESUME_FEATURE) && String(selection.streamId).startsWith('disk_'), { agentId: selection.agentId, streamId: selection.streamId });
-    chatContext.hidden = !isPi;
+    chatContext.hidden = false;
     const canPick = !conversation.readOnly && controls.canPickModel(selection.agentId);
     const pickModel = canPick ? button => openModelPicker(button, {
       load: () => controls.models(selection.agentId, selection.streamId),
@@ -1111,7 +1152,8 @@ export async function mountWorkspace({ request, notice, markdown }) {
       while (meter.firstElementChild !== anchor) meter.firstElementChild.remove();
       while (nextMeter.firstElementChild !== nextAnchor) meter.insertBefore(nextMeter.firstElementChild, anchor);
     } else meterSlot.replaceChildren(...(nextMeter ? [nextMeter] : []));
-    if (isPi) chatContext.textContent = conversation.readOnly ? 'Saved history · no live owner connected' : conversation.busy ? runControl ? 'Working · steer or stop exact native run' : 'Working · steer, follow up or stop' : 'Connected · idle';
+    // Agent identity stays fixed; work/busy state belongs to the composer and work view.
+    // Never overwrite it from polling or stream renders.
 
     const usingMessageActions = body.querySelector('.ui-chat-message:hover, .ui-chat-message[data-selected], .message-actions:focus-within');
     const nearBottom = !usingMessageActions && body.scrollHeight - body.scrollTop - body.clientHeight < 70;
@@ -1294,6 +1336,9 @@ export async function mountWorkspace({ request, notice, markdown }) {
     window.addEventListener('pagehide', () => transport.stop());
     window.addEventListener('pageshow', () => transport.start());
   } else setInterval(() => { if (!document.hidden) void refreshRemote(); }, 5000);
+  // Host version/update state changes even when no conversation event is emitted.
+  // Streaming chats refresh metadata only, never their transcript or accepted work.
+  if (capabilities['browser-live-v1'] === 1) setInterval(() => { if (!document.hidden && remoteSelection?.stream?.streaming) void refreshRemote(); }, 15000);
   setInterval(() => {
     if (document.hidden || management || remoteSelection || streamId || !browsingAgent) return;
     const destination = newChatDestination();
@@ -2100,7 +2145,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
         const receiptKey = JSON.stringify(['remote', agentId, remoteId]);
         const receipts = acceptedMessages.get(receiptKey) ?? [];
         let receipt = receipts.find(item => item.id === attempt.id);
-        if (!receipt && text.trim() !== '/reload') {
+        if (!receipt && text.trim() !== '/reload' && !/^\/compact(?:\s|$)/.test(text.trim())) {
           // The draft previews are released once the send is done; the receipt keeps its own copies so the sent images stay visible.
           const sameChat = remoteSelection?.agentId === agentId && remoteSelection.streamId === remoteId;
           receipt = { id: attempt.id, text, mode: submittedMode, previousIds, liveAtSend: sameChat ? visibleLiveText(remoteSelection.liveText)?.length ?? 0 : 0, sentAt: Date.now() + serverOffsetMs, floor: newestTime(remoteSelection?.agentId === agentId && remoteSelection.streamId === remoteId ? remoteSelection.history : []), unconfirmed: true, previews: submittedImages.map(item => ({ url: URL.createObjectURL(item.file), name: item.file.name })) };
@@ -2126,7 +2171,8 @@ export async function mountWorkspace({ request, notice, markdown }) {
           attempts.delete(key); sessionStorage.setItem('workspace.pending', JSON.stringify([...attempts]));
           throw Error(SEND_REFUSALS[delivery.refused] ?? SEND_REFUSALS.rejected);
         }
-        if (delivery?.operation === 'reload') {
+        if (delivery?.operation === 'compact') notice('Kompaktierung gestartet; Session reserviert.');
+        else if (delivery?.operation === 'reload') {
           // Admitted, not finished. The notice ends by itself as soon as the chat is listed again.
           const waiting = 'Reload läuft … PI verbindet sich neu.';
           notice(waiting, { sticky: true });

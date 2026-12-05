@@ -53,6 +53,25 @@ npm run service -- uninstall
 
 Uninstall removes only the service definition, not histories, configuration, relay identity or connector. Remove the generated connector explicitly after inspection if retiring the integration. Do not delete PI session files.
 
+## Manual context compaction
+
+For an idle, gateway-owned RPC chat, send `/compact` (optionally followed by up to
+4000 characters of summary instructions) through the normal composer. It invokes
+PI's native `compact` RPC command, not a model prompt. Attachments and delivery
+modes are refused. Terminal-owned chats still use their native terminal controls.
+
+The response confirms **admission**, not success. The detached broker reserves the
+session before checking native streaming/compacting/queued state, rejects concurrent
+input and release, and retains maintenance through gateway reconnects without a
+short HTTP deadline. Stream maintenance events report completion or failure and
+refresh history. Provider refusal is not successful compaction and is never retried
+automatically. The terminal attachment client uses the same composer endpoint.
+
+Existing detached brokers retain their loaded code across gateway upgrades. For a
+pre-fix broker, explicitly release the idle session, verify native exit, and resume
+it once through the saved-session action; do not delete locks or open a second
+writer. The original session identity and history are retained.
+
 ## Session continuity and upgrading older gateways
 
 Browser-created RPC sessions now run in private detached brokers, independently of
@@ -82,6 +101,40 @@ reload at an idle boundary, and verify `bounded-events-v1` in the connected owne
 features. A gateway restart alone is not activation. Native histories are unchanged;
 only live display events are bounded. Oversized legacy frames are discarded through
 the next newline without killing PI; lost command receipts remain outcome-unknown.
+
+## Slash input: native dispatch, no blanket bridge filter
+
+Slash-prefixed input is not rejected by the HTTP adapter or TUI connector merely
+because it begins with `/`. Extension commands (including `/commit-and-push`),
+skills and prompt templates pass through to native PI without a command allowlist.
+Origin, attachment, size and explicit busy-delivery checks still apply. The existing
+`/compact` and `/reload` maintenance routes retain their native control semantics.
+This does not implement TUI-only built-in menus in RPC mode: forwarding a string
+is not proof that PI implements that built-in in its current mode.
+
+Restart the gateway to activate HTTP validation changes for **all** its sessions;
+detached native owners stay alive. Update the generated TUI connector with
+`node scripts/install-connector.mjs --update`, then reload each terminal owner at
+an idle boundary. Its in-memory filter cannot be changed by a gateway restart.
+The RPC owner also releases a prompt reservation on native `disposition: handled`,
+so a read-only extension command without an agent run does not leave admission
+stuck busy. The TUI connector uses native command discovery to avoid creating a
+model-turn reservation for registered extension commands, whose fire-and-forget
+API has no completion receipt. Skills, templates and unknown slash input retain
+normal prompt admission; actual agent work started by a command remains guarded
+by native `isIdle()`. This deliberately preserves PI's command semantics, not an
+exclusive command lock: PI dispatches extension commands before its streaming and
+prompt-preflight guards, including asynchronously awaiting handlers. The public
+`pi.sendUserMessage()` API returns void and exposes no handler-completion event;
+`getCommands()` exposes metadata, not handlers. Do not invent a completion timeout
+or promise awaited execution. A fresh WebUI submission can invoke another command
+while the first awaits, just as a native PI command submission can. Relay submission
+IDs still prevent replay of the same accepted input; consequential commands must
+own their concurrency policy (the installed `/commit-and-push` and `/pr-and-merge`
+implementations use `withRepositoryWorkflowLock`). A global command serializer
+requires a native awaited dispatch API; it is not part of slash-filter removal.
+Existing brokers acquire their fix on their next controlled replacement; never
+kill a running turn just to load it.
 
 ## Verification and security
 

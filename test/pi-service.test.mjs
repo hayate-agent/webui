@@ -105,7 +105,11 @@ test('service refuses hostile origin and outside cwd; creates native worker thro
   assert.equal(spawned, 1);
   const sessions = await (await fetch(origin + '/api/pi/sessions')).json();
   assert.equal(sessions.sessions[0].id, 'new-session');
-  assert.equal((await post('/api/pi/sessions/new-session/prompt', { text: '/new' })).status, 400);
+  for (const text of ['/commit-and-push', '/new', '/skill:arbitrary args', '/template args', '/unknown-command']) {
+   const response = await post('/api/pi/sessions/new-session/prompt', { text });
+   assert.equal(response.status, 200);
+   assert.deepEqual(await response.json(), { type: 'prompt', data: { message: text } }, 'slash input reaches native PI unchanged, without an adapter allowlist');
+  }
   assert.equal((await post('/api/pi/sessions/new-session/prompt', { text: 'hello', mode: 'steer' })).status, 200);
   assert.equal((await post('/api/pi/sessions/new-session/release', {})).status, 409);
   await writeFile(path.join(directory, 'session.jsonl'), '{"type":"session"}\n');

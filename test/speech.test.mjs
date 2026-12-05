@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer, request } from 'node:http';
-import { mkdtemp, readFile, stat, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, writeFile, stat, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createDashboard } from '../server/server.mjs';
@@ -44,6 +44,28 @@ test('speech settings persist, keys are write-only, transcription does not carry
   assert.equal(f.providerCalls.length, 1); const seen = f.providerCalls[0];
   assert.equal(seen.url, '/v1/audio/transcriptions'); assert.equal(seen.headers.cookie, undefined); assert.equal(seen.headers.origin, undefined);
   assert.equal(seen.headers.authorization, 'Bearer secret-test-speech-key'); assert.match(seen.body, /test-model/); assert.match(seen.body, /fake-browser-audio-data/);
+});
+
+test('legacy language and prompt never constrain transcription; model and provider remain switchable', async t => {
+  const f = await fixture(t);
+  // Simulate settings from a previous installation, before this migration.
+  await writeFile(path.join(f.directory, 'settings.json'), JSON.stringify({ ...f.settings, prompt: 'Only German' }));
+  await f.restart();
+  const settings = await (await f.call('/settings')).json();
+  assert.equal(settings.language, ''); assert.equal(settings.prompt, '');
+  for (const provider of ['openai', 'whispercpp']) {
+    const current = await (await f.call('/settings')).json();
+    const saved = await f.call('/settings', JSON.stringify({ ...f.settings, revision: current.revision, provider, model: 'another-model', prompt: 'Only English' }));
+    assert.equal(saved.status, 200);
+    assert.equal((await saved.json()).language, '');
+    assert.equal((await f.call('/transcriptions', Buffer.from('fake-browser-audio-data'), { 'content-type': 'audio/wav' })).status, 200);
+    const seen = f.providerCalls.at(-1);
+    assert.doesNotMatch(seen.body, /name="(?:language|prompt)"/);
+    assert.equal(seen.url, provider === 'openai' ? '/v1/audio/transcriptions' : '/v1/inference');
+    if (provider === 'openai') assert.match(seen.body, /another-model/);
+  }
+  const { language, ...withoutLanguage } = f.settings;
+  assert.equal((await f.call('/settings', JSON.stringify({ ...withoutLanguage, revision: 2 }))).status, 200);
 });
 
 test('speech authentication, CSRF, config revision and input limits fail closed', async t => {
@@ -91,6 +113,9 @@ test('local model runtime requires explicit opt-in', async t => {
 
 test('local model catalog rejects arbitrary names and concurrent downloads reserve one slot', async t => {
   const f = await fixture(t, true);
+  const catalog = await (await f.call('/settings')).json();
+  assert.ok(catalog.models.some(model => model.id === 'large-v3-turbo'));
+  assert.equal((await f.call('/settings', JSON.stringify({ ...f.settings, provider: 'local', model: 'large-v3-turbo' }))).status, 200);
   assert.equal((await f.call('/models/download', JSON.stringify({ model: '../../anything' }))).status, 400);
   const responses = await Promise.all([
     f.call('/models/download', JSON.stringify({ model: 'base' })),

@@ -60,6 +60,32 @@ test('an unknown outcome (PI vanished mid-command, a hostile reason) stays "unkn
   } finally { await h.close(); }
 });
 
+test('arbitrary slash input crosses messages/send unchanged, exactly once', async () => {
+ const h = await harness((req, res) => res.end(JSON.stringify({ disposition: 'handled' })));
+ try {
+  for (const text of ['/commit-and-push', '/skill:arbitrary args', '/unknown-command']) {
+   const input = { action: 'send', streamId: 'live-1', id: randomUUID(), text };
+   assert.deepEqual((await h.ask('messages', input)).result, { disposition: 'handled' });
+   assert.deepEqual(h.seen.at(-1), ['POST', '/api/pi/sessions/live-1/prompt', { text }]);
+   const posts = h.seen.length;
+   assert.equal((await h.ask('messages', input)).ok, false);
+   assert.equal(h.seen.length, posts);
+  }
+ } finally { await h.close(); }
+});
+
+test('compact traverses existing central messages/send once and returns maintenance admission', async () => {
+ let posts = 0;
+ const h = await harness((req, res) => { posts++; res.end(JSON.stringify({ accepted: true, operation: 'compact', completion: 'event' })); });
+ try {
+  const input = { action: 'send', streamId: 'live-1', id: randomUUID(), text: '/compact Keep decisions' };
+  const reply = await h.ask('messages', input);
+  assert.deepEqual(reply.result, { accepted: true, operation: 'compact', completion: 'event' });
+  assert.deepEqual(h.seen.at(-1), ['POST', '/api/pi/sessions/live-1/prompt', { text: input.text }]);
+  assert.equal((await h.ask('messages', input)).ok, false); assert.equal(posts, 1);
+ } finally { await h.close(); }
+});
+
 test('a saved session that a PI process has opened is listed ONCE, as the live one', async () => {
   let live = false;
   const h = await harness((req, res) => res.end(JSON.stringify({ sessions: live

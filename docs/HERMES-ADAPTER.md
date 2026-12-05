@@ -167,6 +167,10 @@ pairing and per-user service setup. **The operator does not preconfigure a
 connector or assemble JSON.** The target agent performs those steps on its own
 host. Finish by approving its incoming connection in the same Agents screen.
 The type chooses setup instructions, not authority or runtime capabilities.
+If the profile's native API is disabled, the prompt has the agent enable it on
+loopback with a locally generated `API_SERVER_KEY` and gracefully restart its own
+gateway as its last step. The connector waits (bounded, read-only capability probe)
+until the API is reachable; an HTTP refusal such as a wrong key fails immediately.
 Hayate retains its plugin setup prompt; Pi gets its own connector setup prompt.
 The central backend must include typed invitation support. Older backends expose
 Hayate only with an explicit update hint, never a misleading Hermes invitation.

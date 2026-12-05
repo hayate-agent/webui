@@ -122,7 +122,17 @@ Paste the prompt into the Hermes agent. Hermes does everything itself:
 - it pairs once;
 - it installs the connector as a user service.
 
-The Hermes gateway is not restarted, and the API key stays on the host.
+If the gateway's native API is still disabled (common on older profiles), the agent
+also handles that on its own:
+- it enables the API in its own profile `.env`, on loopback only (`127.0.0.1`), with
+  a locally generated key that never leaves the host;
+- it then restarts its own gateway gracefully, as its very last step. The current
+  turn finishes first.
+
+You do not need to approve this gateway change or restart. Approving the incoming
+connection (step 3) is still yours. After the restart the connector
+connects by itself; it waits for the API. The key stays on the host, and other
+profiles are not touched.
 
 Reference/troubleshooting only: [HERMES-ADAPTER.md](HERMES-ADAPTER.md),
 `npm run hermes:pair -- <config> --code-stdin`,

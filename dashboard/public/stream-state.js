@@ -13,7 +13,7 @@ export function visibleLiveText(text) {
  return typeof text === 'string' ? text.replace(/NO_REPLY/g, '').trim() ? text.replace(/(?:\s*NO_REPLY\s*)+/g, ' ').trim() : '' : '';
 }
 
-export function createStreamState({ fetchChanges, reload, onUpdate = () => {}, onError = () => {}, now = Date.now }) {
+export function createStreamState({ fetchChanges, reload, onUpdate = () => {}, onError = () => {}, onMaintenance = () => {}, now = Date.now }) {
  let view, repairing = false, repairAgain = false, queued = [];
  const touch = () => onUpdate(view);
  function apply(envelope) {
@@ -37,6 +37,7 @@ export function createStreamState({ fetchChanges, reload, onUpdate = () => {}, o
     if (Object.hasOwn(data, 'controlRef')) view.controlRef = data.controlRef;
     if (!data.busy) { view.activity.text = ''; view.activity.thinking = ''; view.activity.executions = []; view.dialogs = []; }
     break;
+   case 'maintenance.status': onMaintenance(data); break;
    case 'message.end': view.activity.text = ''; view.activity.thinking = ''; break;
    case 'entry.appended': {
     const message = data.message; if (!message?.id) break;
