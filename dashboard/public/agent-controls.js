@@ -10,7 +10,9 @@ const has = (features, name) => Array.isArray(features) && features.includes(nam
 /** @param {{ featuresOf: (agentId: string) => string[]|undefined, capabilities: () => object, peerRequest: Function, request: Function }} env */
 export function createAgentControls({ featuresOf, capabilities, peerRequest, request }) {
   const route = (streamId, rest = '') => `/api/workspace/streams/${encodeURIComponent(streamId)}${rest}`;
-  const local = agentId => agentId === LOCAL;
+  // Compatibility only: protocol-capable own agents use the neutral feature set
+  // and requests exactly like any other agent. No new local-* feature aliases.
+  const local = agentId => agentId === LOCAL && capabilities()['local-agent-protocol-v1'] !== 1;
   return {
     canStop: agentId => local(agentId) ? capabilities()['local-turn-control-v1'] === 1 : canControlTurn(featuresOf(agentId)),
     stop: (agentId, streamId) => local(agentId) ? request(route(streamId, '/stop'), {}) : peerRequest(agentId, ...stopRequest(featuresOf(agentId), streamId)),

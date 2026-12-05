@@ -20,7 +20,7 @@ export async function mountPi({ request, markdown, label = 'Local PI', poll = fa
     const keep = new Set(pending.map(dialog => dialog.id));
     for (const [id, node] of dialogNodes) if (!keep.has(id)) { node.remove(); dialogNodes.delete(id); }
     for (const dialog of pending) {
-      if (dialogNodes.has(dialog.id)) continue;
+      if (!['select', 'confirm', 'input', 'editor'].includes(dialog.method) || dialogNodes.has(dialog.id)) continue;
       const form = document.createElement('fieldset'), legend = document.createElement('legend'); legend.textContent = dialog.title || 'PI question'; form.append(legend);
       if (dialog.message) { const message = document.createElement('p'); message.textContent = dialog.message; form.append(message); }
       const session = selected;

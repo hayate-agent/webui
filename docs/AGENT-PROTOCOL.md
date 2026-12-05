@@ -16,6 +16,67 @@ start instructions; operator pastes it into the target without manual connector
 configuration. No capability advertisement = legacy Hayate-only onboarding.
 Non-Hayate invitations with missing/wrong type or prompt are not offered to copy.
 
+## Transport-independent own-agent contract
+
+A backend advertising `local-agent-protocol-v1: 1` exposes its own agent at
+`/api/workspace/agents/local/{read,request}` using **the same** capability/input
+contract as registered agents. `local` is a reserved server-side dispatch target,
+not a second peer registration. The authenticated principal stays unchanged; the
+server, never request JSON, supplies own-operator scope. A standalone hub with no
+execution host must not advertise or accept this target.
+
+The WebUI discovers this target alongside its registered agents and uses the same
+sidebar, conversation renderer, paging, message actions, delivery modes, directory
+picker, model picker, work/orders, menus and archive restoration. Existing
+`#/chat/local/<id>` bookmarks, pin keys and hidden-item preferences remain valid.
+The own workspace SSE stream invalidates this projection; the owner still serves
+authoritative reads. AgentLink sharing grants are unchanged: own access to a
+private project does not share it with a remote peer.
+
+**New functionality must extend the neutral contract and common UI, not add a
+new `local-*` capability or a second local implementation.** Legacy APIs without
+this capability retain their compatibility UI until their backend is upgraded;
+a frontend-only update cannot establish this migration. Roll out the Plugins
+backend first, then the WebUI, and verify both targets. The mandatory
+`test/agent-parity.browser.mjs` matrix compares own and remote menus and exercises
+restore/open, history, stop, send intent, global settings, projects and bookmarks.
+Plugins' `dashboard-api/test/agent-parity.test.mjs` checks real service behavior,
+read-only GET enforcement, principal isolation and peer sharing boundaries.
+
+Operator management extensions (never offered to inbound autonomous peers):
+
+- `project-manage-v1`: `projects / {action:'update', projectId, patch}` for title,
+  settings, hierarchy and recoverable lifecycle; parent must be in scope.
+- `stream-settings-v1`: `streams / {action:'settings', streamId, settings}`.
+- `stream-convert-v1`: `streams / {action:'convert', streamId}`; the new project
+  remains in that operator connection's scope.
+- `workspace-settings-v1`: `projects / {action:'settings', settings}`; `streams /
+  {action:'list'}` returns operator defaults as `settings`. Object overrides stay
+  empty to inherit; global defaults are never copied into object settings.
+- `project-create-v1` additionally accepts an in-scope optional `parentId`,
+  `directories` and `repositories`; the workspace validates every path.
+- `git-catalog-v1`: `projects / {action:'catalog', operation:'providers'|
+  'organizations'|'repositories', provider?, organization?, page?}`; read-only,
+  host-held credentials, configured checkout mappings, never browser-held tokens.
+- `project-sync-v1`: `projects / {action:'sync', projectId}` shares settings through
+  that agent's own hub after checking the project belongs to the connection scope.
+
+Cross-repository acceptance (with the matching Plugins source installed):
+
+```sh
+npm run build
+HAYATE_PLUGINS_ROOT=/path/to/plugins node test/agent-parity.integration.mjs
+```
+
+This test uses real authenticated TLS, owner HTTP dispatch, outbound WSS, dynamic
+shared projects, archive restoration and live replies on both transports. The
+frontend proxy must forward the known `stream-delta-v1` negotiation token; dropping
+it leaves a seemingly streaming-capable chat without pushed owner events.
+
+The WebUI's canonical build label is `<package version>+<short revision>` in full
+checkouts, shallow checkouts and Git-less source archives alike. Commit count is
+optional diagnostic metadata in `build-info.json`, not part of the version.
+
 ## Runtime contracts
 
 | Feature | Requests the dashboard sends | Meaning |

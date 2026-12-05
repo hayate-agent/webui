@@ -4,6 +4,17 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { RpcOwner } from '../pi-adapter/rpc-owner.mjs';
 
+test('RPC owner starts an ephemeral preview with the configured executable and directory', () => {
+ const child = new EventEmitter();
+ child.stdout = new PassThrough(); child.stderr = new PassThrough(); child.stdin = new PassThrough(); child.kill = () => {};
+ let launch;
+ const owner = new RpcOwner({ cwd: '/tmp/project', executable: '/opt/custom-pi', noSession: true, spawnProcess: (...args) => { launch = args; return child; } });
+ assert.equal(launch[0], '/opt/custom-pi');
+ assert.deepEqual(launch[1], ['--mode', 'rpc', '--no-session']);
+ assert.equal(launch[2].cwd, '/tmp/project');
+ owner.fail();
+});
+
 test('RPC owner reserves busy status before prompt response and refuses ambiguous concurrent input', async () => {
  const child = new EventEmitter();
  child.stdout = new PassThrough(); child.stderr = new PassThrough(); child.stdin = new PassThrough(); child.kill = () => {};

@@ -1,6 +1,9 @@
 /** Display projections only. Native history remains authoritative and is never mutated.
  * Bound before JSON.stringify: image data, tool details and cumulative messages
  * must not turn a token notification into a multi-megabyte control frame. */
+/** Only these RPC UI requests wait for an answer. notify / setStatus / setWidget / setTitle / set_editor_text carry an id too, but nobody can answer them. */
+export const DIALOG_METHODS = ['select', 'confirm', 'input', 'editor'];
+export const isAnswerableDialog = event => !!event && typeof event === 'object' && DIALOG_METHODS.includes(event.method) && typeof event.id === 'string';
 export function displayEvent(event) {
  const seen = new WeakSet(); let remaining = 12000, nodes = 512;
  const visit = (value, depth = 0) => {

@@ -2,7 +2,9 @@
 
 Independent web dashboard and presentation gateway for Hayate agents. This is a
 separate project: no Core imports, agent runtime, project store, vault or model
-execution is embedded here. The existing agent API remains authoritative for
+execution is embedded in the ordinary image. Optional [speech input](docs/SPEECH.md)
+supports configured local/remote STT and a separate local-inference image variant;
+it only transcribes into chat drafts. The existing agent API remains authoritative for
 identity, workspaces, credentials, pairing and durable message acceptance.
 
 ## Run locally
@@ -30,6 +32,14 @@ configured canonical name. No identity or access-token logic is copied here. No 
 
 ## Connect PI, Hermes and browsers
 
+**Step-by-step guide for operators:** [Connect an agent to the WebUI](docs/CONNECT-AGENTS.md)
+lists, for Hayate, Pi and Hermes agents, exactly what to click and type, which
+overlay and plugins are needed, and what to do when a step fails.
+
+- **Hayate agents:** paste the invitation prompt. The first time, send
+  `/sudo <code>` (only if configured), `/component install agent-link latest
+  relay=https://<dashboard>` and `/restart` in the agent's chat, then paste the
+  prompt again and approve. Needs Core 0.1.531 or newer; no GitOps change.
 - **PI sessions:** use the [local adapter](docs/PI-ADAPTER.md) on your workstation,
   or [pair a PI host](docs/CENTRAL-PI.md) with the central dashboard through the
   authenticated outbound AgentLink connection. The adapter keeps PI's native
@@ -49,6 +59,18 @@ configured canonical name. No identity or access-token logic is copied here. No 
   with Chromium and Firefox ZIPs and checksums. Install manually and pair it with
   an agent's `browser-bridge` plugin. This is not a Chrome Web Store or signed
   Firefox/AMO release; the dashboard itself is not a browser extension.
+
+## Speech input
+
+Open **Workspace settings → Spracheingabe / Speech input** to configure an
+OpenAI-compatible or whisper.cpp endpoint and enable the microphone beside Send.
+Record, stop, review the transcribed draft, then send normally. Provider keys stay
+server-side. Optional local CPU models can be downloaded from the same settings
+when the local runtime is enabled. Leave language on **Automatisch** for German
+and English instead of forcing German. See [setup, persistence and local model downloads](docs/SPEECH.md)
+and the [model comparison / optional deployment profiles](docs/SPEECH-MODELS.md)
+(Whisper, Parakeet v3, Qwen3-ASR and smaller alternatives; availability and
+mixed-language limitations are explicit). TTS is not enabled by this feature.
 
 ## Tests and deployment
 

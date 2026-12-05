@@ -17,6 +17,12 @@ export function createMediaDrafts({ maxBytes = 5 * 1024 * 1024, maxCount = 4 } =
    if (item) URL.revokeObjectURL(item.url);
    drafts.set(key, items.filter(item => item.id !== id));
   },
+  /** Hand the selection of `from` to `to` unchanged (same ids and object URLs), appended to what `to` already holds. */
+  move(from, to) {
+   const items = list(from);
+   if (from === to || !items.length) return list(to);
+   drafts.set(to, [...list(to), ...items]); drafts.delete(from); return list(to);
+  },
   clear(key) { for (const item of list(key)) URL.revokeObjectURL(item.url); drafts.delete(key); },
   destroy() { for (const key of drafts.keys()) this.clear(key); },
  };

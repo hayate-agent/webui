@@ -29,7 +29,7 @@ try {
   const rendered = await page.evaluate(async () => {
     const module = await import('/dashboard.js');
     const host = document.createElement('div'); document.body.append(host);
-    module.mountDashboard(host, { source: 'root = Stack([Metric("Open", 3)])', mode: 'strict', tools: [], call: async () => ({}), confirm: async () => false });
+    module.mountDashboard(host, { source: 'root = Stack([Metric("Open", 3)])', tools: [], call: async () => ({}) });
     await new Promise(resolve => setTimeout(resolve, 300));
     return { text: host.textContent };
   });

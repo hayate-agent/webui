@@ -1,5 +1,4 @@
 import { isOpenUIFence, mountOpenUIBlock } from './openui-block.js';
-import { confirmDashboardWrite } from './ui/dashboard/confirm.jsx';
 import { mountBeautifulCode } from './ui/beautiful-code.jsx';
 import { mountShell } from './ui/shell.jsx';
 import { mountTooltips } from './tooltip.js';
@@ -15,6 +14,8 @@ import { createViewportFit } from './viewport-fit.js';
 import { preferences, applyToPage } from './preferences.js';
 import { openAppearance } from './appearance.js';
 import { createVersionWatch } from './version-watch.js';
+import { installSpeechInput } from './speech-input.js';
+import { openSpeechSettings } from './speech-settings.js';
 // The keyboard must never cover the composer (see viewport-fit.js).
 createViewportFit();
 
@@ -32,6 +33,9 @@ let sending = false;
 const drafts = new Map();
 const pending = new Map();
 const nodes = new Map();
+const speechInput = installSpeechInput({ composer: $('composer'), input: $('input'), send: $('send'), button: $('speech-record'),
+  status: $('speech-status'), key: () => selected, notice, canStart: () => !sending });
+$('input').addEventListener('input', () => { if (selected) drafts.set(selected, $('input').value); });
 
 function notice(message = '') { $('error').textContent = message; $('error').hidden = !message; }
 async function request(url, body, method = body === undefined ? 'GET' : 'POST') {
@@ -88,7 +92,7 @@ function markdown(text, { live = true, chip } = {}) {
     const code = pre.querySelector('code');
     if (live && chip && isOpenUIFence(code)) { pre.replaceWith(chip(code.textContent)); continue; }
     if (live && isOpenUIFence(code)) {
-      mountOpenUIBlock(pre, code.textContent, { confirm: confirmDashboardWrite, showCode: (host, source) => { const stand = document.createElement('pre'); const inner = document.createElement('code'); inner.textContent = source; stand.append(inner); host.append(stand); mountBeautifulCode(stand, 'openui'); } });
+      mountOpenUIBlock(pre, code.textContent, { showCode: (host, source) => { const stand = document.createElement('pre'); const inner = document.createElement('code'); inner.textContent = source; stand.append(inner); host.append(stand); mountBeautifulCode(stand, 'openui'); } });
       continue;
     }
     mountBeautifulCode(pre, code?.className.replace(/^language-/, '') || 'Code');
@@ -171,6 +175,7 @@ function paint(chat) {
   if (follow) requestAnimationFrame(() => { view.scrollTop = view.scrollHeight; });
 }
 async function select(id) {
+  speechInput.cancel();
   if (selected) drafts.set(selected, $('input').value);
   selected = id; conversation = undefined;
   if (pending.has(id)) drafts.set(id, pending.get(id).text);
@@ -197,6 +202,7 @@ async function newChat() {
   list.unshift(chat); await select(chat.id); $('input').focus();
 }
 async function send(text = $('input').value.trim(), fromEditor = true) {
+  if (speechInput.busy) throw Error('Bitte Aufnahme/Transkription beenden oder abbrechen.');
   if (!text || sending) return;
   if (!selected) await newChat();
   const id = selected;
@@ -242,6 +248,7 @@ $('theme').onclick = guarded(async () => {
   await preferences.update({ mode: dark ? 'light' : 'dark' });
 });
 $('appearance').onclick = () => openAppearance(notice);
+$('speech-settings').onclick = () => openSpeechSettings(notice);
 $('rename').onclick = () => {
   if (!conversation) return;
   $('rename-input').value = conversation.title; $('rename-dialog').showModal();
@@ -261,6 +268,7 @@ window.addEventListener('beforeunload', () => { listEvents?.close(); chatEvents?
 async function init() {
   styleAuthDialogs();
   await authenticate();
+  void speechInput.refresh();
   void mountPi({ request, markdown }).catch(() => { /* Optional PI failure must not block Hayate. */ });
   // Central PI hosts are normal workspace conversations. Do not mount a
   // second modal/side-panel client for the same authenticated remote host.

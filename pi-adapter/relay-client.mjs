@@ -122,9 +122,28 @@ export async function startRelayClient({ stateFile, endpoint, adapterOrigin, Web
  const dispatch = async frame => {
   if (!capabilities.includes(frame.capability) || !state.capabilities.includes(frame.capability)) throw Error('Scope refused');
   const input = frame.input;
-  // Existing central clients can identify this host without backend protocol changes.
-  if (frame.capability === 'projects' && input.action === 'list') return { projects: [], features: NEUTRAL_FEATURES };
-  if (frame.capability === 'projects' && input.action === 'resolve') return { projectId: null, features: NEUTRAL_FEATURES };
+  // Capability discovery must not start a resource-dependent preview worker.
+  if (frame.capability === 'projects' && (input.action === 'list' || input.action === 'resolve')) {
+    let features = NEUTRAL_FEATURES;
+    try {
+      const advertised = await request('/api/pi/capabilities');
+      if (Array.isArray(advertised?.features) && advertised.features.includes('new-chat-model-v1')) features = [...features, 'new-chat-model-v1'];
+    } catch (error) {
+      if (error.status !== 404) throw error;
+      // Older adapters may implement preview without capability discovery.
+      try {
+        const preview = await request('/api/pi/new-chat-models', {});
+        if (Array.isArray(preview?.models) && preview?.current && typeof preview.current === 'object') features = [...features, 'new-chat-model-v1'];
+      } catch (probeError) {
+        if (probeError.status !== 404) throw probeError;
+      }
+    }
+    return input.action === 'list' ? { projects: [], features } : { projectId: null, features };
+  }
+  if (frame.capability === 'streams' && input.action === 'new-chat-models') {
+    if (input.cwd !== undefined && typeof input.cwd !== 'string') throw Error('Invalid workspace');
+    return request('/api/pi/new-chat-models', input.cwd === undefined ? {} : { cwd: input.cwd });
+  }
   if (frame.capability === 'streams' && input.action === 'fork-eligibility') {
     if (!/^[A-Za-z0-9_-]+$/.test(input.streamId)) throw Error('Invalid source session');
     // With a message the fork copies only what is written before it: a running turn does not block that.
@@ -356,7 +375,7 @@ export async function startRelayClient({ stateFile, endpoint, adapterOrigin, Web
       const category = error?.message === 'PI response too large' ? 'response-size' : error?.message === 'Local PI request refused' ? 'adapter-refused' : error?.name === 'TimeoutError' ? 'timeout' : 'dispatch-failed';
       console.error('PI relay request failed:', category, error?.status ?? '');
       // The reason travels with the refusal (a fixed word, never the message): "not found" is not "older connector".
-      const reason = category === 'adapter-refused' ? ({ 400: 'invalid', 403: 'forbidden', 404: 'not-found', 409: 'conflict', 413: 'too-large' }[error.status] ?? 'unavailable') : category === 'response-size' ? 'too-large' : category === 'timeout' ? 'timeout' : 'unavailable';
+      const reason = category === 'adapter-refused' ? (error.code === 'limit' ? 'limit' : { 400: 'invalid', 403: 'forbidden', 404: 'not-found', 409: 'conflict', 413: 'too-large' }[error.status] ?? 'unavailable') : category === 'response-size' ? 'too-large' : category === 'timeout' ? 'timeout' : 'unavailable';
       response = { type: 'response', id: frame.id, ok: false, reason };
     }
     const text = JSON.stringify(response);
