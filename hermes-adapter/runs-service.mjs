@@ -2,6 +2,7 @@ import path from 'node:path';
 import { privateDirectory, privateRead, atomicWrite, connectorState, operationJournal, UUID, ID } from './state.mjs';
 import { createEventLog } from '../pi-adapter/event-log.mjs';
 import { createProjection, message } from './projection.mjs';
+import { noMcpTools } from './mcp-config.mjs';
 import { createRunEventProjection } from './run-events.mjs';
 import { createReactions } from './reactions.mjs';
 
@@ -13,7 +14,7 @@ const refuse = () => { throw Error('Native run operation unavailable; no work re
 const bound = value => { if (Buffer.byteLength(JSON.stringify(value)) > 220000) throw Error('Native presentation exceeds budget'); return value; };
 
 /** Existing gateway native session/run surface. No new Hermes runtime or legacy TUI process. */
-export async function createRunsService({ api, directory, sharedSessions = [], nativeUrl }) {
+export async function createRunsService({ api, directory, sharedSessions = [], nativeUrl, mcpTools = noMcpTools }) {
  await privateDirectory(directory);
  const capabilities = await api.json('GET', '/v1/capabilities');
  const flags = capabilities.features ?? {};
@@ -129,7 +130,11 @@ export async function createRunsService({ api, directory, sharedSessions = [], n
   const id = input.streamId; if (!selected(id)) refuse();
   if (input.action === 'react') return reactions.react(id, input, operationId);
   if (input.action === 'changes') { if (!Number.isSafeInteger(input.since) || input.since < 0) refuse(); return log.since(id, input.since, { epoch: input.epoch }); }
-  if (input.action === 'dashboard-tools' && input.op === 'list') return { tools: [] };
+  if (input.action === 'dashboard-tools') {
+   if (input.op === 'list') return { tools: (await mcpTools.list()).map(({ name, kind, description }) => ({ name, kind, ...(description ? { description } : {}) })) };
+   if (input.op !== 'call' || typeof input.tool !== 'string') refuse();
+   return { result: await mcpTools.call(input.tool, input.args ?? {}, { readOnly: input.readOnly === true }) };
+  }
   if (input.action === 'read' || input.action === 'work') {
    const row = await readSession(id), current = await status(id);
    if (current?.runId) observe(id, current.runId, row.title);
@@ -191,5 +196,5 @@ export async function createRunsService({ api, directory, sharedSessions = [], n
   });
   refuse();
  }
- return { features: RUN_FEATURES, log, projection, async dispatch(...args) { return bound(await dispatch(...args)); }, async stop() { stopped = true; await reactions.stop(); for (const item of observers.values()) item.abort.abort(); await api.stop(); await Promise.allSettled([...observers.values()].map(item => item.task)); await writes; } };
+ return { features: RUN_FEATURES, log, projection, async dispatch(...args) { return bound(await dispatch(...args)); }, async stop() { stopped = true; await mcpTools.stop(); await reactions.stop(); for (const item of observers.values()) item.abort.abort(); await api.stop(); await Promise.allSettled([...observers.values()].map(item => item.task)); await writes; } };
 }

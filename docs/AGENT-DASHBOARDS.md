@@ -47,7 +47,7 @@ A dashboard may call **every tool its agent offers**. The agent decides what tha
 |---|---|
 | PI host | `list_sessions` plus the MCP servers in the host's `~/.pi/agent/mcp.json`, named `mcp__<server>__<tool>` |
 | Hayate agent (Peter, example, Akira, Che, Randy, ...) | the tools of the agent's own MCP servers (plugin `workspace`); `"dashboardTools": "off"` in `workspace.json` switches them off |
-| Hermes | **none yet**: the Hermes connector answers the tool list with an empty list. Dashboards still render, show data you write into them, and `StartChat` works |
+| Hermes | the MCP servers in the Hermes profile's `config.yaml` (`mcp_servers`), with the same names (`mcp__<server>__<tool>`), read/write marks and limits as PI. `tools.include`/`tools.exclude` are honoured; `${NAME}` comes from the environment or the profile's `.env`. An `auth: oauth` server is available only while Hermes holds a valid token for it (the connector never refreshes it). Nothing configured means an empty list; dashboards still render and `StartChat` works |
 
 Rules that always hold: only offered tools exist (unknown name = "tool not found"); a tool is `read` when its MCP
 server declares `readOnlyHint` (checked again when it runs), otherwise `write`; results above 150 000 bytes are

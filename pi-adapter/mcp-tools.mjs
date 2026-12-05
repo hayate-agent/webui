@@ -65,11 +65,14 @@ export function mcpConfigFile(env = process.env) {
  * @param {{ configFile?: string, env?: Record<string,string|undefined>, lookup?: (name: string) => Promise<string|undefined>,
  *           createTransport?: (server: object) => object, idleMs?: number }} options
  */
-export function createMcpTools({ configFile = mcpConfigFile(), env = process.env, lookup = shellVariable, createTransport, idleMs = IDLE_MS } = {}) {
+export function createMcpTools({ configFile = mcpConfigFile(), readServers, env = process.env, lookup = shellVariable, createTransport, idleMs = IDLE_MS } = {}) {
  const pool = new Map();
  let stopped = false;
 
+ // `readServers` lets another host (Hermes: config.yaml) supply the same {name, config} shape; everything below is shared.
  const servers = async () => {
+  if (readServers) return (await readServers().catch(() => [])).filter(({ name, config }) => SERVER_NAME.test(name) && config && typeof config === 'object' && !Array.isArray(config)
+   && config.enabled !== false && config.exposure !== 'hidden' && (typeof config.url === 'string' || typeof config.command === 'string'));
   let parsed;
   try { parsed = JSON.parse(await readFile(configFile, 'utf8')); } catch { return []; }
   const entries = parsed && typeof parsed === 'object' && parsed.mcpServers && typeof parsed.mcpServers === 'object' && !Array.isArray(parsed.mcpServers) ? Object.entries(parsed.mcpServers) : [];
@@ -116,7 +119,7 @@ export function createMcpTools({ configFile = mcpConfigFile(), env = process.env
   if (pool.get(name) === held) pool.delete(name);
   void held.opening.then(client => client.close()).catch(() => {});
  };
- const hidden = (config, tool) => config.toolExposure && typeof config.toolExposure === 'object' && config.toolExposure[tool] === 'hidden';
+ const hidden = (config, tool) => config.toolExposure && typeof config.toolExposure === 'object' && config.toolExposure[tool] === 'hidden' || typeof config.toolFilter === 'function' && config.toolFilter(tool) === false;
 
  /** Every tool of every usable server. A server that cannot connect is skipped, never fatal. */
  const list = async () => {

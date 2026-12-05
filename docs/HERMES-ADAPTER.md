@@ -18,6 +18,11 @@ This initial slice implements:
 - **the existing right-hand Agent Board**, with a main card even without todos,
   native todos, observed tool execution/output and native subagent roster/events.
 
+**Dashboard tools:** the connector offers the MCP servers of the Hermes profile (`mcp_servers` in `config.yaml`) to dashboards, like PI
+and Hayate agents do (`docs/DASHBOARD-TOOLS.md`). It talks to those servers directly; Hermes has no route to run one of its own MCP tools.
+`tools.include`/`tools.exclude` are honoured, `${NAME}` is resolved from the environment or the profile's `.env`, and an `auth: oauth`
+server is used only with a token Hermes stored and that has not expired (never refreshed here).
+
 No PI feature flags or PI control routes are advertised by Hermes. Provider,
 memory, skills and credentials remain configured on the Hermes host. Explicit
 Steer against an idle/ended execution is refused; it never becomes a new prompt.
