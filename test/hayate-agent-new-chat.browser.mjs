@@ -7,8 +7,11 @@ import { createDashboard } from '../server/server.mjs';
 //  - Akira-like agent: working-directory-v1 + turn-control-v1 (a Hayate agent, no PI marker): folder choice, steer/follow-up, stop all work
 //    through the neutral requests (`streams/directories`, `messages/stop`), never through /api/pi/*.
 //  - Randy-like agent: an older Hayate agent that announces neither (and the old, wrong `pi-live-v1`): no dialog, no controls, nothing hangs.
-const calls = []; let failCreates = 0, failSends = 0;
-const NEW = ['idempotent-stream-create', 'standalone-chats', 'timeline-outline-v1', 'fork-streams', 'working-directory-v1', 'turn-control-v1'];
+const calls = [], choices = new Map(); let failCreates = 0, failSends = 0, failDefaults = 1, failDirectories = 1;
+let defaultModel = { model: 'a/one', thinking: 'low' };
+let holdDefaults = false, releaseDefaults, defaultsStarted;
+const defaultsWaiting = new Promise(resolve => { defaultsStarted = resolve; });
+const NEW = ['idempotent-stream-create', 'standalone-chats', 'timeline-outline-v1', 'fork-streams', 'working-directory-v1', 'turn-control-v1', 'session-model-v1', 'new-chat-model-v1'];
 const OLD = ['idempotent-stream-create', 'standalone-chats', 'timeline-outline-v1', 'fork-streams', 'pi-live-v1'];
 const backend = createServer(async (req, res) => {
  res.setHeader('content-type', 'application/json');
@@ -29,7 +32,11 @@ const backend = createServer(async (req, res) => {
   const { capability, input } = JSON.parse(raw); calls.push({ agent, capability, ...input });
   if (capability === 'projects') return out({ projects: agent === 'solo' ? [{ id: 'p1', title: 'Only project' }] : [], features });
   if (capability === 'activity') return out({ streams: [] });
-  if (capability === 'streams' && input.action === 'directories') return out(input.path ? { directory: input.path, parent: '/work', entries: [{ name: 'sub', path: input.path + '/sub' }] } : { roots: ['/work'] });
+  if (capability === 'streams' && input.action === 'directories') { if (failDirectories > 0) { failDirectories--; res.writeHead(502); return res.end('{"error":"transient"}'); } return out(input.path ? { directory: input.path, parent: '/work', entries: [{ name: 'sub', path: input.path + '/sub' }] } : { roots: ['/work'], defaultCwd: '/work/base' }); }
+  if (capability === 'streams' && input.action === 'new-chat-models') { if (failDefaults > 0) { failDefaults--; res.writeHead(502); return res.end('{"error":"transient"}'); } if (holdDefaults) { holdDefaults = false; defaultsStarted(); await new Promise(resolve => { releaseDefaults = resolve; }); } return out({ models: [{ ref: 'a/one', reasoning: ['low', 'high'] }, { ref: 'b/two', reasoning: ['low', 'high'] }], current: defaultModel }); }
+  // This scenario exercises a confirmed apply; accepted-only handover is covered by new-chat-model-outcome.browser.mjs.
+  if (capability === 'messages' && input.action === 'model') { const current = { model: input.model ?? null, thinking: input.thinking ?? null }; choices.set(`${agent}:${input.streamId}`, current); return out({ accepted: true, current }); }
+  if (capability === 'messages' && input.action === 'models') return out({ models: [], current: choices.get(`${agent}:${input.streamId}`) ?? { model: 'a/one', thinking: 'low' } });
   if (capability === 'streams' && input.action === 'create') { if (failCreates > 0) { failCreates--; res.writeHead(502); return res.end('{"error":"transient"}'); } return out({ id: 'r1', title: input.title, projectId: null }); }
   if (capability === 'streams') return out({ streams: calls.some(c => c.agent === agent && c.action === 'create') ? [{ id: 'r1', title: 'Hallo', projectId: null }] : [], features });
   if (input.action === 'send' && failSends > 0) { failSends--; res.writeHead(502); return res.end('{"error":"transient"}'); }
@@ -62,6 +69,43 @@ try {
 
  // 1) Hayate agent WITH the neutral features: folder dialog, optional; controls visible; stop goes through the neutral request.
  await start(page, 'Akira Test');
+ await page.getByRole('button', { name: 'Retry loading model and effort', exact: true }).click();
+ const model = page.getByRole('button', { name: 'Choose model and effort', exact: true });
+ await model.waitFor(); await page.getByText('a/one · low', { exact: true }).waitFor();
+ assert.equal(calls.some(c => c.action === 'create'), false, 'initial values do not create a chat');
+ defaultModel = { model: 'b/two', thinking: 'high' };
+ await page.getByText('b/two · high', { exact: true }).waitFor({ timeout: 8000 });
+ defaultModel = { model: 'a/one', thinking: 'low' };
+ await page.getByText('a/one · low', { exact: true }).waitFor({ timeout: 8000 });
+ // Revisit a folder without an explicit model selection: defaults must be fetched again.
+ const chooseFolder = page.getByRole('button', { name: 'Choose working directory (optional)', exact: true });
+ await chooseFolder.click();
+ const refreshDialog = page.getByRole('dialog', { name: 'Choose working directory' });
+ await refreshDialog.getByRole('button', { name: 'sub/', exact: true }).click();
+ await refreshDialog.getByRole('button', { name: 'Use this folder' }).click();
+ await page.waitForFunction(() => document.querySelector('[aria-label="Choose working directory (optional)"]')?.textContent.includes('/work/sub'));
+ await page.getByText('a/one · low', { exact: true }).waitFor();
+ await chooseFolder.click();
+ await refreshDialog.getByRole('button', { name: 'Use this folder' }).click();
+ await page.waitForFunction(() => document.querySelector('[aria-label="Choose working directory (optional)"]')?.textContent.includes('/work'));
+ await page.getByText('a/one · low', { exact: true }).waitFor();
+ const previousSubRequests = calls.filter(c => c.action === 'new-chat-models' && c.cwd === '/work/sub').length;
+ await chooseFolder.click();
+ await refreshDialog.getByRole('button', { name: 'sub/', exact: true }).click();
+ await refreshDialog.getByRole('button', { name: 'Use this folder' }).click();
+ await page.getByText('a/one · low', { exact: true }).waitFor();
+ assert.ok(calls.filter(c => c.action === 'new-chat-models' && c.cwd === '/work/sub').length > previousSubRequests, 'revisiting a folder refreshes its defaults');
+ holdDefaults = true;
+ await defaultsWaiting;
+ await model.click();
+ await page.getByRole('option', { name: /b\/two/ }).click();
+ await page.keyboard.press('Escape');
+ await page.getByText('b/two · low', { exact: true }).waitFor();
+ releaseDefaults();
+ await page.waitForTimeout(300);
+ assert.equal(await model.textContent(), 'b/two · low', 'an in-flight refresh must not overwrite an explicit choice');
+ await page.waitForFunction(() => document.querySelector('[aria-label="Choose working directory (optional)"]')?.textContent.includes('/work/sub'));
+ assert.ok(calls.filter(c => c.action === 'directories' && !c.path).length >= 2, 'transient directory failure is retried on a subsequent render');
  await page.getByLabel('Next project step').fill('Hallo');
  // The folder is optional: chosen beforehand with the composer's folder button, never forced by sending.
  await page.getByRole('button', { name: 'Choose working directory (optional)', exact: true }).click();
@@ -70,10 +114,17 @@ try {
  await dialog.getByRole('button', { name: 'Use this folder' }).waitFor({ state: 'visible' });
  await dialog.getByRole('button', { name: 'sub/', exact: true }).click();
  await dialog.getByRole('button', { name: 'Use this folder' }).click();
+ await page.waitForFunction(() => document.querySelector('[aria-label="Choose working directory (optional)"]')?.textContent.includes('/work/sub'));
+ await page.getByText('b/two · low', { exact: true }).waitFor();
  await page.getByRole('button', { name: 'Send ↑', exact: true }).click();
  await page.getByText('Hallo').first().waitFor({ timeout: 8000 });
  const created = calls.find(c => c.agent === 'akira' && c.action === 'create');
+ for (let i = 0; i < 40 && !calls.some(c => c.action === 'new-chat-models' && c.cwd === '/work/sub'); i++) await new Promise(resolve => setTimeout(resolve, 50));
+ assert.ok(calls.some(c => c.action === 'new-chat-models' && c.cwd === '/work/sub'), `defaults are requested for the chosen directory: ${JSON.stringify(calls.filter(c => c.action === 'new-chat-models'))}`);
  assert.ok(created, 'the chat was created'); assert.equal(created.cwd, '/work/sub', 'the chosen folder is sent');
+ const modelCall = calls.find(c => c.agent === 'akira' && c.action === 'model');
+ assert.equal(modelCall.model, 'b/two'); assert.equal(modelCall.thinking, 'low');
+ assert.ok(calls.indexOf(created) < calls.indexOf(modelCall) && calls.indexOf(modelCall) < calls.findIndex(c => c.agent === 'akira' && c.action === 'send'), 'choice is applied before first message');
  assert.ok(calls.some(c => c.agent === 'akira' && c.capability === 'streams' && c.action === 'directories'), 'folders come from the neutral request');
  await page.getByRole('combobox', { name: 'PI delivery mode' }).waitFor({ state: 'visible', timeout: 8000 });   // steer / follow up offered once the chat is open
  await page.getByRole('button', { name: /^Stop/ }).click();
@@ -96,7 +147,7 @@ try {
  assert.equal(await dialog.count(), 0, 'sending never asks for a folder');
  assert.ok(calls.some(c => c.agent === 'akira' && c.action === 'create'), 'the chat is created right away');
  assert.equal(calls.find(c => c.agent === 'akira' && c.action === 'create')?.cwd, undefined, 'no choice: no cwd is sent');
- assert.ok(!calls.some(c => c.agent === 'akira' && c.action === 'directories'), 'folders are not even listed without a choice');
+ assert.ok(!calls.some(c => c.agent === 'akira' && c.action === 'directories' && c.path), 'no directory contents are browsed without a choice');
  await delivered(page);
 
  // 2a) Retry after a failed create with a DIFFERENT folder: the shown choice is sent, as a new submission
@@ -146,6 +197,10 @@ try {
  calls.length = 0; failCreates = 1;
  await start(page, 'Akira Test');
  await page.getByLabel('Next project step').fill('Hallo Reload');
+ await page.getByText('a/one · low', { exact: true }).waitFor();
+ await page.getByRole('button', { name: 'Choose model and effort', exact: true }).click();
+ await page.getByRole('option', { name: /b\/two/ }).click();
+ await page.keyboard.press('Escape');
  await page.getByRole('button', { name: 'Choose working directory (optional)', exact: true }).click();
  await dialog.getByRole('button', { name: 'Use this folder' }).waitFor({ state: 'visible' });
  await dialog.getByRole('button', { name: 'sub/', exact: true }).click();
@@ -155,12 +210,17 @@ try {
  await new Promise(resolve => setTimeout(resolve, 300));
  await start(page, 'Akira Test');   // full page load: in-memory choice is gone, sessionStorage keeps the attempt
  await page.waitForFunction(() => document.querySelector('.ui-folder-choice')?.textContent === '📁 /work/sub', null, { timeout: 8000 });
+ await page.getByText('b/two · low', { exact: true }).waitFor({ timeout: 8000 });
  await page.getByLabel('Next project step').fill('Hallo Reload');
  await page.getByRole('button', { name: 'Send ↑', exact: true }).click();
  for (let i = 0; i < 40 && calls.filter(c => c.agent === 'akira' && c.action === 'create').length < 2; i++) await new Promise(resolve => setTimeout(resolve, 100));
  const reloadCreates = calls.filter(c => c.agent === 'akira' && c.action === 'create');
  assert.equal(reloadCreates.length, 2); assert.equal(reloadCreates[1].idempotencyKey, reloadCreates[0].idempotencyKey, 'same creation after reload');
  assert.equal(reloadCreates[1].cwd, '/work/sub');
+ await delivered(page);
+ const reloadModel = calls.findIndex(c => c.agent === 'akira' && c.action === 'model' && c.model === 'b/two');
+ const reloadSend = calls.findIndex(c => c.agent === 'akira' && c.action === 'send');
+ assert.ok(reloadModel >= 0 && reloadSend > reloadModel, 'restored model applied before retry message');
 
  // 2b) An agent with exactly one shared project: a new chat goes to that project, so no folder choice is offered
  //     (a chosen folder would otherwise be shown but silently ignored).
@@ -168,11 +228,24 @@ try {
  await start(page, 'Solo Project');
  for (let i = 0; i < 40 && !calls.some(c => c.agent === 'solo' && c.capability === 'projects'); i++) await new Promise(resolve => setTimeout(resolve, 100));
  await page.waitForFunction(() => document.querySelector('.ui-folder-choice')?.hidden === true, null, { timeout: 8000 });
+ const projectModel = page.getByRole('button', { name: 'Choose model and effort', exact: true });
+ await page.getByText('a/one · low', { exact: true }).waitFor({ timeout: 8000 });
+ assert.ok(calls.some(c => c.agent === 'solo' && c.action === 'new-chat-models' && c.projectId === 'p1'));
+ assert.equal(calls.some(c => c.agent === 'solo' && c.action === 'create'), false);
+ await projectModel.click();
+ await page.getByRole('option', { name: /b\/two/ }).click();
+ await page.keyboard.press('Escape');
  await page.getByLabel('Next project step').fill('Hallo Solo');
  await page.getByRole('button', { name: 'Send ↑', exact: true }).click();
  for (let i = 0; i < 40 && !calls.some(c => c.agent === 'solo' && c.action === 'create'); i++) await new Promise(resolve => setTimeout(resolve, 100));
  const soloCreate = calls.find(c => c.agent === 'solo' && c.action === 'create');
  assert.equal(soloCreate?.projectId, 'p1', 'the only project is the destination'); assert.equal(soloCreate?.cwd, undefined);
+ await delivered(page);
+ const projectActions = calls.filter(c => c.agent === 'solo');
+ const modelIndex = projectActions.findIndex(c => c.action === 'model' && c.model === 'b/two');
+ const sendIndex = projectActions.findIndex(c => c.action === 'send');
+ assert.ok(modelIndex >= 0 && sendIndex > modelIndex, 'project model is applied before the first message');
+ assert.equal(projectActions.filter(c => c.action === 'model').length, 1, 'the model is applied once');
 
  // 3) An older Hayate agent (announces `pi-live-v1` by mistake, no neutral features): nothing is asked, nothing hangs, no controls.
  calls.length = 0;

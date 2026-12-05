@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { mkdir, readdir, readFile, lstat, writeFile, rename, unlink } from 'node:fs/promises';
 import { privateFile } from './rpc-broker.mjs';
-import { lineReader } from './wire-events.mjs';
+import { lineReader, isAnswerableDialog } from './wire-events.mjs';
 import { constants } from 'node:fs';
 import { open } from 'node:fs/promises';
 
@@ -64,7 +64,7 @@ export class PersistentRpc extends EventEmitter {
   peer.on('data', lineReader({ maxBytes: 16 * 1024 * 1024, onInvalid: () => peer.destroy(), onRecord: record => {
    if (record.type === 'native-exit') { this.nativeExited = true; }
    else if (record.type === 'state') {
-    this.busy = record.busy; this.dialogs = new Map(record.dialogs.map(dialog => [dialog.id, dialog]));
+    this.busy = record.busy; this.dialogs = new Map(record.dialogs.filter(isAnswerableDialog).map(dialog => [dialog.id, dialog]));
     this.emit('event', { type: record.busy ? 'agent_start' : 'agent_settled' });
     for (const dialog of this.dialogs.values()) this.emit('event', dialog);
    }
@@ -74,7 +74,7 @@ export class PersistentRpc extends EventEmitter {
     record.success ? request.resolve(record.data) : request.reject(Object.assign(Error(record.notDelivered ? 'PI owner rejected command' : 'PI broker rejected command; acceptance may be unknown'), record.notDelivered ? { notDelivered: true, reason: record.reason } : {}));
    } else if (record.type === 'event') {
     this.busy = record.busy;
-    if (record.event.type === 'extension_ui_request') this.dialogs.set(record.event.id, record.event);
+    if (record.event.type === 'extension_ui_request' && isAnswerableDialog(record.event)) this.dialogs.set(record.event.id, record.event);
     if (record.event.type === 'dialog_answered') this.dialogs.delete(record.event.id);
     if (record.event.type === 'agent_settled') this.dialogs.clear();
     this.emit('event', record.event);
@@ -99,7 +99,7 @@ export class PersistentRpc extends EventEmitter {
   if (descriptor && !this.starting && hello.state.sessionId !== descriptor.id) { peer.destroy(); throw Error('PI broker session identity changed'); }
   this.starting = false;
   this.id = hello.state.sessionId; this.sessionFile = hello.state.sessionFile; this.busy = hello.busy;
-  this.dialogs = new Map(hello.dialogs.map(dialog => [dialog.id, dialog]));
+  this.dialogs = new Map(hello.dialogs.filter(isAnswerableDialog).map(dialog => [dialog.id, dialog]));
   return hello.state;
  }
  scheduleReconnect() {

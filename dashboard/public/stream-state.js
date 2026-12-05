@@ -48,7 +48,7 @@ export function createStreamState({ fetchChanges, reload, onUpdate = () => {}, o
    }
    case 'usage.update': if (data.usage && typeof data.usage === 'object') view.usage = data.usage; break;
    case 'session.info': view.title = data.name ?? view.title; break;
-   case 'dialog.open': if (data.dialog?.id) { view.dialogs = [...view.dialogs.filter(item => item.id !== data.dialog.id), data.dialog].slice(-8); } break;
+   case 'dialog.open': if (data.dialog?.id && ['select', 'confirm', 'input', 'editor'].includes(data.dialog.method)) { view.dialogs = [...view.dialogs.filter(item => item.id !== data.dialog.id), data.dialog].slice(-8); } break;
    case 'dialog.closed': view.dialogs = view.dialogs.filter(item => item.id !== data.id); break;
    case 'history.reset': return 'reset';
    default: break;

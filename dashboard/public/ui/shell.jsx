@@ -24,6 +24,7 @@ function Shell() {
         <div className="actions">
           <Button id="rename" type="button" variant="outline" size="sm" title="Rename conversation">Rename</Button>
           <Button id="export" type="button" variant="outline" size="sm" title="Export conversation as Markdown">Export</Button>
+          <Button id="speech-settings" type="button" variant="outline" size="sm">Spracheingabe</Button>
           <Button id="appearance" type="button" variant="outline" size="sm" title="Colours and names">Appearance</Button>
           <Button id="theme" type="button" variant="outline" size="icon" aria-label="Switch color scheme">◐</Button>
         </div>
@@ -36,12 +37,14 @@ function Shell() {
       <div id="module-actions" className="module-actions" aria-label="Extension actions" />
       <Alert id="error" variant="destructive" hidden />
       <form id="composer">
+        <div className="bui-composer-caption"><span>Nachricht verfassen</span><span id="speech-status" className="speech-recording-status" aria-live="off" hidden /></div>
         <label className="sr-only" htmlFor="input">Message</label>
         <Textarea id="input" rows={3} placeholder="Ask Hayate, or use /help…" required />
         <div className="compose-actions">
           <span>Enter to send · Shift+Enter for a new line</span>
           <Button id="help" type="button" variant="ghost" size="sm">/help</Button>
           <Button id="stop" type="button" variant="outline" size="sm" title="Send /stop to this conversation">■ Stop</Button>
+          <Button id="speech-record" type="button" variant="outline" size="icon" hidden aria-label="Record speech" title="Sprache aufnehmen"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M8 22h8"/></svg></Button>
           <Button id="send" type="submit" size="sm">Send ↑</Button>
         </div>
       </form>

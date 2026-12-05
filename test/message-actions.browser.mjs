@@ -47,6 +47,8 @@ try {
  await page.goto(origin);
  await page.getByRole('button', { name: 'Action chat', exact: true }).first().click(); await page.locator('.workspace-content article.message').filter({ hasText: 'Thanks' }).first().waitFor();
  const row = text => page.locator('.workspace-content article.message').filter({ hasText: text }).first();
+ // Opacity eases over 120 ms: read it once it has settled on the wanted end value (or give the last value after 2 s).
+ const opacityOf = async (locator, want) => { await locator.evaluate((node, want) => new Promise(done => { const start = Date.now(), check = () => (getComputedStyle(node).opacity === want || Date.now() - start > 2000) ? done() : setTimeout(check, 30); check(); }), want); return locator.evaluate(node => getComputedStyle(node).opacity); };
  const names = async text => row(text).locator('[data-message-action]').evaluateAll(nodes => nodes.map(node => node.dataset.messageAction));
  const withReact = list => FEATURES.includes('reactions-v1') ? [list[0], 'react', ...list.slice(1)] : list;
  const wanted1 = FEATURES.includes('fork-at-message-v1') ? FEATURES.includes('rewind-from-message-v1') ? ['reply', 'forward', 'copy', 'delete'] : ['reply', 'forward', 'copy'] : FEATURES.includes('rewind-from-message-v1') ? ['reply', 'copy', 'delete'] : ['reply', 'copy'];
@@ -56,12 +58,12 @@ try {
  // hidden until hover, visible on hover
  const bar = row('Working on it').locator('.message-actions');
  assert.equal(await bar.evaluate(node => getComputedStyle(node).opacity), '0', 'quiet while not hovered');
- await row('Working on it').hover(); await page.waitForTimeout(250);
+ await row('Working on it').hover(); await bar.evaluate(node => new Promise(done => { const check = () => getComputedStyle(node).opacity === '1' ? done() : setTimeout(check, 30); check(); })).catch(() => {});
  assert.equal(await bar.evaluate(node => getComputedStyle(node).opacity), '1', 'visible on hover');
  const icon = await row('Working on it').locator('.message-action-reply svg').boundingBox();
  assert.ok(icon.width >= 13 && icon.height >= 13, `the icon is drawn, not squeezed ${JSON.stringify(icon)}`);
  const box = await row('Working on it').locator('[data-message-action=reply]').boundingBox();
- assert.ok(box.width <= 28 && box.height <= 28, `small icons ${JSON.stringify(box)}`);
+ assert.ok(box.width >= 30 && box.height >= 30 && box.width <= 36, `easy to hit (a finger or a touchpad), still an icon ${JSON.stringify(box)}`);
  if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT });
  // Reply: the WHOLE message is a set-off bar above the field, never text inside it; what was typed stays
  const editor = page.getByRole('textbox').first();
@@ -198,8 +200,67 @@ try {
   assert.ok(mineBar.x + mineBar.width <= mine.x + 1, `the bar is beside my bubble ${JSON.stringify({ mineBar, mine })}`);
   // the bar stays reachable: moving from the bubble to the bar keeps it visible
   await row('Working on it').hover(); await row('Working on it').locator('[data-message-action=copy]').hover(); await page.waitForTimeout(200);
-  assert.equal(await row('Working on it').locator('.message-actions').evaluate(n => getComputedStyle(n).opacity), '1');
+  assert.equal(await opacityOf(row('Working on it').locator('.message-actions'), '1'), '1');
+  // Close to the bubble and easy to reach: the gap to the bubble is tiny, and a DIAGONAL way from the text to the far end of the bar never loses the bar.
+  const near = await row('Working on it').locator('.message-actions').boundingBox();
+  assert.ok(near.x - (theirs.x + theirs.width) <= 6, `the bar is right at the bubble (${near.x - (theirs.x + theirs.width)} px)`);
+  await row('Start the job').hover(); await page.waitForTimeout(200);
+  const nearMine = await row('Start the job').locator('.message-actions').boundingBox();
+  assert.ok(mine.x - (nearMine.x + nearMine.width) <= 6, `my bar is right at my bubble (${mine.x - (nearMine.x + nearMine.width)} px)`);
+  const first = await row('Working on it').locator('.message-actions .message-action').first().boundingBox();
+  await page.mouse.move(theirs.x + 20, theirs.y + 8); await page.waitForTimeout(150);
+  await page.mouse.move(first.x + first.width / 2, first.y + first.height / 2, { steps: 4 }); await page.waitForTimeout(200);
+  assert.equal(await opacityOf(row('Working on it').locator('.message-actions'), '1'), '1', 'a diagonal move to the bar keeps it');
+  // The hover strip along the bubble edge: just beside the bubble, at the TOP (far from the bar), the bar is still shown.
+  await page.mouse.move(2, 2); await page.waitForTimeout(250);
+  assert.equal(await opacityOf(row('Working on it').locator('.message-actions'), '0'), '0', 'away: quiet again');
+  await page.mouse.move(theirs.x + theirs.width + 30, theirs.y + 6, { steps: 3 }); await page.waitForTimeout(250);
+  assert.equal(await opacityOf(row('Working on it').locator('.message-actions'), '1'), '1', 'the strip beside the bubble counts as the message');
+  await page.mouse.move(2, 2); await page.waitForTimeout(200);
+
+  // TAP: a click on the message itself shows the bar and keeps it (touch screens), a tap elsewhere or Escape hides it; links/buttons inside are not taps.
+  const target = row('Working on it');
+  await page.mouse.move(2, 2);
+  const text = await target.locator('.body, .tui-text, p').first().boundingBox().catch(() => undefined);
+  await target.click({ position: { x: 24, y: Math.min(30, theirs.height - 8) } }); await page.mouse.move(2, 2); await page.waitForTimeout(300);
+  assert.equal(await target.getAttribute('data-selected') !== null, true, 'a tap selects the message');
+  assert.equal(await opacityOf(target.locator('.message-actions'), '1'), '1', 'the bar stays although the pointer is gone');
+  assert.equal(await opacityOf(row('Start the job').locator('.message-actions'), '0'), '0', 'only that message shows its bar');
+  // The selection survives the list being redrawn by live updates.
+  push('entry.appended', { message: { id: 'tap-live', role: 'assistant', text: 'Late arrival', timestamp: new Date().toISOString(), order: Date.now() } });
+  await page.getByText('Late arrival', { exact: true }).waitFor(); await page.waitForTimeout(300);
+  assert.equal(await row('Working on it').getAttribute('data-selected') !== null, true, 'the selection survives a redraw');
+  await target.locator('[data-message-action=reply]').click(); await page.waitForTimeout(150);
+  assert.ok(await page.locator('.ui-reply-bar').isVisible(), 'the bar of a tapped message works');
+  await page.locator('.ui-reply-bar button').click().catch(() => {});
+  await page.keyboard.press('Escape'); await page.waitForTimeout(200);
+  assert.equal(await target.getAttribute('data-selected'), null, 'Escape unselects');
+  await target.click({ position: { x: 24, y: Math.min(30, theirs.height - 8) } }); await page.waitForTimeout(150);
+  await page.locator('.workspace-content').click({ position: { x: 4, y: 4 } }); await page.waitForTimeout(200);
+  assert.equal(await target.getAttribute('data-selected'), null, 'a tap elsewhere unselects');
+  await target.click({ position: { x: 24, y: Math.min(30, theirs.height - 8) } }); await target.click({ position: { x: 24, y: Math.min(30, theirs.height - 8) } }); await page.waitForTimeout(150);
+  assert.equal(await target.getAttribute('data-selected'), null, 'a second tap on the same message hides it again');
+  void text;
  } else assert.equal(await page.locator('[data-message-action=react]').count(), 0, 'no emoji icon on an agent that does not take reactions');
+ // Phone: no hover exists; tapping a message brings its bar up, and the bar sits inside the screen.
+ {
+  const phone = await browser.newContext({ viewport: { width: 390, height: 800 }, hasTouch: true, permissions: ['clipboard-read', 'clipboard-write'] });
+  const mobile = await phone.newPage(); const phoneErrors = []; mobile.on('pageerror', error => phoneErrors.push(error.message));
+  await mobile.goto(origin);
+  await mobile.waitForFunction(() => [...document.querySelectorAll('button[aria-label=Conversations]')].some(node => node.getBoundingClientRect().width > 0));
+  await mobile.evaluate(() => [...document.querySelectorAll('button[aria-label=Conversations]')].find(node => node.getBoundingClientRect().width > 0).click());
+  await mobile.locator('aside').waitFor({ state: 'visible' });
+  await mobile.getByRole('button', { name: 'Action chat', exact: true }).first().tap();
+  const msg = mobile.locator('.workspace-content article.message').filter({ hasText: 'Working on it' }).first(); await msg.waitFor();
+  assert.equal(await opacityOf(msg.locator('.message-actions'), '0'), '0', 'phone: no permanent half-visible bar');
+  await msg.tap({ position: { x: 24, y: 30 } }); await mobile.waitForTimeout(300);
+  assert.equal(await opacityOf(msg.locator('.message-actions'), '1'), '1', 'phone: a tap on the message shows the bar');
+  const inside = await msg.locator('.message-actions').boundingBox(); assert.ok(inside.x >= 0 && inside.x + inside.width <= 390, `phone: the bar is on screen ${JSON.stringify(inside)}`);
+  for (const button of await msg.locator('.message-actions .message-action').all()) { const b = await button.boundingBox(); assert.ok(b.width >= 30 && b.height >= 30, 'phone: touch targets are at least 30 px'); }
+  await msg.locator('[data-message-action=reply]').tap(); await mobile.waitForTimeout(200);
+  assert.ok(await mobile.locator('.ui-reply-bar').isVisible(), 'phone: the tapped bar works');
+  assert.deepEqual(phoneErrors, []); await phone.close();
+ }
  assert.deepEqual(errors, []);
  console.log(`Message actions (${wanted.join(', ')}) work.`);
 } catch (error) { console.error(error); process.exitCode = 1;

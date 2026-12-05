@@ -20,6 +20,8 @@ test('Forgejo Linux test image installs Python for the mandatory PTY pairing reg
  } else {
   const installs = workflow.match(/apt-get install[^']*/g) ?? [];
   assert.ok(installs.some(command => /\bpython3\b/.test(command)), 'node:bookworm-slim has no Python: install the PTY test dependency explicitly');
+  assert.match(workflow, /npm ci --prefix \/tmp\/backend\/workspace --include=dev --ignore-scripts/, 'real workspace integration needs its declared image dependency');
+  assert.match(workflow, /HAYATE_PLUGINS_ROOT=\/tmp\/backend npm run test:agent-parity-integration/, 'real local HTTP and remote WSS parity is mandatory in full CI');
  }
  const pairing = await readFile(new URL('./hermes-onboarding.test.mjs', import.meta.url), 'utf8');
  assert.match(pairing, /spawn\('python3'/);

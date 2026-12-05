@@ -16,6 +16,21 @@ Create `~/.pi/webui.json` (replace the Hayate URL with your existing backend):
 }
 ```
 
+Set optional `defaultCwd` to the PI agent’s absolute base directory, inside `roots`; directory listing, model preview, and new chats without a chosen directory use it. If omitted, the legacy fallback is the home directory when allowed, otherwise the first root. The adapter cannot infer a separate agent’s base directory automatically.
+
+Optional local STT runtime policy can be persisted in `webui.json` (provider/model/key remain in the WebUI Settings dialog):
+
+```json
+"speech": {
+  "local": true,
+  "python": "/absolute/path/to/speech-venv/bin/python",
+  "directory": "/absolute/private/speech-state",
+  "allowedOrigins": ["http://127.0.0.1:8000"]
+}
+```
+
+All fields are optional; `python`/`directory` must be absolute, and allowed origins must be canonical HTTP(S) origins without paths. See [Speech input](SPEECH.md).
+
 Additional optional settings: `bridgeDir` (default `~/.pi/webui-runtime`), `hayateOrigin`, `tlsName`, `caFile` (absolute PEM path). All filesystem settings must be absolute, not `~` strings. Unknown keys are rejected. Do not store secrets or embed credentials in URLs.
 
 From this checkout:

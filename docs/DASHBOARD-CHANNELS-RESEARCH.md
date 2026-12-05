@@ -79,9 +79,8 @@ real browser against the dashboard's real CSP.
   without any model (several calls within seconds).
 - An unknown component in the program is dropped, the rest still renders.
 - Actions: `Btn` fires `@Run(query)` and `Action([@Run(mutation)])` via `useTriggerAction()`.
-- Tool policy and switch implemented and tested (`docs/DASHBOARD-TOOLS.md`, `HAYATE_DASHBOARD_TOOLS`,
-  default `strict`). Through the real renderer a generated `Mutation` in strict mode asks the
-  operator, is declined, and nothing reaches the agent.
+- Tool access (`docs/DASHBOARD-TOOLS.md`): superseded. The earlier `strict` default with a confirmation dialog was
+  removed on the operator's order; a generated `Mutation` runs at once and reaches the agent.
 
 **Hard finding 1 – CSP (found by the test, fixed)**
 The library injects a `<style>` element for its default loading spinner. Our CSP (`style-src 'self'`)

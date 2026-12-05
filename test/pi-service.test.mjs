@@ -1,11 +1,67 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createPiService, projectEntries } from '../pi-adapter/service.mjs';
+import { configEnvironment, loadConfig } from '../pi-adapter/config.mjs';
+
+test('new chat preview uses directory-specific ephemeral RPC and closes it', async () => {
+ const directory = await realpath(await mkdtemp(path.join(os.tmpdir(), 'pi-preview-')));
+ const a = path.join(directory, 'a'), b = path.join(directory, 'b'); await mkdir(a); await mkdir(b);
+ const launches = [], closed = [];
+ class Fake extends EventEmitter {
+  constructor(options) { super(); this.options = options; }
+  async command(type) { const id = path.basename(this.options.cwd); if (id === 'broken') throw Error('unsupported'); return type === 'get_state' ? { model: { provider: 'p', id }, thinkingLevel: id === 'a' ? 'low' : 'high' } : { models: [{ provider: 'p', id, reasoning: true }] }; }
+  async close() { closed.push(this.options.cwd); this.emit('exit'); }
+ }
+ const service = await createPiService({ directory, roots: [directory], sessionRoots: [directory], executable: '/custom/pi', makeRpc: options => { launches.push(options); return new Fake(options); } });
+ const origin = `http://127.0.0.1:${service.server.address().port}`;
+ const post = cwd => fetch(origin + '/api/pi/new-chat-models', { method: 'POST', headers: { origin, 'content-type': 'application/json', 'x-hayate-webui': '1' }, body: JSON.stringify({ cwd }) });
+ try {
+  for (const [cwd, thinking] of [[a, 'low'], [b, 'high']]) {
+   const response = await post(cwd); assert.equal(response.status, 200);
+   const data = await response.json(); assert.equal(data.current.model, 'p/' + path.basename(cwd)); assert.equal(data.current.thinking, thinking); assert.equal(data.models[0].ref, data.current.model);
+  }
+  assert.deepEqual(launches.map(({ cwd, executable, noSession }) => ({ cwd, executable, noSession })), [a, b].map(cwd => ({ cwd, executable: '/custom/pi', noSession: true })));
+  assert.deepEqual(closed, [a, b]); assert.equal((await post(os.tmpdir())).status, 403); assert.equal(launches.length, 2);
+  const broken = path.join(directory, 'broken'); await mkdir(broken);
+  assert.notEqual((await post(broken)).status, 200); assert.equal(closed.at(-1), broken);
+ } finally { await service.stop(); await rm(directory, { recursive: true, force: true }); }
+});
+
+test('configured default directory is shared by listing, preview and creation', async () => {
+ const directory = await realpath(await mkdtemp(path.join(os.tmpdir(), 'pi-default-')));
+ const base = path.join(directory, 'base'); await mkdir(base);
+ const launches = [];
+ class Fake extends EventEmitter {
+  constructor(options) { super(); this.id = 'created'; this.cwd = options.cwd; }
+  async ready() {}
+  async snapshot() { return { entries: [], leafId: null, busy: false }; }
+  async command(type) { return type === 'get_state' ? { model: { provider: 'p', id: 'm' }, thinkingLevel: 'low' } : { models: [{ provider: 'p', id: 'm' }] }; }
+  async close() { this.emit('exit'); }
+ }
+ const configFile = path.join(directory, 'webui.json');
+ await writeFile(configFile, JSON.stringify({ version: 1, hayateUrl: 'http://127.0.0.1:9999', roots: [directory], defaultCwd: base }));
+ const env = configEnvironment(await loadConfig(configFile));
+ const service = await createPiService({ directory, roots: env.PI_WEBUI_ROOTS.split('\n'), defaultCwd: env.PI_WEBUI_DEFAULT_CWD, sessionRoots: [directory], makeRpc: options => { launches.push(options); return new Fake(options); } });
+ const origin = `http://127.0.0.1:${service.server.address().port}`;
+ const post = route => fetch(origin + route, { method: 'POST', headers: { origin, 'content-type': 'application/json', 'x-hayate-webui': '1' }, body: '{}' });
+ try {
+  const listing = await fetch(origin + '/api/pi/dirs'); assert.equal(listing.status, 200); assert.equal((await listing.json()).defaultCwd, base);
+  assert.equal((await post('/api/pi/new-chat-models')).status, 200);
+  assert.equal((await post('/api/pi/sessions')).status, 201);
+  assert.deepEqual(launches.map(o => [o.cwd, !!o.noSession]), [[base, true], [base, false]]);
+ } finally { await service.stop(); await rm(directory, { recursive: true, force: true }); }
+});
+
+test('configured default outside roots is rejected', async () => {
+ const directory = await realpath(await mkdtemp(path.join(os.tmpdir(), 'pi-default-invalid-')));
+ try { await assert.rejects(createPiService({ directory, roots: [directory], defaultCwd: path.dirname(directory) }), /outside allowed roots/); }
+ finally { await rm(directory, { recursive: true, force: true }); }
+});
 
 test('projection preserves tool calls and correlated tool results', () => {
  const entries = [
@@ -114,6 +170,30 @@ test('a refused creation can be retried with the same key', async () => {
  } finally { await service.stop(); await rm(directory, { recursive: true, force: true }); }
 });
 
+test('many open chats are fine: the worker limit is generous, configurable and refuses with its own code', async () => {
+ const directory = await mkdtemp(path.join(os.tmpdir(), 'pi-service-limit-'));
+ let spawned = 0;
+ class Fake extends EventEmitter { constructor() { super(); this.id = `w-${++spawned}`; this.cwd = directory; } async ready() { return { sessionId: this.id }; } async snapshot() { return { entries: [], leafId: null, busy: false }; } async close() {} }
+ const previous = process.env.PI_WEBUI_MAX_WORKERS;
+ const open = async limit => {
+  if (limit === undefined) delete process.env.PI_WEBUI_MAX_WORKERS; else process.env.PI_WEBUI_MAX_WORKERS = limit;
+  const service = await createPiService({ directory: await mkdtemp(path.join(os.tmpdir(), 'pi-service-limit-d-')), roots: [directory], makeRpc: () => new Fake() });
+  const origin = `http://127.0.0.1:${service.server.address().port}`;
+  return { service, post: () => fetch(origin + '/api/pi/sessions', { method: 'POST', headers: { origin, 'content-type': 'application/json', 'x-hayate-webui': '1' }, body: JSON.stringify({ cwd: directory }) }) };
+ };
+ try {
+  // the former hard limit of 8 is gone: eleven chats in a row open without a refusal
+  const roomy = await open();
+  try { for (let i = 0; i < 11; i++) assert.equal((await roomy.post()).status, 201, `chat ${i + 1} opens`); } finally { await roomy.service.stop(); }
+  // a configured limit refuses with the fixed code "limit" (the browser words it), never as a plain conflict
+  const small = await open('2');
+  try {
+   assert.equal((await small.post()).status, 201); assert.equal((await small.post()).status, 201);
+   const refused = await small.post(); assert.equal(refused.status, 409); assert.equal((await refused.json()).code, 'limit');
+  } finally { await small.service.stop(); }
+ } finally { if (previous === undefined) delete process.env.PI_WEBUI_MAX_WORKERS; else process.env.PI_WEBUI_MAX_WORKERS = previous; await rm(directory, { recursive: true, force: true }); }
+});
+
 test('folder listing shows only directories inside the configured roots', async () => {
  const base = await mkdtemp(path.join(os.tmpdir(), 'pi-dirs-'));
  const root = path.join(base, 'root'), outside = path.join(base, 'outside');
@@ -126,7 +206,7 @@ test('folder listing shows only directories inside the configured roots', async 
  const get = async query => { const r = await fetch(origin + '/api/pi/dirs' + query); return { status: r.status, body: await r.json() }; };
  try {
   const real = await (await import('node:fs/promises')).realpath(root);
-  assert.deepEqual((await get('')).body, { roots: [real] });
+  assert.deepEqual((await get('')).body, { roots: [real], defaultCwd: real });
   const top = (await get('?path=' + encodeURIComponent(root))).body;
   assert.equal(top.directory, real); assert.equal(top.parent, null, 'the root has no parent in the picker');
   assert.deepEqual(top.entries.map(e => e.name), ['alpha', 'link-inside'], 'no files, no hidden folders, no symlink out of the root');

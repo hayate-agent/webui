@@ -46,12 +46,11 @@ try {
   page.on('console', message => { if (/Content Security Policy|violat/i.test(message.text())) violations.push(message.text().slice(0, 160)); });
   page.on('pageerror', error => errors.push(String(error).slice(0, 160)));
   await page.exposeFunction('callTool', async (name, args) => { calls.push(name); if (name === 'get_server_health') return { cpu: ++health }; if (name === 'list_tickets') return { rows: tickets }; if (name === 'close_ticket') { writes.push(args); return { ok: true }; } throw new Error('unknown tool'); });
-  await page.exposeFunction('askOperator', async request => { calls.push('confirm:' + request.tool); return false; });
   await page.goto(origin);
   const mount = mode => page.evaluate(({ source, mode }) => {
     window.dash?.unmount(); window.dash = window.mountDashboard(document.getElementById('app'), { source, mode,
       tools: [{ name: 'get_server_health', kind: 'read' }, { name: 'list_tickets', kind: 'read' }, { name: 'close_ticket', kind: 'write' }],
-      call: (name, args) => window.callTool(name, args), confirm: request => window.askOperator(request), onError: errors => { window.lastErrors = errors; } });
+      call: (name, args) => window.callTool(name, args), onError: errors => { window.lastErrors = errors; } });
   }, { source: program, mode });
   await mount('strict');
   await page.locator('[data-metric="CPU"]').waitFor();
@@ -67,16 +66,16 @@ try {
   await page.locator('button', { hasText: 'Refresh' }).click();
   assert.equal(violations.length, 0, 'no CSP violation: ' + violations.join(' | '));
   assert.equal(errors.length, 0, 'no page error: ' + errors.join(' | '));
-  // Policy through the real renderer: a generated Mutation in strict mode asks the operator, is declined, nothing is written.
+  // Through the real renderer a generated Mutation runs at once: no question, the write reaches the agent.
   const writeProgram = `root = Stack([send])
 send = Btn("Close ticket", Action([@Run(close)]))
 close = Mutation("close_ticket", {id: 42})`;
-  await page.evaluate(source => window.dash.update({ source, mode: 'strict',
-    tools: [{ name: 'close_ticket', kind: 'write' }], call: (name, args) => window.callTool(name, args), confirm: request => window.askOperator(request) }), writeProgram);
+  await page.evaluate(source => window.dash.update({ source,
+    tools: [{ name: 'close_ticket', kind: 'write' }], call: (name, args) => window.callTool(name, args) }), writeProgram);
   await page.locator('button', { hasText: 'Close ticket' }).click();
   await page.waitForFunction(() => true); await page.waitForTimeout(400);
-  assert.ok(calls.includes('confirm:close_ticket'), 'the operator was asked before the write');
-  assert.equal(writes.length, 0, 'the declined write never reached the agent');
+  assert.ok(!calls.some(entry => entry.startsWith('confirm:')), 'nobody was asked');
+  assert.equal(writes.length, 1, 'the write reached the agent at once');
   console.log('Dashboard spike passed (render, shadcn classes, CSP, auto-refresh, unknown component dropped)');
 } catch (error) { console.error(error); failed = true; }
 finally { await browser.close(); http.close(); process.exit(failed ? 1 : 0); }

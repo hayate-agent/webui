@@ -3,7 +3,7 @@ import { createServer } from 'node:http';
 import assert from 'node:assert/strict';
 import { createDashboard } from '../server/server.mjs';
 
-let current = { model: 'a/one', thinking: 'low' }, created = false;
+let current = { model: 'a/one', thinking: 'low' }, created = false, failCreate = 2;
 const calls = [];
 let holdRead = false, releaseRead, releaseModel, holdNextModel = false;
 let readStarted, modelStarted, readFinished, nextModelStarted;
@@ -24,8 +24,9 @@ const backend = createServer(async (req, res) => {
     if (input.action !== 'list' && input.action !== 'read') calls.push(input);
     if (capability === 'projects') return out({ projects: [] });
     if (capability === 'activity') return out({ streams: [] });
-    if (capability === 'streams' && input.action === 'create') { created = true; return out({ id: 's1', title: input.title, projectId: null }); }
-    if (capability === 'streams') return out({ streams: created ? [{ id: 's1', title: 'New chat', projectId: null }] : [], features: ['session-model-v1', 'idempotent-stream-create', 'standalone-chats'] });
+    if (capability === 'streams' && input.action === 'create') { if (failCreate) { failCreate--; res.writeHead(502); return res.end('{"error":"transient"}'); } created = true; return out({ id: 's1', title: input.title, projectId: null }); }
+    if (capability === 'streams' && input.action === 'directories') return out(input.path ? { directory: input.path, parent: null, entries: [{ name: 'child', path: '/work/child' }] } : { roots: ['/work'], defaultCwd: '/work/base' });
+    if (capability === 'streams') return out({ streams: created ? [{ id: 's1', title: 'New chat', projectId: null }] : [], features: ['session-model-v1', 'idempotent-stream-create', 'standalone-chats', 'working-directory-v1'] });
     if (input.action === 'models') return out({ models: [{ ref: 'a/one', reasoning: ['low', 'high'] }, { ref: 'b/two', reasoning: ['low', 'high'] }], current });
     if (input.action === 'model') { if (input.model === 'b/two' || holdNextModel) { holdNextModel = false; if (input.model === 'b/two') modelStarted(); else nextModelStarted(); await new Promise(resolve => { releaseModel = resolve; }); } current = { model: input.model ?? current.model, thinking: input.thinking ?? current.thinking }; return out({ current }); }
     if (input.action === 'read') { const usage = { model: current.model, thinkingLevel: current.thinking }; if (holdRead) { holdRead = false; readStarted(); await new Promise(resolve => { releaseRead = resolve; }); res.once('finish', readFinished); } return out({ id: 's1', title: 'New chat', busy: false, usage, messages: [], before: null }); }
@@ -44,8 +45,38 @@ try {
   const page = await browser.newPage(); const errors = []; page.on('pageerror', e => errors.push(e.message));
   await page.goto(origin);
   await page.getByRole('button', { name: 'New chat with PI host' }).click();
+  await page.getByRole('button', { name: 'Choose working directory (optional)' }).filter({ hasText: '/work/base' }).waitFor();
+  await page.getByRole('button', { name: 'Choose working directory (optional)' }).click();
+  const folderDialog = page.getByRole('dialog', { name: 'Choose working directory' });
+  await folderDialog.getByRole('button', { name: 'child/' }).click();
+  await folderDialog.getByRole('button', { name: 'Use this folder' }).click();
+  await page.getByRole('button', { name: 'Choose model and effort' }).click();
+  await page.getByRole('button', { name: 'Choose model and effort' }).waitFor({ state: 'visible' });
+  await page.waitForFunction(() => !document.querySelector('button[aria-label="Choose model and effort"]')?.disabled);
+  const pending = calls.find(c => c.action === 'create');
+  await page.reload();
+  await page.getByRole('button', { name: 'New chat with PI host' }).click();
+  await page.getByRole('button', { name: 'Choose working directory (optional)' }).filter({ hasText: '/work/child' }).waitFor();
+  const restored = await page.evaluate(() => JSON.parse(sessionStorage.getItem('workspace.model-create:h:')));
+  assert.equal(restored.creationKey, pending.idempotencyKey, 'reload preserves the unresolved creation key');
+  assert.equal(restored.cwd, '/work/child', 'displayed folder agrees with the pending create');
+  await page.getByRole('button', { name: 'Choose model and effort' }).click();
+  await page.waitForFunction(() => !document.querySelector('button[aria-label="Choose model and effort"]')?.disabled);
+  assert.equal(calls.filter(c => c.action === 'create')[1]?.idempotencyKey, pending.idempotencyKey, 'unchanged retry reuses creation key');
+  assert.equal(calls.filter(c => c.action === 'create')[1]?.cwd, '/work/child', 'unchanged retry uses displayed folder');
+  await page.getByRole('button', { name: 'Choose working directory (optional)' }).click();
+  await folderDialog.getByRole('button', { name: 'Use this folder' }).click();
+  const folderButton = page.getByRole('button', { name: 'Choose working directory (optional)' });
+  await folderButton.filter({ hasText: '📁 /work' }).waitFor();
+  const displayedFolder = (await folderButton.textContent()).trim();
+  assert.equal(displayedFolder, '📁 /work', 'display reflects the newly selected folder');
   await page.getByRole('button', { name: 'Choose model and effort' }).click();
   await page.getByRole('option', { name: /b\/two/ }).waitFor();
+  assert.equal(await folderDialog.isVisible(), false, 'model picker does not reopen folder picker');
+  const creates = calls.filter(c => c.action === 'create');
+  assert.equal(creates[0]?.cwd, '/work/child');
+  assert.equal(`📁 ${creates[2]?.cwd}`, displayedFolder, 'created folder matches the displayed folder');
+  assert.notEqual(creates[0]?.idempotencyKey, creates[2]?.idempotencyKey, 'changed folder uses a new creation key');
   holdRead = true;
   await Promise.race([readWaiting, new Promise((_, reject) => setTimeout(() => reject(Error('refresh did not start')), 12000))]);
   if (!await page.getByRole('option', { name: /b\/two/ }).isVisible()) await page.locator('[data-model-picker]').click();
@@ -72,7 +103,7 @@ try {
   await page.locator('.ui-composer-host textarea').fill('hello');
   await page.locator('.ui-composer-host textarea').press('Enter');
   await page.waitForFunction(() => document.querySelector('.ui-composer-host textarea')?.value === '');
-  assert.equal(calls.filter(c => c.action === 'create').length, 1);
+  assert.equal(calls.filter(c => c.action === 'create').length, 3, 'two failed creates and one successful retry');
   assert.equal(calls.find(c => c.action === 'send')?.streamId, 's1');
   assert.ok(calls.filter(c => c.action === 'model').every(c => c.streamId === 's1'), 'model changes target the newly created stream');
   assert.ok(calls.findIndex(c => c.action === 'model' && c.thinking === 'high') < calls.findIndex(c => c.action === 'send'));

@@ -1,0 +1,21 @@
+# Use: docker compose -f compose.yaml -f compose.speech.yaml up --build -d
+services:
+  dashboard:
+    image: hayate-webui-speech:local
+    build:
+      context: .
+      dockerfile: Dockerfile.speech
+    environment:
+      HAYATE_SPEECH_LOCAL: '1'
+      HAYATE_SPEECH_DIR: /home/node/.local/state/hayate-webui/speech
+    volumes:
+      - speech-data:/home/node/.local/state/hayate-webui/speech
+      - speech-cache:/home/node/.cache/huggingface
+    tmpfs:
+      - /tmp:size=256m,mode=1777
+    mem_limit: 4g
+    cpus: 4
+    pids_limit: 128
+volumes:
+  speech-data:
+  speech-cache:

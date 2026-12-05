@@ -117,11 +117,18 @@ test('detached owner preserves PID, busy reservation and exactly one prompt acro
   await until(() => probe.closed === false && !probe.peer.destroyed);
   assert.equal((await probe.request('hello')).pid, hello.pid, 'socket interruption reconnects to same PI');
   await probe.command('prompt', { message: 'exactly-once' });
+  const savedHistory = [
+    { type: 'session', version: 3, id, cwd: directory },
+    { type: 'session_info', id: 'name', parentId: null, name: 'Deployment and documentation' },
+  ].map(entry => JSON.stringify(entry)).join('\n') + '\n';
+  await writeFile(path.join(directory, 'history.jsonl'), savedHistory);
   await service.stop(); service = undefined;
   second = await createPiService({ directory, roots: [directory], sessionRoots: [directory], executable });
   origin = `http://127.0.0.1:${second.server.address().port}`;
   const sessions = await (await fetch(origin + '/api/pi/sessions')).json();
   assert.equal(sessions.sessions.filter(item => item.id === id && item.connected).length, 1);
+  assert.equal(sessions.sessions.find(item => item.id === id).name, 'Deployment and documentation', 'recovered live RPC owner retains its native saved title');
+  assert.equal(await readFile(path.join(directory, 'history.jsonl'), 'utf8'), savedHistory, 'display recovery never rewrites native history');
   const after = await probe.request('hello'); assert.equal(after.pid, hello.pid); assert.equal(after.busy, true);
   const retry = await fetch(origin + '/api/pi/sessions', { method: 'POST', headers: { origin, 'x-hayate-webui': '1', 'content-type': 'application/json' }, body: JSON.stringify({ cwd: directory, idempotencyKey: creationKey }) });
   assert.equal(retry.status, 200); assert.equal((await retry.json()).id, id, 'creation retry reattaches instead of starting another writer');
@@ -151,6 +158,50 @@ test('hard gateway process death leaves busy native PI alive and recoverable wit
   [owner] = await recoverRpc(directory); assert.ok(owner);
   const after = await owner.request('hello'); assert.equal(after.pid, before.pid); assert.equal(after.busy, true);
   assert.equal(await readFile(path.join(directory, 'prompts'), 'utf8'), 'survive-crash\n');
+  await owner.command('abort'); await owner.close(); owner = undefined;
+ } finally {
+  gateway.kill('SIGKILL');
+  if (owner) { await owner.command('abort').catch(() => {}); await owner.close().catch(() => {}); }
+  await rm(directory, { recursive: true, force: true });
+ }
+});
+
+test('only answerable RPC questions become dialogs; notifications and status lines with an id never do, also after a gateway restart', async () => {
+ const directory = await mkdtemp(path.join(tmpdir(), 'pd-'));
+ const executable = path.join(directory, 'pi-ui-fixture');
+ await writeFile(executable, `#!${process.execPath}
+require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+ const frame = JSON.parse(line); let data = {};
+ if (frame.type === 'get_state') data = { sessionId: 'dialog-test', sessionFile: ${JSON.stringify(path.join(directory, 'history.jsonl'))}, isStreaming: false };
+ if (frame.type === 'get_entries') data = { entries: [], leafId: null };
+ console.log(JSON.stringify({ type: 'response', id: frame.id, success: true, data }));
+ if (frame.type === 'prompt') for (const request of [
+  { type: 'extension_ui_request', id: 'n1', method: 'notify', message: 'done', notifyType: 'info' },
+  { type: 'extension_ui_request', id: 'n2', method: 'setStatus', statusKey: 'k', statusText: 'working' },
+  { type: 'extension_ui_request', id: 'n3', method: 'setWidget', widgetKey: 'w', widgetLines: ['x'] },
+  { type: 'extension_ui_request', id: 'q1', method: 'confirm', title: 'Really?', message: 'Delete it' },
+ ]) console.log(JSON.stringify(request));
+ if (frame.type === 'abort') console.log(JSON.stringify({ type: 'agent_settled' }));
+}).on('close', () => process.exit());
+`, { mode: 0o700 });
+ // The first gateway dies hard (as in the crash test); the broker and the native process survive and the next gateway recovers them.
+ const module = fileURLToPath(new URL('../pi-adapter/persistent-rpc.mjs', import.meta.url));
+ const code = `import { PersistentRpc } from ${JSON.stringify(module)};
+ const owner = new PersistentRpc(${JSON.stringify({ directory, cwd: directory, executable })});
+ await owner.ready(); await owner.command('prompt', { message: 'go' });
+ const until = async check => { for (const end = Date.now() + 10000; !check() && Date.now() < end;) await new Promise(r => setTimeout(r, 20)); };
+ await until(() => owner.dialogs.has('q1')); await new Promise(r => setTimeout(r, 100));
+ console.log(JSON.stringify([...owner.dialogs.keys()])); setInterval(() => {}, 10000);`;
+ const gateway = spawn(process.execPath, ['--input-type=module', '-e', code], { stdio: ['ignore', 'pipe', 'pipe'] });
+ let owner;
+ try {
+  const [bytes] = await once(gateway.stdout, 'data');
+  assert.deepEqual(JSON.parse(bytes.toString()), ['q1'], 'only the confirm question is pending');
+  const exited = once(gateway, 'exit'); gateway.kill('SIGKILL'); await exited;
+  [owner] = await recoverRpc(directory); assert.ok(owner);
+  await until(() => owner.closed === false && !owner.peer.destroyed);
+  assert.deepEqual([...owner.dialogs.keys()], ['q1'], 'the recovered owner holds only the real question');
+  assert.deepEqual((await owner.snapshot()).dialogs.map(dialog => dialog.id), ['q1']);
   await owner.command('abort'); await owner.close(); owner = undefined;
  } finally {
   gateway.kill('SIGKILL');

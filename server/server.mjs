@@ -4,7 +4,7 @@ import { readFile, stat } from 'node:fs/promises';
 import { createGzip, gzipSync, brotliCompressSync, constants as zlib } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-import { dashboardToolMode } from './dashboard-config.mjs';
+import { createSpeechService, speechFromEnvironment, SPEECH_PREFIX, boundedRequest } from './speech.mjs';
 
 const assetRoot = fileURLToPath(new URL('../dist/public/', import.meta.url));
 const canonical = value => {
@@ -22,7 +22,7 @@ const loopback = host => ['127.0.0.1', '[::1]', 'localhost'].includes(host);
 
 /** Standalone presentation process. All projects, work and credentials remain on
  * the configured agent API. No Core imports, secret vault or agent runtime. */
-export async function createDashboard({ origin, upstream, piUpstream, host = '127.0.0.1', port, tls, upstreamServername, upstreamOrigin, ca, assets = assetRoot, dashboardTools }) {
+export async function createDashboard({ origin, upstream, piUpstream, host = '127.0.0.1', port, tls, upstreamServername, upstreamOrigin, ca, assets = assetRoot, speech = speechFromEnvironment() }) {
   const publicURL = canonical(origin), backend = canonical(upstream);
   const apiOrigin = canonical(upstreamOrigin ?? upstream);
   const piBackend = piUpstream ? canonical(piUpstream) : undefined;
@@ -31,7 +31,14 @@ export async function createDashboard({ origin, upstream, piUpstream, host = '12
   if (piBackend && (!loopback(host) || !loopback(publicURL.hostname) || piBackend.protocol !== 'http:' || piBackend.hostname !== '127.0.0.1')) throw Error('PI adapter requires a loopback-only dashboard and adapter');
   if (publicURL.protocol === 'https:' && !tls || publicURL.protocol === 'http:' && (!loopback(host) || !loopback(publicURL.hostname))) throw Error('Network dashboard requires TLS');
   if (backend.protocol !== 'https:' && !loopback(backend.hostname)) throw Error('Remote backend requires HTTPS');
-  const toolMode = dashboardToolMode(dashboardTools);
+  const speechService = createSpeechService(speech);
+  const authorizeSpeech = async req => {
+    const response = await boundedRequest(new URL('/api/auth', backend), { ca, servername: upstreamServername ?? apiOrigin.hostname,
+      headers: { host: apiOrigin.host, ...(req.headers.cookie ? { cookie: req.headers.cookie } : {}) }, max: 4096 });
+    let status; try { status = JSON.parse(response.bytes.toString()); } catch { throw Object.assign(Error('Authentication unavailable'), { status: 503 }); }
+    const local = loopback(host) && loopback(publicURL.hostname);
+    if (response.status !== 200 || status.authenticated !== true || (status.required !== true && !(local && status.required === false))) throw Object.assign(Error('Authentication required for speech input'), { status: 401 });
+  };
   const sockets = new Set(), requests = new Set(); let closing = false;
   const handle = async (req, res) => {
     res.setHeader('Cache-Control', 'no-store'); res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -58,6 +65,9 @@ export async function createDashboard({ origin, upstream, piUpstream, host = '12
       const machine = req.method === 'POST' && ['/api/agent-link/v1/enroll', '/api/agent-link/v1/leave'].includes(url.pathname)
         && !req.headers.origin && !req.headers.cookie && !req.headers['sec-fetch-site'];
       if (!['GET', 'HEAD'].includes(req.method) && !machine && !device && (req.headers.origin !== publicURL.origin || req.headers['x-hayate-webui'] !== '1')) return refuse(403);
+      if (url.pathname === SPEECH_PREFIX || url.pathname.startsWith(SPEECH_PREFIX + '/')) {
+        await speechService.handle(req, res, url, () => authorizeSpeech(req)); return;
+      }
       const isPi = url.pathname.startsWith('/api/pi/');
       if (isPi && !piBackend) return refuse(404);
       const target = isPi ? piBackend : backend;
@@ -110,10 +120,6 @@ export async function createDashboard({ origin, upstream, piUpstream, host = '12
       req.pipe(remote); return;
     }
     if (req.method !== 'GET') return refuse(405);
-    if (url.pathname === '/dashboard-config.json') {
-      // Non-GET requests were already refused (405) above.
-      res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ tools: toolMode }));
-    }
     const file = { '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/dashboard.js': ['dashboard.js', 'text/javascript'], '/style.css': ['style.css', 'text/css'], '/themes.css': ['themes.css', 'text/css'], '/workspace-polish.css': ['workspace-polish.css', 'text/css'], '/chat-output.css': ['chat-output.css', 'text/css'], '/components.css': ['components.css', 'text/css'], '/chat-surface.css': ['chat-surface.css', 'text/css'], '/mobile.css': ['mobile.css', 'text/css'], '/build-info.json': ['build-info.json', 'application/json'], '/favicon.svg': ['favicon.svg', 'image/svg+xml'], '/favicon.ico': ['favicon.ico', 'image/x-icon'], '/apple-touch-icon.png': ['apple-touch-icon.png', 'image/png'], '/icon-192.png': ['icon-192.png', 'image/png'], '/icon-512.png': ['icon-512.png', 'image/png'], '/manifest.webmanifest': ['manifest.webmanifest', 'application/manifest+json'] }[url.pathname];
     if (!file) return refuse(404);
     try {
@@ -171,7 +177,9 @@ export async function createDashboard({ origin, upstream, piUpstream, host = '12
       agent: false, ca, servername: upstreamServername ?? apiOrigin.hostname,
       headers: { host: apiOrigin.host, connection: 'Upgrade', upgrade: 'websocket',
         'sec-websocket-key': req.headers['sec-websocket-key'], 'sec-websocket-version': req.headers['sec-websocket-version'],
-        'sec-websocket-protocol': 'hayate.agent-link.v1', authorization: req.headers.authorization, 'x-hayate-agent-id': req.headers['x-hayate-agent-id'] },
+        'sec-websocket-protocol': 'hayate.agent-link.v1', authorization: req.headers.authorization, 'x-hayate-agent-id': req.headers['x-hayate-agent-id'],
+        // Forward only the known negotiation token, never arbitrary client headers.
+        ...(String(req.headers['x-hayate-agent-features'] ?? '').split(',').some(value => value.trim() === 'stream-delta-v1') ? { 'x-hayate-agent-features': 'stream-delta-v1' } : {}) },
     });
     requests.add(remote); remote.once('close', () => requests.delete(remote));
     const timer = setTimeout(() => { remote.destroy(); socket.destroy(); }, 10000);
@@ -191,5 +199,5 @@ export async function createDashboard({ origin, upstream, piUpstream, host = '12
   });
   server.on('connection', socket => { sockets.add(socket); socket.once('close', () => sockets.delete(socket)); });
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(port ?? Number(publicURL.port || (tls ? 443 : 80)), host, resolve); });
-  return { server, reloadTLS(value) { if (closing || !server.setSecureContext) throw Error('TLS listener unavailable'); server.setSecureContext({ ...value, minVersion: 'TLSv1.2' }); }, async stop() { closing = true; const closed = new Promise(resolve => server.close(resolve)); for (const request of requests) request.destroy(); for (const socket of sockets) socket.destroy(); await closed; } };
+  return { server, reloadTLS(value) { if (closing || !server.setSecureContext) throw Error('TLS listener unavailable'); server.setSecureContext({ ...value, minVersion: 'TLSv1.2' }); }, async stop() { closing = true; speechService.stop(); const closed = new Promise(resolve => server.close(resolve)); for (const request of requests) request.destroy(); for (const socket of sockets) socket.destroy(); await closed; } };
 }

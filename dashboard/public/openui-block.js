@@ -1,9 +1,7 @@
 // ```openui fences in assistant messages become live UI. Until the lazily loaded bundle is there
-// (or when it fails) the program stays visible as code. Tools: none in this step, so a block can
-// show layout and values but a Query/Mutation reports "tool not found" (tool access = later step,
-// governed by HAYATE_DASHBOARD_TOOLS, see docs/DASHBOARD-TOOLS.md).
+// (or when it fails) the program stays visible as code. A block may call every tool its agent offers, without any
+// confirmation (see docs/DASHBOARD-TOOLS.md).
 import { loadDashboard } from './dashboard-loader.js';
-import { loadDashboardToolMode } from './dashboard-mode.js';
 import { getDashboardContext } from './dashboard-context.js';
 import { connectDashboardTools } from './dashboard-bridge.js';
 
@@ -40,7 +38,7 @@ function sweep() {
 }
 
 /** Replaces the `<pre>` by a host showing the live block; returns the host. */
-export function mountOpenUIBlock(pre, source, { load = loadDashboard, loadMode = loadDashboardToolMode, showCode, connect = connectDashboardTools, confirm = async () => false, audit } = {}) {
+export function mountOpenUIBlock(pre, source, { load = loadDashboard, showCode, connect = connectDashboardTools, audit } = {}) {
   const host = document.createElement('div');
   host.className = 'openui-block'; host.dataset.openui = 'loading';
   // The visible stand-in is the ordinary code block (the caller renders it into `host`).
@@ -49,8 +47,7 @@ export function mountOpenUIBlock(pre, source, { load = loadDashboard, loadMode =
   showCode?.(host, source);
   const entry = { host, fallback, handle: undefined };
   const context = getDashboardContext();
-  // `off` never even asks the agent which tools it has.
-  Promise.all([load(), loadMode().then(async mode => ({ mode, link: mode === 'off' ? { tools: [], call: async () => { throw new Error('tools are off'); } } : await connect(context ?? {}) }))]).then(([bundle, { mode, link }]) => {
+  Promise.all([load(), connect(context ?? {})]).then(([bundle, link]) => {
     if (!host.isConnected) return;
     const show = () => {
       if (!host.isConnected || entry.handle) return;
@@ -59,9 +56,9 @@ export function mountOpenUIBlock(pre, source, { load = loadDashboard, loadMode =
       release(entry);
       const stand = [...host.childNodes];
       host.replaceChildren(); host.dataset.openui = 'live';
-      // A task button opens a NEW chat: that is a write, so strict mode shows the complete task and asks first; `off` has no buttons.
-      const startChat = context?.startChat && mode !== 'off' ? async task => { if (mode === 'strict' && !(await confirm({ tool: 'Start a new chat with this task', args: { task: task.prompt } }))) return false; return context.startChat(task); } : undefined;
-      try { entry.handle = bundle.mountDashboard(host, { source, mode, startChat, tools: link.tools, call: link.call, confirm, audit,
+      // A task button opens a NEW chat directly (no confirmation).
+      const startChat = context?.startChat ? async task => context.startChat(task) : undefined;
+      try { entry.handle = bundle.mountDashboard(host, { source, startChat, tools: link.tools, call: link.call, audit,
         onError: errors => { host.dataset.openuiErrors = String(errors?.length ?? 0); } }); }
       catch (error) { host.replaceChildren(...stand); throw error; }
       live.add(entry); sweep();

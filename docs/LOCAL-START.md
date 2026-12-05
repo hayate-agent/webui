@@ -19,6 +19,7 @@ Optional variables:
 - `HAYATE_DASHBOARD_PORT`: local browser port, default 3210.
 - `PI_WEBUI_BRIDGE_DIR`: private same-user Unix socket directory, default `~/.local/state/pi-webui`.
 - `PI_WEBUI_ROOTS`: newline-separated allowed directories for new PI sessions.
+- `PI_WEBUI_DEFAULT_CWD`: optional absolute PI agent base directory inside those roots. If unset, the adapter uses the home directory when allowed, otherwise the first root.
 - `PI_WEBUI_SESSION_ROOTS`: newline-separated session directories for read-only historical discovery. To include standard local PI history, explicitly set it to `$HOME/.pi/agent/sessions`.
 - `HAYATE_AGENT_ORIGIN`, `HAYATE_AGENT_TLS_NAME`, `HAYATE_AGENT_CA_FILE`: existing canonical backend TLS/proxy configuration.
 

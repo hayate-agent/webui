@@ -38,9 +38,20 @@ export function validFolderName(name) {
 
 /** Loopback-only HTTP surface, reached through the dashboard's same-origin proxy.
  * This is not a remotely deployable multiuser authentication service. */
-export async function createPiService({ directory, roots, port = 0, executable = 'pi', makeRpc = options => new PersistentRpc({ directory, ...options }), sessionRoots = [], sinks = [], workDirectory }) {
+export async function createPiService({ directory, roots, port = 0, executable = 'pi', makeRpc = options => new PersistentRpc({ directory, ...options }), sessionRoots = [], sinks = [], workDirectory, defaultCwd }) {
   if (!roots?.length) throw Error('Explicit workspace roots required');
   const allowed = await Promise.all(roots.map(root => realpath(root)));
+  let configuredDefault;
+  if (defaultCwd !== undefined) {
+    if (typeof defaultCwd !== 'string' || !path.isAbsolute(defaultCwd)) throw Error('Default workspace must be an absolute directory');
+    configuredDefault = await realpath(defaultCwd);
+    if (!(await stat(configuredDefault)).isDirectory() || !allowed.some(root => configuredDefault === root || !path.relative(root, configuredDefault).startsWith('..') && !path.isAbsolute(path.relative(root, configuredDefault)))) throw Error('Default workspace outside allowed roots or not a directory');
+  }
+  const defaultDirectory = async () => {
+    if (configuredDefault) return configuredDefault;
+    const home = await realpath(homedir()).catch(() => undefined);
+    return home && allowed.some(root => home === root || !path.relative(root, home).startsWith('..') && !path.isAbsolute(path.relative(root, home))) ? home : allowed[0];
+  };
   const media = createMediaStore();
   // Legacy configurations predate sessionRoots. Both readers must use the same
   // standard history root, otherwise live RPC owners can never find their files.
@@ -49,6 +60,8 @@ export async function createPiService({ directory, roots, port = 0, executable =
   const nativeHistory = new NativeHistoryReader(historyRoots);
   await catalog.refresh();
   const owners = await createOwnerServer(directory), workers = new Map(), streams = new Set();
+  // Every PI chat is a live process (~270 MB). The limit is generous and can be changed per machine; reaching it is reported by name, never as a generic conflict.
+  const MAX_WORKERS = Math.max(1, Number.parseInt(process.env.PI_WEBUI_MAX_WORKERS ?? '', 10) || 24);
   let pendingCreations = 0, stopping = false;
   const resuming = new Set(), RESUME_QUIET_MS = 20000;
   const creations = new Map();
@@ -59,6 +72,10 @@ export async function createPiService({ directory, roots, port = 0, executable =
   let reactions;   // created below, once `remotePage` exists
   const toolRun = createToolRun();   // tool calls of the current/last turn, for the Agents panel
   const recordEvent = ({ sessionId, event }) => {
+    if (event.type === 'session_info_changed') {
+      const name = event.name ?? event.sessionName;
+      if (typeof name === 'string') names.set(sessionId, name.slice(0, 300));
+    }
     toolRun.note(sessionId, event);
     if (event.type === 'message_update' && event.assistantMessageEvent?.type === 'text_delta') liveTexts.set(sessionId, ((liveTexts.get(sessionId) ?? '') + event.assistantMessageEvent.delta).slice(-100000));
     if (event.type === 'message_update' && event.assistantMessageEvent?.type === 'thinking_delta') liveThinking.set(sessionId, ((liveThinking.get(sessionId) ?? '') + event.assistantMessageEvent.delta).slice(-12000));
@@ -82,8 +99,11 @@ export async function createPiService({ directory, roots, port = 0, executable =
   const list = () => {
     const live = [...owners.list(), ...[...workers.values()].map(worker => ({ id: worker.id, cwd: worker.cwd, name: 'PI · browser session', owner: 'rpc', features: ['image-prompt-v1'], connected: !worker.closed }))];
     const active = new Set(live.map(session => session.id));
+    const saved = catalog.list(), savedNames = new Map(saved.filter(session => session.name !== 'PI session').map(session => [session.nativeId, session.name]));
     const at = session => catalog.activity(session.id);
-    return [...live.map(session => ({ ...session, name: names.get(session.id) ?? session.name, ...(at(session) !== undefined ? { updatedAt: at(session) } : {}) })), ...catalog.list().filter(session => !active.has(session.nativeId))];
+    // RPC owners have no registered title. Recover the native persisted name,
+    // including after gateway restart; never let the generic live row hide it.
+    return [...live.map(session => ({ ...session, name: names.get(session.id) ?? (session.owner === 'rpc' ? savedNames.get(session.id) : undefined) ?? session.name, ...(at(session) !== undefined ? { updatedAt: at(session) } : {}) })), ...saved.filter(session => !active.has(session.nativeId))];
   };
   const broadcast = value => {
     const bytes = `data: ${JSON.stringify(value)}\n\n`;
@@ -276,11 +296,12 @@ export async function createPiService({ directory, roots, port = 0, executable =
       if (url.pathname === '/api/pi/sessions' && req.method === 'GET') {
         await catalog.refresh(); return json(200, { sessions: list(), roots: allowed });
       }
+      if (url.pathname === '/api/pi/capabilities' && req.method === 'GET') return json(200, { features: ['new-chat-model-v1'] });
       if (url.pathname === '/api/pi/dirs' && req.method === 'GET') {
         // Folder picker: only directories, only inside the configured roots, bounded.
         const inside = target => allowed.some(root => target === root || !path.relative(root, target).startsWith('..') && !path.isAbsolute(path.relative(root, target)));
         const requested = url.searchParams.get('path');
-        if (!requested) return json(200, { roots: allowed });
+        if (!requested) return json(200, { roots: allowed, defaultCwd: await defaultDirectory() });
         let directory; try { directory = await realpath(requested); } catch { return json(404, { error: 'Directory not found' }); }
         if (!inside(directory)) return json(403, { error: 'Workspace outside allowed roots' });
         const names = await readdir(directory, { withFileTypes: true }).catch(() => []);
@@ -301,6 +322,22 @@ export async function createPiService({ directory, roots, port = 0, executable =
         let text = '';
         for await (const chunk of req) { text += chunk; if (Buffer.byteLength(text) > 128 * 1024) return json(413, { error: 'Request too large' }); }
         body = JSON.parse(text);
+      }
+      if (url.pathname === '/api/pi/new-chat-models' && req.method === 'POST') {
+        if (body.cwd !== undefined && body.cwd !== '' && typeof body.cwd !== 'string') return json(400, { error: 'Invalid workspace' });
+        let cwd;
+        try { cwd = await realpath(body.cwd || await defaultDirectory()); } catch { return json(404, { error: 'Directory not found' }); }
+        if (!allowed.some(root => cwd === root || !path.relative(root, cwd).startsWith('..') && !path.isAbsolute(path.relative(root, cwd))) || !(await stat(cwd)).isDirectory()) return json(403, { error: 'Workspace outside allowed roots' });
+        if (children.size + pendingCreations >= 8) return json(409, { error: 'PI worker limit reached' });
+        const worker = makeRpc({ cwd, executable, noSession: true });
+        children.add(worker); worker.once('exit', () => children.delete(worker));
+        let result;
+        try {
+          const [available, state] = await Promise.all([worker.command('get_available_models', {}, 15000), worker.command('get_state', {}, 15000)]);
+          if (!Array.isArray(available?.models) || !state || !('model' in state) || !('thinkingLevel' in state)) throw Error('Unsupported PI RPC');
+          result = { models: modelChoices(available.models), current: currentChoice(state.model, state.thinkingLevel) };
+        } finally { await worker.close(); }
+        return json(200, result);
       }
       if (url.pathname === '/api/pi/dirs' && req.method === 'POST') {
         // New folder for the picker: one plain name inside a folder that is inside the configured roots. Never a path, never recursive.
@@ -327,14 +364,13 @@ export async function createPiService({ directory, roots, port = 0, executable =
         } catch { /* A failed attempt may be retried. */ } creations.delete(key); }
         let settle, fail;
         if (key) { const attempt = new Promise((resolve, reject) => { settle = resolve; fail = reject; }); attempt.catch(() => {}); creations.set(key, attempt); if (creations.size > 256) creations.delete(creations.keys().next().value); }
-        if (children.size + pendingCreations >= 8) { fail?.(Error('limit')); return json(409, { error: 'PI worker limit reached' }); }
+        if (children.size + pendingCreations >= MAX_WORKERS) { fail?.(Error('limit')); return json(409, { error: 'PI worker limit reached', code: 'limit' }); }
         pendingCreations++;
         try {
-        // No folder chosen: the user's home directory (when it lies inside the configured roots), else the first root.
+        // No folder chosen: use the same configured or legacy default as the preview.
         const wanted = typeof body.cwd === 'string' && body.cwd ? body.cwd : undefined;
         if (body.cwd !== undefined && body.cwd !== '' && typeof body.cwd !== 'string') return json(400, { error: 'Invalid workspace' });
-        const home = await realpath(homedir()).catch(() => undefined);
-        const cwd = await realpath(wanted ?? (home && allowed.some(root => home === root || !path.relative(root, home).startsWith('..') && !path.isAbsolute(path.relative(root, home))) ? home : allowed[0]));
+        const cwd = await realpath(wanted ?? await defaultDirectory());
         if (!allowed.some(root => cwd === root || !path.relative(root, cwd).startsWith('..') && !path.isAbsolute(path.relative(root, cwd)))) return json(403, { error: 'Workspace outside allowed roots' });
         if (stopping) return json(503, { error: 'PI adapter shutting down' });
         const worker = makeRpc({ cwd, executable, ...(key ? { creationKey: key } : {}) });
@@ -561,7 +597,7 @@ export async function createPiService({ directory, roots, port = 0, executable =
           if (!checked) return json(404, { error: 'Session unavailable' });
           const { file, mtime: written } = checked;
           if (Date.now() - written < RESUME_QUIET_MS) return json(409, { error: 'This session was written to a moment ago - it may be open in a terminal. Try again in a minute.', code: 'recently-written' });
-          if (children.size + pendingCreations >= 8) return json(409, { error: 'PI worker limit reached', code: 'limit' });
+          if (children.size + pendingCreations >= MAX_WORKERS) return json(409, { error: 'PI worker limit reached', code: 'limit' });
           const cwd = await realpath(item.cwd).catch(() => undefined);
           if (!cwd) return json(409, { error: 'The folder of this session no longer exists', code: 'folder-missing' });
           if (!allowed.some(root => cwd === root || !path.relative(root, cwd).startsWith('..') && !path.isAbsolute(path.relative(root, cwd)))) return json(403, { error: 'Workspace outside allowed roots' });
@@ -592,7 +628,7 @@ export async function createPiService({ directory, roots, port = 0, executable =
       }
       if (req.method === 'POST' && action === 'fork') {
         if (id.startsWith('disk_')) return json(409, { error: 'Attach the original session before forking' });
-        if (children.size + pendingCreations >= 8) return json(409, { error: 'PI worker limit reached' });
+        if (children.size + pendingCreations >= MAX_WORKERS) return json(409, { error: 'PI worker limit reached', code: 'limit' });
         pendingCreations++;
         try {
           const source = list().find(session => session.id === id);

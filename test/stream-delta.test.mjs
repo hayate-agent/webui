@@ -349,3 +349,14 @@ test('running tools get a viewer-side start so Elapsed can count; Took is derive
  clock = 5000; send(3, { id: 't2', name: 'read', status: 'completed', durationMs: 12 });
  assert.equal(tools()[1].durationMs, 12, 'producer duration wins');
 });
+
+test('a dialog without an answerable method never becomes a question card (a snapshot or event of another origin cannot produce empty ones)', () => {
+ const log = createEventLog();
+ const state = createStreamState({ fetchChanges: async () => ({ events: [] }), reload: async () => {} });
+ state.reset('s', { messages: [], dialogs: [], stream: log.head('s') });
+ log.subscribe(e => state.receive(e));
+ log.append('s', 'dialog.open', { dialog: { id: 'n1' } });
+ log.append('s', 'dialog.open', { dialog: { id: 'n2', method: 'notify', message: 'done' } });
+ log.append('s', 'dialog.open', { dialog: { id: 'q1', method: 'input', title: 'Name?' } });
+ assert.deepEqual(state.view.dialogs.map(d => d.id), ['q1']);
+});

@@ -1,0 +1,26 @@
+# Optional local CPU STT variant. The ordinary WebUI image stays Node-only.
+FROM node:24-bookworm-slim AS build
+WORKDIR /build
+COPY package.json package-lock.json ./
+RUN npm ci --include=dev --ignore-scripts
+COPY scripts ./scripts
+COPY dashboard ./dashboard
+RUN npm run build
+
+FROM node:24-bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends python3 python3-venv libgomp1 \
+    && rm -rf /var/lib/apt/lists/*
+COPY server/speech-requirements.txt /tmp/speech-requirements.txt
+RUN python3 -m venv /opt/speech && /opt/speech/bin/pip install --no-cache-dir -r /tmp/speech-requirements.txt \
+    && rm /tmp/speech-requirements.txt
+ENV NODE_ENV=production HAYATE_SPEECH_LOCAL=1 HAYATE_SPEECH_PYTHON=/opt/speech/bin/python \
+    HAYATE_SPEECH_DIR=/home/node/.local/state/hayate-webui/speech HF_HOME=/home/node/.cache/huggingface
+WORKDIR /app
+COPY --from=build --chown=node:node /build/dist ./dist
+COPY --chown=node:node server ./server
+COPY --chown=node:node package.json LICENSE ./
+RUN mkdir -p /home/node/.local/state/hayate-webui/speech /home/node/.cache/huggingface \
+    && chown -R node:node /home/node/.local /home/node/.cache
+USER node
+EXPOSE 3210
+CMD ["node", "server/main.mjs"]

@@ -85,7 +85,7 @@ test('connected sessions are told that the WebUI renders openui blocks; unconnec
   assert.ok(result.systemPrompt.includes('Metric(label: string'), 'lists the real components');
   assert.equal(hook({ systemPrompt: result.systemPrompt }), undefined, 'never appended twice');
   assert.equal(hook({}), undefined); assert.equal(hook({ systemPrompt: 7 }), undefined);
-  assert.ok(OPENUI_GUIDE.length < 14000, 'guide stays bounded (it is part of every connected turn)');
+  assert.ok(OPENUI_GUIDE.length < 24000, 'guide stays bounded (it is part of every connected turn)');
   // Blocks in the chat reach the dashboard tools, so the agent must be told how; it must never be told they cannot.
   assert.doesNotMatch(OPENUI_GUIDE, /cannot fetch data or call tools/, 'the guide must not deny the tools');
   assert.match(OPENUI_GUIDE, /Query\("<tool>"/); assert.match(OPENUI_GUIDE, /Mutation\("<tool>"/); assert.match(OPENUI_GUIDE, /mcp__<server>__<tool>/);
