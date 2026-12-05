@@ -4,7 +4,7 @@ import { UUID } from './state.mjs';
 export { enrollRelay } from '../pi-adapter/relay-client.mjs';
 const CAPABILITIES = ['projects', 'streams', 'messages', 'activity'];
 const readOnly = input => ['list', 'read', 'resolve', 'directories', 'changes', 'work', 'work-step', 'submission-status'].includes(input.action)
- || input.action === 'sessions' && ['list', 'preview'].includes(input.operation) || input.action === 'dashboard-tools' && input.op === 'list';
+ || input.action === 'sessions' && ['list', 'preview'].includes(input.operation) || input.action === 'dashboard-tools' && (input.op === 'list' || input.op === 'call' && input.readOnly === true);
 
 /** Existing outbound AgentLink protocol, with no public Hermes listener or browser-held credentials. */
 export async function startHermesRelay({ endpoint, stateFile, service, WebSocketClass = WebSocket, reconnectMs = 2000 }) {

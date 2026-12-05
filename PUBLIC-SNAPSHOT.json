@@ -1,5 +1,5 @@
 {
-  "contentDigest": "abe7d3edea7f1f79ad2746b9c96a29c9b588b79e66502d7c112e1bf2d1c7e750",
+  "contentDigest": "523d3630b669c46631e642f48beaa821a03d8b6fa60af2614b306c1b03ad1b23",
   "files": [
     {
       "mode": "100644",
@@ -44,7 +44,7 @@
     {
       "mode": "100644",
       "path": "PUBLIC-SOURCE.json",
-      "sha256": "1366b0e7d15a3456349c52792fbb6a8576888d3fe5b2025aa3fe87de510342a5"
+      "sha256": "dc3e14ad8226080c1586bf9bae190f332e647a4c1a004937320721c765b61edc"
     },
     {
       "mode": "100644",
@@ -639,7 +639,7 @@
     {
       "mode": "100644",
       "path": "docs/AGENT-DASHBOARDS.md",
-      "sha256": "34eb0a62b33f843f8ccfb84ee442a4573d733d6bdf139ce59153ac9f8db20b40"
+      "sha256": "f9102d834d4f6ab3481bddb4b90f109e81d818d151d58acfb46d223ddff01480"
     },
     {
       "mode": "100644",
@@ -694,7 +694,7 @@
     {
       "mode": "100644",
       "path": "docs/HERMES-ADAPTER.md",
-      "sha256": "8803d079f922e0e56c74f75fda8ffc263030058efac087899d74c33a69c62486"
+      "sha256": "65296d2a51f1f8ec497344e5209a02ac83096ab25beed0490f241bf9393c683c"
     },
     {
       "mode": "100644",
@@ -754,7 +754,12 @@
     {
       "mode": "100644",
       "path": "hermes-adapter/main.mjs",
-      "sha256": "3a59247385b5d447291fc74512dc1d33fd73f36876ae96c47dd0823ffbada089"
+      "sha256": "ccce76788759d7ca739a19f4de3534c459becc1a820f78b636a5b9f251b52925"
+    },
+    {
+      "mode": "100644",
+      "path": "hermes-adapter/mcp-config.mjs",
+      "sha256": "b3497240180c29736467d44db17a122a1271f95f6ec3bb94d1d61761cb68474f"
     },
     {
       "mode": "100644",
@@ -769,7 +774,7 @@
     {
       "mode": "100644",
       "path": "hermes-adapter/relay.mjs",
-      "sha256": "431d84ba1940d15905d4785e828f61a978662bfab49962cf597af0b228ee9e6c"
+      "sha256": "3416390fc3032730cfcffc5b7b66446147429d014c9c68010d7926b536181b49"
     },
     {
       "mode": "100644",
@@ -784,12 +789,12 @@
     {
       "mode": "100644",
       "path": "hermes-adapter/runs-service.mjs",
-      "sha256": "ba61e9108d400e305b14a88949366b7c41121adc07a17eb0a59c7dbc44cdcf32"
+      "sha256": "0c2248928d607c4abff9bf5bde10092b0035963dc681d9a91c148e3783443930"
     },
     {
       "mode": "100644",
       "path": "hermes-adapter/service.mjs",
-      "sha256": "e94b431dbf2ead4ace4ec6f2d2698b24fce92a4c882b98f56ce1b8bc5f64d791"
+      "sha256": "1c928cf1ad2352a62a717cbdfeed2e0c9c70af2c22a54d1371d08a2a61ed9230"
     },
     {
       "mode": "100644",
@@ -799,12 +804,12 @@
     {
       "mode": "100644",
       "path": "package-lock.json",
-      "sha256": "36ed48649686980b71f81fa9874754b9965a6b0b8c65c487d4717cc4b98074f3"
+      "sha256": "d9909c15bb5cf6e4458798d95e76fbb1e995fee927b7eba381c3554561596c26"
     },
     {
       "mode": "100644",
       "path": "package.json",
-      "sha256": "d76a9bb8fa1d67c36c5d62dad5c4f100b013bd5908d6825ba3087652b34c8569"
+      "sha256": "5ccea06e9ee8ffe7f8ac11c34b9f95c1c18f5d6069842360f145a53b290af30c"
     },
     {
       "mode": "100644",
@@ -859,7 +864,7 @@
     {
       "mode": "100644",
       "path": "pi-adapter/mcp-tools.mjs",
-      "sha256": "ea3c7b2bf8060035ebe1c7aee293b65d46407a8326bfc44736fcc29c15e60536"
+      "sha256": "b666829efdd1b6a91fd107734f4fd86c05af6e9de48be1b461a3ff2073aba867"
     },
     {
       "mode": "100644",
@@ -1245,6 +1250,11 @@
       "mode": "100644",
       "path": "test/hayate-agent-new-chat.browser.mjs",
       "sha256": "d68a7f3206bf48936ad7117379e0bf4619441d3416c256da6166a21e87f001ad"
+    },
+    {
+      "mode": "100644",
+      "path": "test/hermes-dashboard-tools.test.mjs",
+      "sha256": "5ccca7e9e3224bdbc0876a6e8e873ea727cd47f052bbd361bdd7d2e1d3578983"
     },
     {
       "mode": "100644",
@@ -2094,5 +2104,5 @@
   ],
   "historyPolicy": "fresh public snapshot; no private ancestry or source author metadata",
   "schema": 1,
-  "sourceSHA": "b304e024a4fd95df25b6a30b63ef29b0ea88d10d"
+  "sourceSHA": "a39eb1aad283949e861975c2bdb18ae1931f76e9"
 }

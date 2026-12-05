@@ -4,13 +4,14 @@ import { createEventLog } from '../pi-adapter/event-log.mjs';
 import { connectorState, operationJournal, ID, UUID } from './state.mjs';
 import { createProjection, dialogs, message } from './projection.mjs';
 import { createReactions } from './reactions.mjs';
+import { noMcpTools } from './mcp-config.mjs';
 
 export const FEATURES = ['working-directory-v1', 'turn-control-v1', 'generation-control-v1', 'standalone-chats', 'reactions-v1', 'idempotent-stream-create', 'session-bindings-v1', 'dialog-answer-v1', 'work-list-v1', 'work-step-v1'];
 const deny = () => { throw Error('Hermes request refused'); };
 const bounded = value => { if (Buffer.byteLength(JSON.stringify(value)) > 220000) throw Error('Hermes response exceeds relay budget'); return value; };
 export const contains = (root, candidate) => { const relative = path.relative(root, candidate); return relative === '' || !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep); };
 
-export async function createHermesService({ gateway, directory, roots, sharedSessions = [] }) {
+export async function createHermesService({ gateway, directory, roots, sharedSessions = [], mcpTools = noMcpTools }) {
  if (!Array.isArray(roots) || !roots.length || roots.some(root => !path.isAbsolute(root)) || sharedSessions.some(id => !ID.test(id))) throw Error('Explicit Hermes roots and valid session IDs required');
  const allowedRoots = await Promise.all(roots.map(root => realpath(root)));
  for (const root of allowedRoots) if (!(await stat(root)).isDirectory()) throw Error('Hermes root must be a directory');
@@ -163,7 +164,11 @@ export async function createHermesService({ gateway, directory, roots, sharedSes
    return bounded(result);
   }
   if (input.action === 'work-step') { if (typeof input.callId !== 'string' || input.callId.length > 80) deny(); await attach(id); return projection.step(id, input.callId); }
-  if (input.action === 'dashboard-tools' && input.op === 'list') return { tools: [] };
+  if (input.action === 'dashboard-tools') {
+   if (input.op === 'list') return { tools: (await mcpTools.list()).map(({ name, kind, description }) => ({ name, kind, ...(description ? { description } : {}) })) };
+   if (input.op !== 'call' || typeof input.tool !== 'string') deny();
+   return { result: await mcpTools.call(input.tool, input.args ?? {}, { readOnly: input.readOnly === true }) };
+  }
   if (input.action === 'submission-status') {
    const entry = await journal.lookup(input.id); if (!entry?.complete) return { status: 'unknown' };
    const intent = JSON.parse(entry.fingerprint);
@@ -206,6 +211,6 @@ export async function createHermesService({ gateway, directory, roots, sharedSes
  return {
   features: FEATURES, log, projection,
   async dispatch(capability, input, operationId) { await profileValidation; if (validatedProfile !== gateway.profileId) throw Error('Hermes profile not validated'); return bounded(await dispatch(capability, input, operationId)); },
-  async stop() { stopped = true; await reactions.stop(); gateway.off('event', onEvent); gateway.off('ready', ready); gateway.off('disconnected', disconnected); await gateway.stop(); },
+  async stop() { stopped = true; await mcpTools.stop(); await reactions.stop(); gateway.off('event', onEvent); gateway.off('ready', ready); gateway.off('disconnected', disconnected); await gateway.stop(); },
  };
 }
