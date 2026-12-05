@@ -47,8 +47,9 @@ export async function runBroker(directory, key, options) {
      if (owner.busy || state.isStreaming || state.isCompacting || state.pendingMessageCount) throw Error('PI busy: release refused');
      await owner.close(); return;
     }
+    else if (frame.type === 'compact') data = await owner.startCompaction(frame.data);
     else if (frame.type === 'dialog') data = owner.respondToDialog(frame.dialog, frame.answer);
-    else if (['get_state', 'get_entries', 'get_available_models', 'set_model', 'set_thinking_level', 'set_session_name', 'fork', 'prompt', 'abort'].includes(frame.type)) data = await owner.command(frame.type, frame.data);
+    else if (['get_state', 'get_entries', 'get_commands', 'get_available_models', 'set_model', 'set_thinking_level', 'set_session_name', 'fork', 'prompt', 'abort'].includes(frame.type)) data = await owner.command(frame.type, frame.data);
     else throw Error('Unsupported broker command');
     if (frame.type === 'fork') {
      await owner.ready();

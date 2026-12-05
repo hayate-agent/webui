@@ -229,6 +229,17 @@
     .workspace-split:has(.dashboard-stage:not([hidden]):not(.is-collapsed)) .ui-composer-host { padding-left: 16px; padding-right: 16px; }
   }
   .dashboard-stage-body > .body { margin: 0; }
+  .agent-app { margin: 8px 0; }
+  .agent-app-frame { display: block; width: 100%; height: 160px; border: 0; background: transparent; color-scheme: normal; }
+  .agent-app-card { display: grid; gap: 10px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
+  .agent-app-card-text { margin: 0; font-size: 13px; color: var(--muted); }
+  .agent-app-card-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+  .agent-app-card-actions button { min-height: 32px; padding: 0 12px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
+  .agent-app-card-actions button:hover { background: var(--user); }
+  .agent-app-card-actions .agent-app-primary { background: var(--accent); border-color: var(--accent); color: var(--bg); }
+  .agent-app-error { padding: 10px 12px; border: 1px solid var(--danger); border-radius: 10px; color: var(--danger); font-size: 13px; white-space: pre-wrap; }
+  .agent-app-loading { margin: 0; padding: 12px; font-size: 13px; color: var(--muted); }
+  .agent-app-code { margin-top: 8px; }
   .dashboard-chip { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 8px 0; padding: 8px 12px; border: 1px dashed var(--line); border-radius: 12px; font-size: 13px; color: var(--muted); }
 }
 

@@ -3,6 +3,16 @@ import assert from 'node:assert/strict';
 import { createEventLog, createPiEventNormalizer, MAX_EVENT_BYTES } from '../pi-adapter/event-log.mjs';
 import { createStreamState } from '../dashboard/public/stream-state.js';
 
+test('maintenance status reaches the browser once without a fake chat message or mutation', () => {
+ const seen = []; const log = createEventLog();
+ const state = createStreamState({ fetchChanges: async () => ({ events: [] }), reload: async () => {}, onMaintenance: data => seen.push(data) });
+ state.reset('s', { messages: [], stream: log.head('s') });
+ const event = log.append('s', 'maintenance.status', { operation: 'compact', status: 'failed', reason: 'provider-refused' });
+ state.receive(event); state.receive(event);
+ assert.deepEqual(seen, [{ operation: 'compact', status: 'failed', reason: 'provider-refused' }]);
+ assert.deepEqual(state.view.messages, []);
+});
+
 const manualTimers = () => { const pending = new Set(); return { setTimeout(fn) { const t = { fn }; pending.add(t); return t; }, clearTimeout(t) { pending.delete(t); }, run() { for (const t of [...pending]) { pending.delete(t); t.fn(); } } }; };
 
 test('event log assigns contiguous per-session seq, bounds retention and repairs or resets gaps', () => {

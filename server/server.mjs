@@ -43,11 +43,32 @@ export async function createDashboard({ origin, upstream, piUpstream, host = '12
   const handle = async (req, res) => {
     res.setHeader('Cache-Control', 'no-store'); res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer'); res.setHeader('X-Frame-Options', 'DENY');
-    res.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' blob:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
+    res.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' blob:; frame-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
     const refuse = status => { res.writeHead(status); res.end(); };
     if (closing) return refuse(503);
     if (req.headers.host !== publicURL.host) return refuse(403);
     const url = new URL(req.url, publicURL);
+    // Agent apps (see docs/AGENT-APPS.md). Answered BEFORE the same-origin checks below: a frame with an opaque origin sends `Sec-Fetch-Site: cross-site`
+    // for its own scripts, and these are fixed public files (GET only, no cookie is ever needed or read).
+    // Agent apps: a page and its scripts for a SANDBOXED iframe. The frame has an opaque origin (no `allow-same-origin`),
+    // so it can neither read this page nor use the operator's session; that, not the CSP below, is the isolation. Its CSP is wide on purpose:
+    // an app may use any library and the internet. Scripts of an opaque origin load as CORS requests, hence the open CORS header on the static files.
+    if (req.method === 'GET' && (url.pathname === '/app-sandbox.html' || url.pathname.startsWith('/app-sandbox/'))) {
+      const isPage = url.pathname === '/app-sandbox.html', name = isPage ? 'app-sandbox.html' : url.pathname.slice('/app-sandbox/'.length);
+      if (!isPage && !/^[A-Za-z0-9._-]{1,80}\.js$/.test(name)) return refuse(404);
+      try {
+        const full = isPage ? path.join(assets, name) : path.join(assets, 'app-sandbox', name);
+        const bytes = await readFile(full); const info = await stat(full);
+        if (isPage) {
+          res.removeHeader('X-Frame-Options');
+          res.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self' blob: 'unsafe-inline' 'unsafe-eval' https:; style-src 'self' 'unsafe-inline' https:; img-src 'self' data: blob: https:; font-src 'self' data: https:; media-src data: blob: https:; connect-src https: wss: data: blob:; worker-src blob:; frame-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'");
+        } else res.setHeader('Access-Control-Allow-Origin', '*');
+        const type = isPage ? 'text/html' : 'text/javascript'; const encoding = bytes.length > 1024 ? accepted(req) : undefined;
+        const headers = { 'Content-Type': `${type}; charset=utf-8`, Vary: 'Accept-Encoding' };
+        if (!encoding) { res.writeHead(200, headers); return res.end(bytes); }
+        res.writeHead(200, { ...headers, 'Content-Encoding': encoding }); return res.end(encoded(`${full}|${info.mtimeMs}|${info.size}`, bytes, encoding));
+      } catch { return refuse(404); }
+    }
     const device = ['/api/browser/v1/pairings/claim', '/api/browser/v1/tickets'].includes(url.pathname);
     const extensionOrigin = !req.headers.origin || /^(chrome-extension|moz-extension):\/\/[a-z0-9-]+$/i.test(req.headers.origin);
     if (device) {

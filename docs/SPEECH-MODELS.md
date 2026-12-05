@@ -36,7 +36,7 @@ hardware/datasets are not directly comparable.
 | --- | --- | --- | --- |
 | Whisper `base` / `small`, faster-whisper int8 | Multilingual; 74M / 244M | MIT | **Working fallback today.** Existing managed worker supports these two pinned models; private Speaches service supports compatible Whisper models. Base is small but failed our mixed-language smoke test. Never choose `.en` for DE/EN. |
 | **NVIDIA Parakeet TDT 0.6B v3**, ONNX int8 | 25 European languages including DE/EN; 600M; automatic language identification | CC-BY-4.0 (retain attribution and identify conversions) | **First alternative CPU-companion candidate.** Upstream NeMo/Transformers plus CPU paths in sherpa-onnx and onnx-asr. ONNX can avoid shipping the full NeMo/CUDA stack. v2 is English-only, so the exact **v3** matters. [Local CPU screening](SPEECH-EVALUATION.md) improved DE→EN but omitted an English prefix in a mid-sentence switch; **not qualified as default**. |
-| **Qwen3-ASR 0.6B**, optional 1.7B | 30 languages incl DE/EN plus 22 Chinese dialects; automatic language identification | Apache-2.0 | **Second multilingual candidate.** Transformers and vLLM; upstream streaming currently uses vLLM. GPU serving is a natural option; measure a CPU/quantized path separately. Neither parameter count nor upstream high-concurrency throughput establishes small-host latency. |
+| **Qwen3-ASR 0.6B**, optional 1.7B | 30 languages incl DE/EN plus 22 Chinese dialects; automatic language identification | Apache-2.0 | **Second multilingual candidate.** Transformers and vLLM; upstream streaming currently uses vLLM. GPU serving is a natural option. [CPU/int8 screening with sherpa-onnx](SPEECH-EVALUATION.md#qwen3-asr-06b-cpu-follow-up) retained more mixed content but translated/paraphrased a German suffix; **not qualified as a verbatim DE/EN default**. This finding is conversion/runtime-specific. Neither parameter count nor upstream throughput establishes small-host latency. |
 | Moonshine Voice streaming Tiny / Small | Current **separate language models** for German and English; 34M / 123M | Current streaming models MIT; older non-English non-streaming models may be Community/noncommercial | Attractive low-resource/edge/streaming option, but two language checkpoints are **not one proven auto-switching model**. Would need routing or a verified multilingual checkpoint. Do not select as DE/EN code-switching default on language support alone. |
 | Whisper `large-v3-turbo` | Multilingual; 809M | MIT | Quality-oriented Whisper alternative for a stronger private inference host. Not in the managed two-model downloader. OpenAI's original-runtime table lists ~6GB VRAM; that is not an int8 CPU RSS measurement. |
 | NVIDIA Canary 1B v2 | 25 languages incl DE/EN; ~1B | CC-BY-4.0 | ASR plus translation; upstream examples use source/target language controls. Heavier than Parakeet and requires care not to translate. Candidate for dedicated inference, not the first lightweight default. |
@@ -81,11 +81,13 @@ profile, but must retain:
   restart/cache checks and clear missing-model/error behavior;
 - no silent cloud fallback and no automatic resend of recordings on failure.
 
-**Provisional recommendation:** continue qualifying Parakeet v3 int8 ONNX for an
-optional CPU profile, compare Qwen3-ASR 0.6B on the same recordings, retain the
-current Whisper path as fallback. The [first CPU screening](SPEECH-EVALUATION.md)
-found both promising results and a **whole-prefix omission**, so Parakeet has
-not earned default status. Do **not** migrate the production model merely
+**Recommendation after CPU screening:** retain the current working Whisper path
+with automatic language and explicit mixed-language limitations; do not silently
+promote either alternative. [Measured screening](SPEECH-EVALUATION.md) found a
+**whole-prefix omission** in Parakeet and **unwanted translation/paraphrase** in
+the Qwen3-ASR ONNX conversion. Neither has earned default status. Validate natural
+operator speech, official-backend/export parity and target Linux behavior before
+shipping a new optional profile. Do **not** migrate the production model merely
 on the basis of this research. A small optional model can be preconfigured only
 after the gates below pass; "bundled" must say whether weights are embedded,
 prefetched or downloaded on enablement.

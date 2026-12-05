@@ -12,8 +12,8 @@ import { fileURLToPath } from 'node:url';
 
 export const SPEECH_PREFIX = '/api/webui/speech/v1';
 export const MAX_AUDIO = 20 * 1024 * 1024;
-export const LOCAL_MODELS = ['base', 'small'];
-const defaults = { revision: 0, enabled: false, provider: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'whisper-1', language: '', apiKey: '' };
+export const LOCAL_MODELS = ['large-v3-turbo', 'small', 'base'];
+const defaults = { revision: 0, enabled: false, provider: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'whisper-1', language: '', prompt: '', apiKey: '' };
 const fail = (status, message) => Object.assign(Error(message), { status });
 const blocked = new BlockList();
 for (const [ip, bits] of [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15], ['224.0.0.0', 4], ['240.0.0.0', 4]]) blocked.addSubnet(ip, bits, 'ipv4');
@@ -65,12 +65,13 @@ function clean(raw, previous) {
   if (!raw || typeof raw !== 'object' || raw.revision !== previous.revision) throw fail(409, 'Settings changed; reopen Speech input');
   if (typeof raw.enabled !== 'boolean' || !['openai', 'whispercpp', 'local'].includes(raw.provider)) throw fail(400, 'Invalid speech settings');
   const value = { revision: previous.revision + 1, enabled: raw.enabled, provider: raw.provider };
-  for (const [key, limit] of [['baseUrl', 2000], ['model', 200], ['language', 10]]) {
+  for (const [key, limit] of [['baseUrl', 2000], ['model', 200]]) {
     if (typeof raw[key] !== 'string' || raw[key].length > limit || /[\u0000-\u001f\u007f]/.test(raw[key])) throw fail(400, `Invalid ${key}`);
     value[key] = raw[key].trim();
   }
-  if (value.language && !/^[a-z]{2,3}(?:-[A-Za-z]{2,4})?$/.test(value.language)) throw fail(400, 'Invalid language code');
-  if (value.provider === 'local' && !LOCAL_MODELS.includes(value.model)) throw fail(400, 'Choose base or small for local speech');
+  // Compatibility with old clients/files: never retain or forward language constraints.
+  value.language = ''; value.prompt = '';
+  if (value.provider === 'local' && !LOCAL_MODELS.includes(value.model)) throw fail(400, 'Choose a supported local speech model');
   if (value.enabled && !value.model) throw fail(400, 'Choose a transcription model');
   if (raw.apiKey !== undefined && (typeof raw.apiKey !== 'string' || raw.apiKey.length > 4096 || /[\u0000-\u0020\u007f]/.test(raw.apiKey))) throw fail(400, 'Invalid API key');
   value.apiKey = raw.removeKey === true ? '' : raw.apiKey || previous.apiKey;
@@ -85,7 +86,7 @@ export function createSpeechService(options = speechFromEnvironment()) {
   const load = async () => {
     if (!config) {
       loading ??= (async () => {
-        try { config = { ...defaults, ...JSON.parse(await readFile(configFile, 'utf8')) }; }
+        try { config = { ...defaults, ...JSON.parse(await readFile(configFile, 'utf8')), language: '', prompt: '' }; }
         catch (error) { if (error.code !== 'ENOENT') throw fail(503, 'Speech settings cannot be read'); config = { ...defaults }; }
       })().finally(() => { loading = undefined; });
       await loading;
@@ -98,8 +99,8 @@ export function createSpeechService(options = speechFromEnvironment()) {
     return { ...publicConfig, apiKeyConfigured: !!apiKey, localAvailable: local, maxBytes: MAX_AUDIO, maxSeconds: 180,
       models: await Promise.all(LOCAL_MODELS.map(async id => ({ id, installed: await installed(id) }))), job };
   };
-  const worker = (action, model, input, signal, language = '') => new Promise((resolve, reject) => {
-    const child = spawn(python, [fileURLToPath(new URL('./speech-worker.py', import.meta.url)), action, path.join(directory, 'models'), model, ...(input ? [input, language] : [])],
+  const worker = (action, model, input, signal) => new Promise((resolve, reject) => {
+    const child = spawn(python, [fileURLToPath(new URL('./speech-worker.py', import.meta.url)), action, path.join(directory, 'models'), model, ...(input ? [input] : [])],
       { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, HF_HUB_DISABLE_TELEMETRY: '1' } });
     children.add(child); let output = '', done = false;
     const kill = () => child.kill('SIGKILL');
@@ -170,12 +171,11 @@ export function createSpeechService(options = speechFromEnvironment()) {
               if (!local || !await installed(c.model)) throw fail(409, 'Download the local model in Speech input settings first');
               temporary = path.join(directory, `audio-${randomUUID()}.${extension}`);
               await writeFile(temporary, bytes, { mode: 0o600 });
-              result = await worker('transcribe', c.model, temporary, controller.signal, c.language);
+              result = await worker('transcribe', c.model, temporary, controller.signal);
             } else {
               const { url: target, address } = await providerTarget(c, allowedOrigins);
               const form = new FormData(); form.append('file', new Blob([bytes], { type }), `recording.${extension}`);
               if (c.provider === 'openai') form.append('model', c.model);
-              if (c.language) form.append('language', c.language);
               if (c.provider === 'whispercpp') form.append('response_format', 'json');
               const encoded = new Request('http://localhost', { method: 'POST', body: form });
               const body = Buffer.from(await encoded.arrayBuffer());

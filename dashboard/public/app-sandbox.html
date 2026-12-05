@@ -1,0 +1,42 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent app</title>
+<style>
+  html, body { margin: 0; background: transparent; color: var(--text, #1d2521); font: 14px/1.45 system-ui, -apple-system, 'Segoe UI', sans-serif; }
+  #root { padding: 2px; }
+</style>
+<style type="text/tailwindcss">
+  @theme inline {
+    --color-primary: var(--accent);
+    --color-primary-foreground: var(--bg);
+    --color-background: var(--bg);
+    --color-foreground: var(--text);
+    --color-secondary: var(--panel);
+    --color-secondary-foreground: var(--text);
+    --color-accent: var(--user);
+    --color-accent-foreground: var(--text);
+    --color-input: var(--line);
+    --color-ring: var(--accent);
+    --color-destructive: var(--danger);
+    --color-destructive-foreground: var(--bg);
+    --color-card: var(--panel);
+    --color-card-foreground: var(--text);
+    --color-muted: var(--panel);
+    --color-muted-foreground: var(--muted);
+    --color-border: var(--line);
+    --color-popover: var(--bg);
+    --color-popover-foreground: var(--text);
+    --color-chart-1: var(--chart-1, #4e79a7); --color-chart-2: var(--chart-2, #f28e2b); --color-chart-3: var(--chart-3, #59a14f);
+    --color-chart-4: var(--chart-4, #e15759); --color-chart-5: var(--chart-5, #b07aa1);
+  }
+</style>
+<script src="/app-sandbox/tailwind.js"></script>
+</head>
+<body>
+<div id="root"></div>
+<script src="/app-sandbox/frame.js"></script>
+</body>
+</html>

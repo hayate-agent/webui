@@ -90,7 +90,7 @@ export async function createPiService({ directory, roots, port = 0, executable =
     if (event.type === 'message_end') { liveTexts.delete(sessionId); liveThinking.delete(sessionId); }
     if (event.type === 'agent_settled') { liveTexts.delete(sessionId); liveThinking.delete(sessionId); liveTools.delete(sessionId); }
     try { normalizer.handle(sessionId, event); } catch { /* Oversized/invalid native event never breaks the owner. */ }
-    if (['message_end', 'agent_settled', 'session_info_changed'].includes(event.type)) trackEntries(sessionId);
+    if (['message_end', 'agent_settled', 'session_info_changed', 'webui_compaction_end'].includes(event.type)) trackEntries(sessionId);
   };
   // Bounded last successful remote page per connected session. Never used for
   // mutations or as evidence that an owner is idle/available.
@@ -712,7 +712,15 @@ export async function createPiService({ directory, roots, port = 0, executable =
       }
       if (req.method !== 'POST' || !['prompt', 'abort'].includes(action)) return json(405, { error: 'Method refused' });
       if (action === 'prompt' && body.attachments !== undefined && (!Array.isArray(body.attachments) || body.attachments.length > 4 || body.attachments.some(item => !item || typeof item.id !== 'string'))) return json(400, { error: 'Invalid image attachments' });
-      if (action === 'prompt' && (typeof body.text !== 'string' || (!body.text.trim() && !body.attachments?.length) || body.text.length > 100000 || body.text.trimStart().startsWith('/') && body.text.trim() !== '/reload' || body.mode !== undefined && !['steer', 'followUp'].includes(body.mode))) return json(400, { error: 'Invalid prompt or delivery mode; use native controls for slash commands' });
+      if (action === 'prompt' && (typeof body.text !== 'string' || (!body.text.trim() && !body.attachments?.length) || body.text.length > 100000 || body.mode !== undefined && !['steer', 'followUp'].includes(body.mode))) return json(400, { error: 'Invalid prompt or delivery mode' });
+      if (action === 'prompt' && /^\/compact(?:\s|$)/.test(body.text.trim())) {
+        if (body.attachments?.length || body.mode !== undefined || body.text.trim().slice(8).trim().length > 4000) return json(400, { error: 'Compact requires an idle session, no attachments or delivery mode, and at most 4000 instruction characters', code: 'not-delivered' });
+        if (!worker) return json(409, { error: 'Compact currently requires an RPC-owned PI session', code: 'not-delivered' });
+        const customInstructions = body.text.trim().slice(8).trim();
+        const result = await worker.command('compact', customInstructions ? { customInstructions } : {});
+        worker.initialSnapshot = undefined;
+        return json(200, result);
+      }
       if (action === 'prompt' && body.text.trim() === '/reload' && body.attachments?.length) return json(400, { error: 'Reload cannot include images; remove or keep them for a normal message' });
       if (action === 'prompt' && body.text.trim() === '/reload') {
         if (worker) return json(409, { error: 'Reload currently requires a native TUI owner' });

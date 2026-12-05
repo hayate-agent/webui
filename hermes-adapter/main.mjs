@@ -11,6 +11,34 @@ import { HermesRunsHttp, readNativeKey } from './runs-http.mjs';
 import { createRunsService } from './runs-service.mjs';
 import { readPairingCode } from '../scripts/pairing-input.mjs';
 
+/**
+ * A freshly enabled native API only appears after the agent's own graceful gateway restart, which
+ * happens after the connector service was installed. Wait for it with a read-only capability probe
+ * instead of failing once: transport errors (gateway not listening yet) are retried with bounded
+ * backoff; an HTTP refusal (wrong key, missing route) is a real configuration error and fails.
+ * Nothing productive is sent before the probe succeeds, so retrying can never replay work.
+ */
+const abortable = (ms, signal) => new Promise((resolve, reject) => {
+ if (signal?.aborted) { reject(signal.reason ?? Error('Aborted')); return; }
+ const done = () => { clearTimeout(timer); reject(signal.reason ?? Error('Aborted')); };
+ const timer = setTimeout(() => { signal?.removeEventListener('abort', done); resolve(); }, ms);
+ signal?.addEventListener('abort', done, { once: true });
+});
+export async function waitForNativeApi(api, { signal, maxWaitMs = 2 * 60 * 60 * 1000, sleep = abortable, now = Date.now, log = message => console.log(message) } = {}) {
+ const started = now(); let delay = 2000, announced = false;
+ for (;;) {
+  if (signal?.aborted) throw signal.reason ?? Error('Aborted');
+  try { return await api.json('GET', '/v1/capabilities'); }
+  catch (error) {
+   if (error?.status !== undefined) throw error;
+   if (signal?.aborted) throw signal.reason ?? Error('Aborted');
+   if (now() - started >= maxWaitMs) throw Error('Native Hermes API did not become reachable; check that it is enabled and the gateway was restarted');
+   if (!announced) { log('Waiting for the native Hermes API (enabled after the gateway restart)...'); announced = true; }
+   await sleep(delay, signal); delay = Math.min(delay * 2, 30000);
+  }
+ }
+}
+
 export async function readConfig(file) {
  const config = JSON.parse(await readFile(file, 'utf8'));
  const keys = new Set(['endpoint', 'directory', 'roots', 'sharedSessions', 'executable', 'profile', 'startGateway', 'transport', 'nativeUrl', 'nativeKeyFile', 'allowInsecureNativeHost']);
@@ -28,7 +56,7 @@ export async function readConfig(file) {
   || config.startGateway !== undefined && typeof config.startGateway !== 'boolean') throw Error('Invalid Hermes connector settings');
  return config;
 }
-export async function main(args = process.argv.slice(2)) {
+export async function main(args = process.argv.slice(2), { signals = process } = {}) {
  const [command = 'start', configFile = path.join(homedir(), '.hermes', 'hayate-webui.json'), ...extra] = args;
  const codeStdin = command === 'pair' && extra.length === 1 && extra[0] === '--code-stdin';
  if (extra.length && !codeStdin || !['start', 'pair'].includes(command)) throw Error('Usage: hermes-adapter/main.mjs start|pair [absolute-config-file] [--code-stdin (pair only)]');
@@ -46,27 +74,39 @@ export async function main(args = process.argv.slice(2)) {
   }
   console.log('Hermes host enrolled. Approve it in the central dashboard before use.'); return;
  }
+ // Stop requests are honoured from the start: waiting for the native API can take long, and a
+ // service stop during it must release connector.lock instead of leaving a stale lock behind.
+ const startup = new AbortController(); const early = () => startup.abort(Error('Connector stopped during startup'));
+ signals.once('SIGINT', early); signals.once('SIGTERM', early);
+ const releaseEarly = () => { signals.off('SIGINT', early); signals.off('SIGTERM', early); };
  // One connector per state directory. A stale lock requires deliberate reconciliation, never takeover.
  const lockFile = path.join(config.directory, 'connector.lock'); let lock;
  try { lock = await open(lockFile, 'wx', 0o600); await lock.writeFile(String(process.pid)); }
- catch { throw Error('Hermes connector already owns this directory, or a stale lock needs reconciliation'); }
+ catch { releaseEarly(); throw Error('Hermes connector already owns this directory, or a stale lock needs reconciliation'); }
  let gateway, service, relay;
  const stop = async () => { await relay?.stop(); await service?.stop(); if (!service) await gateway?.stop(); await lock.close(); await unlink(lockFile).catch(() => {}); };
  try {
   if (config.transport === 'native-runs') {
    const api = new HermesRunsHttp({ url: config.nativeUrl, key: await readNativeKey(config.nativeKeyFile), allowInsecureHost: config.allowInsecureNativeHost });
    gateway = api;
-   service = await createRunsService({ api, ...config });
+   // A stop must also cut an in-flight probe (accepted but never answered), not wait for its timeout.
+   const cut = () => { void api.stop(); }; startup.signal.addEventListener('abort', cut, { once: true });
+   try {
+    await waitForNativeApi(api, { signal: startup.signal });
+    service = await createRunsService({ api, ...config });
+   } finally { startup.signal.removeEventListener('abort', cut); }
   } else {
    gateway = new HermesGateway({ attach: nativeAttach(config) });
    service = await createHermesService({ gateway, ...config });
    await gateway.start();
   }
   relay = await startHermesRelay({ endpoint: config.endpoint, stateFile, service });
- } catch (error) { await stop(); throw error; }
+ } catch (error) { releaseEarly(); await stop(); if (startup.signal.aborted) return { stop: async () => {} }; throw error; }
+ releaseEarly();
+ if (startup.signal.aborted) { await stop(); return { stop: async () => {} }; }
  let closing = false;
  const shutdown = () => { if (!closing) { closing = true; void stop().then(() => { process.exitCode = 0; }); } };
- process.once('SIGINT', shutdown); process.once('SIGTERM', shutdown);
+ signals.once('SIGINT', shutdown); signals.once('SIGTERM', shutdown);
  console.log('Hermes connector started; native gateway remains the execution owner.');
  return { stop };
 }

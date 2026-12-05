@@ -295,7 +295,7 @@ try {
       await route.fulfill({ status: 503, contentType: 'application/json', body: '{"error":"Temporary fixture outage"}' });
     } else await route.continue();
   });
-  const connection = page.getByRole('status').filter({ hasText: 'Connection interrupted' });
+  const connection = page.getByRole('img', { name: /^Agent disconnected/ });
   await connection.waitFor({ timeout: 12000 });
   assert.equal(await page.getByLabel('Next project step').inputValue(), 'Keep this unsent draft');
   assert.ok((await page.locator('.workspace-content').innerText()).includes('Remote fork only'), 'outage retains rendered history');

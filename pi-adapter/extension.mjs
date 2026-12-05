@@ -107,13 +107,19 @@ export default function piWebUIConnector(pi) {
             if (command === 'prompt' && typeof data.text === 'string' && (data.text.trim() || data.images?.length) && data.text.length <= 100000) {
               if (data.mode !== undefined && !['steer', 'followUp'].includes(data.mode)) throw Error('Invalid delivery mode');
               if ((!ctx.isIdle() || promptReserved) && !data.mode) throw Error('Busy: choose steer or followUp explicitly');
-              // Slash commands can replace the session or open terminal UI. Do not
-              // pretend they have ordinary model-message semantics.
-              if (data.text.trimStart().startsWith('/')) throw Error('Use native PI controls for slash commands');
+              // Native PI dispatches extension commands, skills and templates.
+              // The bridge must not reject input merely because it starts with /.
               const images = validatePromptImages(data.images);
               const content = images.length ? [...(data.text.trim() ? [{ type: 'text', text: data.text }] : []), ...images] : data.text;
               const previousReservation = promptReserved;
-              promptReserved = true;
+              // PI runs registered extension commands immediately, without a model
+              // turn or a completion event. sendUserMessage() is fire-and-forget:
+              // reserving here would stick forever for a read-only command. Let
+              // native isIdle() guard any actual agent work started by the handler.
+              // Skills/templates/unknown slash input still reserve like prompts.
+              const commandName = data.text.startsWith('/') ? data.text.slice(1).split(' ', 1)[0] : undefined;
+              const extensionCommand = commandName !== undefined && pi.getCommands?.().some(item => item.source === 'extension' && item.name === commandName);
+              if (!extensionCommand) promptReserved = true;
               try { pi.sendUserMessage(content, { ...(data.mode ? { deliverAs: data.mode } : {}), expandPromptTemplates: true }); }
               catch (error) { promptReserved = previousReservation; throw error; }
               return { accepted: true };
@@ -121,7 +127,7 @@ export default function piWebUIConnector(pi) {
             throw Error('Unsupported command');
           }).then(data => { if (socket === peer) send({ type: 'response', id: record.id, success: true, data }); }, error => {
             // WHY it was refused travels as one fixed word (never the message): the dashboard words it for the operator.
-            const reason = /^Busy:/.test(error?.message) ? 'busy' : /^Use native PI controls/.test(error?.message) ? 'slash-command' : /^Invalid delivery mode/.test(error?.message) ? 'invalid-mode' : 'rejected';
+            const reason = /^Busy:/.test(error?.message) ? 'busy' : /^Invalid delivery mode/.test(error?.message) ? 'invalid-mode' : 'rejected';
             if (socket === peer) send({ type: 'response', id: record.id, success: false, reason });
           });
         }

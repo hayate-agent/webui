@@ -6,22 +6,24 @@ import { stageButtonClass } from './ui/button-class.js';
 import { withDashboardContext } from './dashboard-context.js';
 import { iconAction } from './icon-action.js';
 import { dockIcon } from './dock.js';
+import { APP_LANG, APP_MARK, isAppSource, appSource } from './agent-app-marks.js';
 
 const MAX_VERSIONS = 200;
 export const isOpenUILang = lang => (lang ?? '').split(/\s/)[0] === 'openui';
+const isAppLang = lang => (lang ?? '').split(/\s/)[0] === APP_LANG;
 /** Every openui program of one message text, in order (also fences nested in lists or quotes, exactly as the chat renders them). */
 export function openuiSources(text, { completeOnly = false } = {}) {
   const sources = [];
-  if (typeof text !== 'string' || !text.includes('openui')) return sources;
+  if (typeof text !== 'string' || !(text.includes('openui') || text.includes(APP_LANG))) return sources;
   // `completeOnly` (a message still being written): only blocks whose closing fence has arrived, never a half-written program.
   const closed = token => {
     const lines = token.raw.replace(/\s+$/, '').split('\n'); const open = /^ {0,3}(`{3,}|~{3,})/.exec(lines[0]); const close = lines.length > 1 && /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(lines.at(-1));
     return Boolean(open && close && close[1][0] === open[1][0] && close[1].length >= open[1].length);
   };
-  marked.walkTokens(marked.lexer(text), token => { if (token.type === 'code' && isOpenUILang(token.lang) && token.text.trim() && (!completeOnly || closed(token))) sources.push(token.text); });
+  marked.walkTokens(marked.lexer(text), token => { if (token.type === 'code' && (isOpenUILang(token.lang) || isAppLang(token.lang)) && token.text.trim() && (!completeOnly || closed(token))) sources.push(isAppLang(token.lang) ? APP_MARK + token.text : token.text); });
   return sources;
 }
-const fenceOf = source => { const ticks = '`'.repeat(Math.max(3, ...[...source.matchAll(/`+/g)].map(match => match[0].length + 1))); return `${ticks}openui\n${source}\n${ticks}`; };
+const fenceOf = marked => { const source = appSource(marked); const ticks = '`'.repeat(Math.max(3, ...[...source.matchAll(/`+/g)].map(match => match[0].length + 1))); return `${ticks}${isAppSource(marked) ? APP_LANG : 'openui'}\n${source}\n${ticks}`; };
 
 export function dashboardChip(stage, source) {
   const chip = document.createElement('div'); chip.className = 'dashboard-chip';

@@ -1,6 +1,13 @@
 /* Main conversation surface. Applied after legacy and component styles. */
 body .workspace-screen>header{display:flex!important;flex-wrap:wrap;align-items:center;justify-content:space-between}
 .chat-heading-identity{flex:1 1 180px;min-width:0;max-width:100%}
+.agent-header-meta{display:flex;align-items:center;gap:8px;min-height:20px;min-width:0;color:var(--muted);font-size:11px;white-space:nowrap;overflow:hidden}
+body .agent-header-meta .workspace-context{margin:0;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.agent-connection-dot{display:inline-block;width:6px;height:6px;flex:0 0 6px;border-radius:50%;background:var(--muted);animation:none!important;transition:none!important}
+.agent-connection-dot[data-state="connected"]{background:var(--accent)}
+.agent-connection-dot[data-state="disconnected"]{background:var(--muted);outline:1px solid var(--muted);outline-offset:2px}
+.agent-connection-dot:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+.agent-lifecycle{min-width:0;overflow:hidden;text-overflow:ellipsis}
 body .chat-heading-identity h1{margin:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 body .chat-heading-identity .workspace-context{margin:5px 0 0;font-size:11px;color:var(--muted)}
 .chat-heading-controls{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex:0 1 auto;min-width:0;max-width:100%;margin-left:auto}

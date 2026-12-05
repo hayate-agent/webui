@@ -28,5 +28,15 @@ test('RPC owner reserves busy status before prompt response and refuses ambiguou
  const steer = owner.command('prompt', { message: 'explicit', streamingBehavior: 'steer' });
  child.stdout.write(JSON.stringify({ type: 'response', id: commands[1].id, success: true, data: { disposition: 'queued' } }) + '\n'); await steer;
  child.stdout.write('{"type":"agent_settled"}\n'); assert.equal(owner.busy, false);
+ for (const startsWork of [false, true]) {
+  const handled = owner.command('prompt', { message: '/status' });
+  const command = commands.at(-1);
+  if (startsWork) child.stdout.write('{"type":"agent_start"}\n');
+  child.stdout.write(JSON.stringify({ type: 'response', id: command.id, success: true, data: { disposition: 'handled' } }) + '\n');
+  await handled;
+  assert.equal(owner.busy, startsWork, 'handled commands release their reservation without clearing an actual run');
+  assert.equal(owner.promptReservation, undefined);
+  if (startsWork) child.stdout.write('{"type":"agent_settled"}\n');
+ }
  owner.fail();
 });

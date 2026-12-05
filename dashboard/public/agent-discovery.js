@@ -24,10 +24,11 @@ export function keepKnown(previous, snapshot) {
   const features = Array.isArray(snapshot?.features) && snapshot.features.length ? snapshot.features : previous?.features ?? snapshot?.features;
   // A list that could not be read is not an empty list: the chats and projects known so far stay in the sidebar.
   const kept = { ...snapshot, ...(snapshot?.streamsFailed && previous?.streams ? { streams: previous.streams } : {}), ...(snapshot?.projectsFailed && previous?.projects ? { projects: previous.projects } : {}) };
+  if (!kept.lifecycle && previous?.lifecycle) kept.lifecycle = previous.lifecycle;
   return features === undefined ? kept : { ...kept, features };
 }
 
 // A snapshot for an agent that did not answer: keep the lists and features known so far, mark it unavailable.
 export function failedSnapshot(previous) {
-  return { projects: previous?.projects ?? [], streams: previous?.streams ?? [], ...(previous?.features ? { features: previous.features } : {}), unavailable: true };
+  return { projects: previous?.projects ?? [], streams: previous?.streams ?? [], ...(previous?.features ? { features: previous.features } : {}), ...(previous?.lifecycle ? { lifecycle: previous.lifecycle } : {}), unavailable: true };
 }

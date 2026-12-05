@@ -11,6 +11,7 @@ import shutil
 import sys
 
 MODELS = {
+    "large-v3-turbo": ("deepdml/faster-whisper-large-v3-turbo-ct2", "4df90f75321148c3a29a9e2351b7ddf8f5b115a8"),
     "base": ("Systran/faster-whisper-base", "ebe41f70d5b6dfa9166e2c581c45c9c0cfc57b66"),
     "small": ("Systran/faster-whisper-small", "536b0662742c02347bc0e980a01041f333bce120"),
 }
@@ -27,8 +28,9 @@ def main():
         if (target / ".ready").is_file():
             print(json.dumps({"ready": True}))
             return
-        if shutil.disk_usage(root).free < 2 * 1024**3:
-            raise RuntimeError("At least 2 GiB free disk space required")
+        required_gib = 4 if model == "large-v3-turbo" else 2
+        if shutil.disk_usage(root).free < required_gib * 1024**3:
+            raise RuntimeError(f"At least {required_gib} GiB free disk space required")
         stage = root / (model + ".part")
         shutil.rmtree(stage, ignore_errors=True)
         snapshot_download(repo_id=repo, revision=revision, local_dir=str(stage),
@@ -77,8 +79,7 @@ def main():
             return
         engine = WhisperModel(str(target), device="cpu", compute_type="int8", local_files_only=True,
                               cpu_threads=min(os.cpu_count() or 2, 4))
-        language = sys.argv[5] if len(sys.argv) > 5 and sys.argv[5] else None
-        segments, _ = engine.transcribe(np.concatenate(parts), language=language, vad_filter=True)
+        segments, _ = engine.transcribe(np.concatenate(parts), language=None, task="transcribe", vad_filter=True)
         print(json.dumps({"text": " ".join(segment.text.strip() for segment in segments)}, ensure_ascii=False))
     else:
         raise ValueError("Unknown action")

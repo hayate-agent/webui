@@ -23,7 +23,7 @@ export function openSpeechSettings(notice = () => {}) {
       const provider = select('Provider', [['openai', 'OpenAI-kompatibel (lokal / remote)'], ['whispercpp', 'whisper.cpp Server'], ['local', 'Lokales CPU-Modell (verwaltet)']]); provider.value = value.provider;
       const base = field('API-Basis-URL'); base.value = value.baseUrl;
       const model = field('Modell'); model.value = value.model;
-      const language = select('Sprache', [['', 'Automatisch'], ['de', 'Deutsch'], ['en', 'English']]); language.value = value.language;
+      const modelHelp = document.createElement('p'); modelHelp.textContent = 'Die Spracherkennung übernimmt das gewählte Modell automatisch. Keine Sprachumschaltung oder Sprachvorgabe. Passt die Erkennung nicht, Modell oder Provider wechseln.'; form.append(modelHelp);
       const secret = field('API-Schlüssel (leer = unverändert)', 'password'); secret.autocomplete = 'new-password'; secret.placeholder = value.apiKeyConfigured ? 'Schlüssel gespeichert' : 'Optional';
       const remove = field('Gespeicherten Schlüssel entfernen', 'checkbox');
       const help = document.createElement('p'); help.className = 'hint'; form.append(help);
@@ -32,7 +32,7 @@ export function openSpeechSettings(notice = () => {}) {
       const local = document.createElement('section'); form.append(local);
       const title = document.createElement('h3'); title.textContent = 'Lokale Modelle'; local.append(title);
       const installInfo = document.createElement('p'); installInfo.textContent = value.localAvailable
-        ? 'CPU-Modelle: base (ca. 150 MB), small (ca. 500 MB). Mindestens 2 GiB freier Speicher. Erster Download benötigt Internet, danach offline nutzbar.'
+        ? 'CPU-Modelle: large-v3-turbo (ca. 1,6 GB), small (ca. 500 MB), base (ca. 150 MB). Turbo benötigt mindestens 4 GiB freien Speicher und ist auf CPU langsamer. Erster Download benötigt Internet, danach offline nutzbar.'
         : 'Optionaler lokaler Worker ist nicht aktiviert. Einrichtung: docs/SPEECH.md (Python-Laufzeit und HAYATE_SPEECH_LOCAL=1). Externe lokale Provider funktionieren auch ohne diesen Worker.'; local.append(installInfo);
       const progress = document.createElement('p'); progress.setAttribute('role', 'status'); local.append(progress);
       const buttons = [];
@@ -42,7 +42,7 @@ export function openSpeechSettings(notice = () => {}) {
         for (const b of buttons) b.disabled = !value.localAvailable || value.job?.state === 'downloading';
         cancel.disabled = value.job?.state !== 'downloading';
       };
-      for (const id of ['base', 'small']) action(`${id} herunterladen / auswählen`, async () => {
+      for (const { id } of value.models) action(`${id} herunterladen / auswählen`, async () => {
         await speechRequest('/models/download', { model: id }); provider.value = 'local'; model.value = id; mode();
         value = await speechRequest('/settings'); update();
       });
@@ -50,16 +50,16 @@ export function openSpeechSettings(notice = () => {}) {
       const mode = () => {
         const managed = provider.value === 'local';
         base.disabled = managed; secret.disabled = managed; remove.disabled = managed;
-        help.textContent = managed ? 'Lokales Modell: base oder small. Vor dem Aufnehmen herunterladen und Einstellungen speichern.'
+        help.textContent = managed ? 'Lokales Modell vor dem Aufnehmen herunterladen und Einstellungen speichern. large-v3-turbo bietet eine stärkere Alternative zu base; CPU-Transkription kann deutlich länger dauern.'
           : provider.value === 'whispercpp' ? 'Basis-URL ohne /inference. Der Server muss Browseraudio dekodieren können (z. B. whisper-server --convert).'
           : 'Basis-URL z. B. https://api.openai.com/v1. Private/HTTP-Provider müssen vom Deployment über HAYATE_SPEECH_ALLOWED_ORIGINS freigegeben sein.';
       };
-      provider.onchange = () => { if (provider.value === 'local') model.value = 'base'; mode(); }; mode(); update();
+      provider.onchange = () => { if (provider.value === 'local') model.value = 'large-v3-turbo'; mode(); }; mode(); update();
       form.onsubmit = async event => {
         event.preventDefault(); save.disabled = true; error.textContent = '';
         try {
           value = await speechRequest('/settings', { revision: value.revision, enabled: enabled.checked, provider: provider.value,
-            baseUrl: base.value, model: model.value, language: language.value, ...(secret.value ? { apiKey: secret.value } : {}), removeKey: remove.checked });
+            baseUrl: base.value, model: model.value, ...(secret.value ? { apiKey: secret.value } : {}), removeKey: remove.checked });
           secret.value = ''; remove.checked = false; secret.placeholder = value.apiKeyConfigured ? 'Schlüssel gespeichert' : 'Optional';
           error.textContent = 'Gespeichert. Mikrofonbutton am Chat verwenden, um die Transkription zu testen.';
           document.dispatchEvent(new Event('speech-settings-changed')); update();

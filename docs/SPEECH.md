@@ -25,12 +25,20 @@ stops the microphone. No automatic provider retry occurs.
 
 ## Language and model selection
 
-Use **Automatisch** for German/English switching; a fixed language is an explicit
-single-language override. Automatic detection does not guarantee accurate
-code-switching within a recording. See the [current model comparison and optional
-container deployment profiles](SPEECH-MODELS.md), including Parakeet v3 ONNX,
-Qwen3-ASR and small-model tradeoffs. The ordinary image remains model-free; new
-runtime families are not installed merely by entering their model name.
+Speak without changing a language setting. Language recognition is the chosen
+model's responsibility: the WebUI sends neither a language constraint nor a
+transcription prompt, and the managed worker uses automatic language detection
+with transcription (not translation). Legacy saved language/prompt values are
+ignored and cleared on the next save. There is no language selector.
+
+If recognition is not good enough, switch **model or provider**, not language.
+The managed catalog includes `large-v3-turbo`, `small` and `base`; compatible
+local/remote servers accept their own model IDs. `base` is a low-resource option,
+not a quality guarantee. Turbo requires more resources and can take tens of
+seconds on CPU. No model is guaranteed to recognize every language switch.
+The ordinary image remains model-free; new runtime families need a compatible
+inference service, not just a different model name. Historical model experiments
+in [SPEECH-EVALUATION.md](SPEECH-EVALUATION.md) are not product acceptance gates.
 
 ## External providers: local or remote
 
@@ -104,12 +112,14 @@ HAYATE_AGENT_URL=https://YOUR-EXISTING-API npm start
 ```
 
 Never commit that venv or the speech settings. Then open Speech input settings,
-choose **Lokales CPU-Modell**, download `base` or `small`, wait for `ready`, and
-save with that model. Both are multilingual; language can be set to German.
+choose **Lokales CPU-Modell**, download `large-v3-turbo`, `small` or `base`, wait
+for `ready`, and save with that model. Language detection stays automatic.
 
+- `large-v3-turbo`: roughly 1.6 GB weights, stronger recognition, higher CPU/RAM cost.
+  Pinned conversion `deepdml/faster-whisper-large-v3-turbo-ct2` (MIT).
 - `base`: roughly 150 MB model weights, lower CPU cost.
 - `small`: roughly 500 MB weights, potentially better accuracy, higher cost.
-- Require at least 2 GiB free disk before downloading. Disk cache and staging
+- Require at least 4 GiB free disk for turbo, 2 GiB for smaller models before downloading. Disk cache and staging
   can consume more than the weight size. RAM is separate; the example allows 4 GiB.
 - Downloads are pinned to specific reviewed Hugging Face commit IDs in
   `server/speech-worker.py`. LFS SHA-256 integrity is checked, and the complete
