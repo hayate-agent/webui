@@ -219,7 +219,8 @@ export async function startRelayClient({ stateFile, endpoint, adapterOrigin, Web
     // (read-only, with "Continue here") instead of vanishing. A choice made for the saved id itself wins.
     // Only for a session that ended RECENTLY: an old choice for the native id must not bring back every long-finished session (it stays
     // reachable through "Select PI sessions…", which chooses the saved id itself).
-    const recent = session => Date.now() - (session.updatedAt ?? session.mtime ?? 0) <= INHERIT_CHOICE_MS;
+    // A chat the gateway itself just released (to make room for a new one) is recent however old its file is.
+    const recent = session => Date.now() - Math.max(session.releasedAt ?? 0, session.updatedAt ?? session.mtime ?? 0) <= INHERIT_CHOICE_MS;
     const chosen = session => selected[session.id] ?? (session.nativeId ?? session.native ? (session.owner === 'disk' && !recent(session) ? undefined : selected[session.nativeId ?? session.native]) : undefined);
     for (const session of result.sessions) knownChats.set(session.id, { id: session.id, projectId: null, title: session.name, readOnly: session.owner === 'disk', features: session.features ?? [], cwd: session.cwd, ...(session.nativeId ? { native: session.nativeId } : {}) });
     for (const session of result.sessions) if (chosen(session)?.status !== 'active') knownChats.delete(session.id);

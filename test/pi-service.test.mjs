@@ -374,3 +374,93 @@ test('a session without a chosen folder starts in the home directory (inside the
   assert.equal((await post({})).status, 201); assert.deepEqual(started, [home]);
  } finally { await Promise.allSettled(services.map(service => service.stop())); for (const directory of dirs) await rm(directory, { recursive: true, force: true }); await rm(root, { recursive: true, force: true }); await rm(other, { recursive: true, force: true }); }
 });
+
+test('at the worker limit a new chat releases the longest-idle persisted chat instead of being refused; busy chats stay', async () => {
+ const directory = await mkdtemp(path.join(os.tmpdir(), 'pi-service-room-'));
+ let spawned = 0; const created = [];
+ class Fake extends EventEmitter {
+  constructor() { super(); this.id = `w-${++spawned}`; this.cwd = directory; this.busy = false; this.file = path.join(directory, `${this.id}.jsonl`); created.push(this); }
+  async ready() { return { sessionId: this.id }; } async snapshot() { return { entries: [], leafId: null, busy: false }; }
+  command(type) { return type === 'get_state' ? { model: { provider: 'p', id: 'm' }, thinkingLevel: 'high', sessionFile: this.file } : { models: [{ provider: 'p', id: 'm', reasoning: true }] }; }
+  async close() { this.closedByRelease = true; this.emit('exit'); }
+ }
+ const previous = process.env.PI_WEBUI_MAX_WORKERS; process.env.PI_WEBUI_MAX_WORKERS = '2';
+ const service = await createPiService({ directory: await mkdtemp(path.join(os.tmpdir(), 'pi-service-room-d-')), roots: [directory], makeRpc: () => new Fake() });
+ const origin = `http://127.0.0.1:${service.server.address().port}`;
+ const post = () => fetch(origin + '/api/pi/sessions', { method: 'POST', headers: { origin, 'content-type': 'application/json', 'x-hayate-webui': '1' }, body: JSON.stringify({ cwd: directory }) });
+ try {
+  assert.equal((await post()).status, 201); assert.equal((await post()).status, 201);
+  for (const worker of created) writeFileSync(worker.file, '{"type":"session"}\n');
+  created[0].busy = true;
+  assert.equal((await post()).status, 201, 'the idle chat is released, the new chat opens');
+  assert.equal(created[0].closedByRelease, undefined, 'the busy chat is untouched');
+  assert.equal(created[1].closedByRelease, true, 'the idle chat was released');
+  created[2].busy = true;
+  const refused = await post(); assert.equal(refused.status, 409, 'nothing idle left: refused with its own code');
+  assert.equal((await refused.json()).code, 'limit');
+ } finally { await service.stop(); if (previous === undefined) delete process.env.PI_WEBUI_MAX_WORKERS; else process.env.PI_WEBUI_MAX_WORKERS = previous; await rm(directory, { recursive: true, force: true }); }
+});
+
+test('concurrent new chats never exceed the worker limit while idle chats are being released', async () => {
+ const directory = await mkdtemp(path.join(os.tmpdir(), 'pi-service-conc-'));
+ let spawned = 0; const created = [];
+ class Fake extends EventEmitter {
+  constructor() { super(); this.id = `w-${++spawned}`; this.cwd = directory; this.busy = false; this.file = path.join(directory, `${this.id}.jsonl`); created.push(this); }
+  async ready() { return { sessionId: this.id }; } async snapshot() { return { entries: [], leafId: null, busy: false }; }
+  async command(type) { await new Promise(resolve => setTimeout(resolve, 20)); return type === 'get_state' ? { model: { provider: 'p', id: 'm' }, thinkingLevel: 'high', sessionFile: this.file } : { models: [{ provider: 'p', id: 'm', reasoning: true }] }; }
+  async close() { this.closedByRelease = true; this.emit('exit'); }
+ }
+ const previous = process.env.PI_WEBUI_MAX_WORKERS; process.env.PI_WEBUI_MAX_WORKERS = '3';
+ const service = await createPiService({ directory: await mkdtemp(path.join(os.tmpdir(), 'pi-service-conc-d-')), roots: [directory], makeRpc: () => new Fake() });
+ const origin = `http://127.0.0.1:${service.server.address().port}`;
+ const post = () => fetch(origin + '/api/pi/sessions', { method: 'POST', headers: { origin, 'content-type': 'application/json', 'x-hayate-webui': '1' }, body: JSON.stringify({ cwd: directory }) });
+ try {
+  for (let i = 0; i < 3; i++) assert.equal((await post()).status, 201);
+  for (const worker of created) writeFileSync(worker.file, '{"type":"session"}\n');
+  const statuses = (await Promise.all([post(), post(), post(), post(), post()])).map(response => response.status);
+  // three idle chats are released for three of the five; the other two find only unsaved fresh chats and are refused - never over the limit
+  assert.equal(statuses.filter(status => status === 201).length, 3, `released idle chats make room for exactly as many: ${statuses}`);
+  assert.equal(statuses.filter(status => status === 409).length, 2);
+  assert.equal(created.filter(worker => !worker.closedByRelease).length, 3, 'never more than the limit alive at once');
+ } finally { await service.stop(); if (previous === undefined) delete process.env.PI_WEBUI_MAX_WORKERS; else process.env.PI_WEBUI_MAX_WORKERS = previous; await rm(directory, { recursive: true, force: true }); }
+});
+
+test('the chat that rested longest is released first (own use clock), and a fork in progress pins its source against concurrent release', async () => {
+ const directory = await mkdtemp(path.join(os.tmpdir(), 'pi-service-order-'));
+ let spawned = 0; const created = []; let slowFork = false;
+ class Fake extends EventEmitter {
+  constructor(options) { super(); this.id = options.forkFrom ? `fork-${++spawned}` : `w-${++spawned}`; this.cwd = directory; this.busy = false; this.file = path.join(directory, `${this.id}.jsonl`); created.push(this); }
+  async ready() { return { sessionId: this.id, sessionFile: this.file }; } async snapshot() { return { entries: [], leafId: null, busy: false }; }
+  async command(type) {
+   if (type === 'fork') return { text: 'q', cancelled: false };
+   // the source's own state read is the slow step of the fork (it runs while the source is pinned)
+   if (type === 'get_state' && slowFork && this.id === 'w-1') await new Promise(resolve => setTimeout(resolve, 300));
+   return type === 'get_state' ? { model: { provider: 'p', id: 'm' }, thinkingLevel: 'high', sessionFile: this.file, isStreaming: false, pendingMessageCount: 0 } : { models: [{ provider: 'p', id: 'm', reasoning: true }] };
+  }
+  async close() { this.closedByRelease = true; this.emit('exit'); }
+ }
+ const previous = process.env.PI_WEBUI_MAX_WORKERS; process.env.PI_WEBUI_MAX_WORKERS = '3';
+ const service = await createPiService({ directory: await mkdtemp(path.join(os.tmpdir(), 'pi-service-order-d-')), roots: [directory], makeRpc: options => new Fake(options) });
+ const origin = `http://127.0.0.1:${service.server.address().port}`;
+ const post = (route = '/api/pi/sessions', body = { cwd: directory }) => fetch(origin + route, { method: 'POST', headers: { origin, 'content-type': 'application/json', 'x-hayate-webui': '1' }, body: JSON.stringify(body) });
+ const touch = id => fetch(origin + `/api/pi/sessions/${id}/snapshot`);
+ try {
+  for (let i = 0; i < 3; i++) assert.equal((await post()).status, 201);
+  for (const worker of created) writeFileSync(worker.file, '{"type":"session"}\n');
+  // w-1 was used LAST, w-2 longest ago: w-2 is released, not w-1
+  await touch('w-2'); await new Promise(resolve => setTimeout(resolve, 20)); await touch('w-3'); await new Promise(resolve => setTimeout(resolve, 20)); await touch('w-1');
+  assert.equal((await post()).status, 201);
+  assert.equal(created[1].closedByRelease, true, 'the longest-resting chat (w-2) was released');
+  assert.equal(created[0].closedByRelease, undefined, 'the most recently used chat stays');
+  // a slow fork of w-1
+  // alive: w-1 (fork source), w-3 (busy), the new chat (idle, persisted): the fork releases the new chat for its own slot
+  created[2].busy = true; created[0].busy = false; writeFileSync(created.at(-1).file, '{"type":"session"}\n');
+  slowFork = true;
+  const fork = post('/api/pi/sessions/w-1/fork', {});
+  await new Promise(resolve => setTimeout(resolve, 50));
+  // another chat is requested while the fork runs: the source of the fork must not be the one released
+  const other = await post(); assert.equal(other.status, 409, 'nothing else may be released: the fork source is pinned');
+  assert.equal(created[0].closedByRelease, undefined, 'the fork source was not released by the concurrent request');
+  slowFork = false; await fork;
+ } finally { await service.stop(); if (previous === undefined) delete process.env.PI_WEBUI_MAX_WORKERS; else process.env.PI_WEBUI_MAX_WORKERS = previous; await rm(directory, { recursive: true, force: true }); }
+});

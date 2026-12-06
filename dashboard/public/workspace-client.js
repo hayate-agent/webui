@@ -129,8 +129,8 @@ export async function mountWorkspace({ request, notice, markdown }) {
     if (redrawAfterDrag) { redrawAfterDrag = false; renderTree(); }
   }
   document.addEventListener('dragend', endDrag); document.addEventListener('drop', endDrag);
-  // Warm the page cache for chats that were not opened yet, so the first switch paints at once (the open chat still re-reads the
-  // authoritative page). Bounded: at most 2 reads in flight, each chat at most every 60 s, failures are ignored.
+  // Warm the page cache for the chat the pointer is on (hover/focus only: nothing is read in advance for chats nobody points at, so a
+  // weak line carries no speculative traffic). Bounded: at most 2 reads in flight, each chat at most every 60 s, failures are ignored.
   const prefetched = new Map(); let prefetching = 0;
   function prefetchRemote(agentId, streamId) {
     const key = `${agentId}:${streamId}`, now = Date.now();
@@ -177,7 +177,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
   }
   // Mutations: WebSocket command with opId + ack, POST fallback with the same
   // opId (one server ledger). Older backends keep the plain POST.
-  let commands;
+  let commands; const readsInFlight = new Map();
   const peerRequest = (agentId, capability, input) => {
     // These are status reads (creation is independently idempotent by key).
     // Do not fill the command replay ledger with fresh opIds while polling.
@@ -186,7 +186,13 @@ export async function mountWorkspace({ request, notice, markdown }) {
 
       || capability === 'projects' && input.action === 'catalog' && ['providers', 'organizations', 'repositories'].includes(input.operation)
       || input.action === 'dashboard-tools' && (input.op === 'list' || input.op === 'call' && input.readOnly === true);
-    if (read && capabilities['browser-live-v1'] === 1) return request(`/api/workspace/agents/${agentId}/read?${new URLSearchParams({ capability, input: JSON.stringify(input) })}`);
+    if (read && capabilities['browser-live-v1'] === 1) {
+      // The same read asked twice at the same time (hover prefetch + click, panel + view) is ONE request; each caller gets its own copy.
+      const url = `/api/workspace/agents/${agentId}/read?${new URLSearchParams({ capability, input: JSON.stringify(input) })}`;
+      let shared = readsInFlight.get(url);
+      if (!shared) { shared = request(url); readsInFlight.set(url, shared); const done = () => { if (readsInFlight.get(url) === shared) readsInFlight.delete(url); }; shared.then(done, done); }
+      return shared.then(value => value && typeof value === 'object' ? structuredClone(value) : value);
+    }
     if (capabilities['browser-commands-v1'] === 1) {
       commands ??= createCommandChannel({ serverOffsetMs, transport: { command: () => false }, post: frame => request(`/api/workspace/agents/${frame.agentId}/request`, { opId: frame.opId, capability: frame.capability, input: frame.input }) });
       return commands.run({ agentId, capability, input });
@@ -504,7 +510,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
   async function showWorkspace(value) {
     visible = value; legacyMain.hidden = visible; panel.hidden = !visible; tree.hidden = !visible; $('chats').hidden = visible;
     if (visible) { await refresh(); beginEvents(); }
-    else { events?.close(); clearTimeout(eventsRetry); agentPicker.value = 'local'; }
+    else { events?.close(); clearTimeout(eventsRetry); clearTimeout(interruptedTimer); interruptedTimer = undefined; agentPicker.value = 'local'; }
   }
   $('new').textContent = '＋ New chat';
   $('new').onclick = run(async () => { management = false; navigationRevision++; newChatModels.clear(); folderDefaults.clear(); folderChoice = undefined; streamId = undefined; clearRemote(); projectId = undefined; browsingAgent = ownAgentId; peerState = agentSnapshots.get(ownAgentId); navigation.show({ kind: 'home' }); renderTree(); renderTargets(); renderDashboard(); beginEvents(); input.focus(); });
@@ -521,9 +527,12 @@ export async function mountWorkspace({ request, notice, markdown }) {
       await selectProject(route.id);
     }
   } });
-  let rediscoverTimer; const REDISCOVER_MS = 20000;
+  let rediscoverTimer, restoreRevision; const REDISCOVER_MS = 5000;
+  // A weak connection is normal (phone, train): an answer that did not come is asked again, quietly. The agents and chats known so far stay on screen.
+  const askAgainLater = () => { clearTimeout(rediscoverTimer); rediscoverTimer = setTimeout(() => { if (!document.hidden) void refreshAgents().catch(() => {}); else askAgainLater(); }, REDISCOVER_MS); };
   async function refreshAgents() {
-    agentRoster = capabilities['agent-hub'] === 1 ? (await request('/api/workspace/agents')).agents : [];
+    try { agentRoster = capabilities['agent-hub'] === 1 ? (await request('/api/workspace/agents')).agents : []; }
+    catch { askAgainLater(); return false; }
     if (unifiedLocal) agentRoster.unshift({ id: 'local', name: state.agent });
     agentPicker.setOptions([...(unifiedLocal ? [] : [{ value: 'local', label: capabilities['local-agent'] === false ? 'Choose an agent' : state.agent, disabled: capabilities['local-agent'] === false }]), ...agentRoster.map(agent => ({ value: agent.id, label: agent.name }))]);
     agentPicker.value = browsingAgent ?? 'local';
@@ -541,7 +550,10 @@ export async function mountWorkspace({ request, notice, markdown }) {
     renderTree();
     // An agent that did not answer (load, restart) is asked again, so its panels come back without a page reload.
     clearTimeout(rediscoverTimer);
-    if (agentRoster.some(agent => agentSnapshots.get(agent.id)?.unavailable || agentSnapshots.get(agent.id)?.incomplete)) rediscoverTimer = setTimeout(() => { if (!document.hidden) void refreshAgents().catch(() => {}); else rediscoverTimer = setTimeout(() => void refreshAgents().catch(() => {}), REDISCOVER_MS); }, REDISCOVER_MS);
+    if (agentRoster.some(agent => agentSnapshots.get(agent.id)?.unavailable || agentSnapshots.get(agent.id)?.incomplete)) askAgainLater();
+    // The address (agent, chat, project) could not be opened before the agent list was there: open it now, unless the user went elsewhere meanwhile.
+    if (restoreRevision !== undefined) { const pending = restoreRevision; restoreRevision = undefined; if (pending === navigationRevision) await run(() => navigation.restore())(); }
+    return true;
   }
   agentPicker.onchange = run(async () => {
     management = false; navigationRevision++;
@@ -550,10 +562,10 @@ export async function mountWorkspace({ request, notice, markdown }) {
     if (id === 'local' && !unifiedLocal) { browsingAgent = undefined; clearRemote(); navigation.show({ kind: 'home' }); render(); beginEvents(); return; }
     browsingAgent = id; clearRemote(); streamId = undefined; projectId = undefined; navigation.show({ kind: 'agent', agent: id });
     renderTree(); renderTargets(); headingText.textContent = 'New chat'; body.replaceChildren(node('p', 'Loading conversations…'));
-    try { await showAgentStreams(id); } catch (error) {
-      const agent = agentRoster.find(agent => agent.id === id);
-      if (agentPicker.options.some(option => option.value === id)) agentPicker.setOptionLabel(id, `${agent?.name ?? 'Agent'} · unavailable`);
-      body.replaceChildren(node('p', `${agent?.name ?? 'Agent'} is unavailable. No work was sent.`)); throw error;
+    // No error text for a slow answer: the conversations are asked for again until they arrive (or the user goes elsewhere).
+    const revision = navigationRevision;
+    for (let delay = 1000; revision === navigationRevision; delay = Math.min(delay * 2, 8000)) {
+      try { await showAgentStreams(id); return; } catch { await new Promise(resolve => setTimeout(resolve, delay)); }
     }
   });
   async function showAgentStreams(id) {
@@ -570,13 +582,13 @@ export async function mountWorkspace({ request, notice, markdown }) {
   }
   async function refresh() { state = await request('/api/workspace/state'); if (unifiedLocal && !remoteSelection && !browsingAgent) { browsingAgent = ownAgentId; peerState = agentSnapshots.get(ownAgentId); } render(); }
   async function change(kind, id, patch) { await request(`/api/workspace/${kind}/${id}`, patch); await refresh(); }
-  let eventsRetry, eventsDelay = 1000;
+  let eventsRetry, eventsDelay = 1000, interruptedTimer; const INTERRUPTED_AFTER_MS = 10000;
   function beginEvents() {
     events?.close(); clearTimeout(eventsRetry);
     const current = events = new EventSource(`/api/workspace/events${streamId ? `?stream=${encodeURIComponent(streamId)}` : ''}`);
     const interrupted = 'Workspace connection interrupted; reconnecting without resubmitting work.';
     const recovered = () => {
-      eventsDelay = 1000;
+      eventsDelay = 1000; clearTimeout(interruptedTimer); interruptedTimer = undefined;
       if (events === current && errorBox.textContent === interrupted) notice('');
     };
     current.onopen = recovered;
@@ -598,9 +610,11 @@ export async function mountWorkspace({ request, notice, markdown }) {
     // A browser reconnects by itself only after a stream that ended. An ANSWER it refuses (502/503 while the dashboard restarts,
     // 401, a proxy page) closes the EventSource for good (readyState CLOSED) and the notice would stay forever although everything
     // else works. So connect again ourselves, with growing pauses; the notice goes when the stream is back.
+    // A short gap (a slow or flapping mobile connection) is not shown: the notice appears only when the stream stays away.
     current.onerror = () => {
       if (!visible || events !== current) return;
-      notice(interrupted, { sticky: true });
+      // One timer for the whole outage: every failed attempt used to start it again, so a long outage never showed the notice.
+      interruptedTimer ??= setTimeout(() => { interruptedTimer = undefined; if (visible) notice(interrupted, { sticky: true }); }, INTERRUPTED_AFTER_MS);
       if (current.readyState === EventSource.CLOSED) { clearTimeout(eventsRetry); eventsRetry = setTimeout(() => { if (visible && events === current) beginEvents(); }, eventsDelay); eventsDelay = Math.min(eventsDelay * 2, 15000); }
     };
   }
@@ -704,17 +718,11 @@ export async function mountWorkspace({ request, notice, markdown }) {
       localStorage.setItem('workspace.agent-order', JSON.stringify([...shown, ...agentOrder().filter(id => !shown.includes(id))]));
       renderTree();
     };
-    if (source.unavailable) fragment.append(node('p', 'Unavailable', 'workspace-context'));
-    if (source.incomplete) fragment.append(node('p', 'Partial discovery: some projects or conversations could not be loaded.', 'workspace-context'));
     const projects = source.projects.filter(p => !isHidden('project', agentId, p.id) && !p.deleted && !p.archived && !(p.importSource === 'webui' && p.title === 'Existing chats' && !p.parentId && !Object.keys(p.settings ?? {}).length && !source.projects.some(child => child.parentId === p.id)));
     const query = $('search').value.toLocaleLowerCase();
     const streams = source.streams.filter(s => !s.deleted && !s.archived && !isHidden('chat', agentId, s.id) && !isHidden('project', agentId, s.projectId) && !source.projects.some(p => p.id === s.projectId && (p.deleted || p.archived)));
     const matches = stream => stream.title.toLocaleLowerCase().includes(query);
     const notPinned = stream => !isPinned(agentId, stream.id);
-    if (agentId) {
-      const recent = [...streams].sort((a, b) => (b.updatedAt ?? b.createdAt ?? 0) - (a.updatedAt ?? a.createdAt ?? 0)).slice(0, 4);
-      setTimeout(() => { for (const item of recent) prefetchRemote(agentId, item.id); }, 300);
-    }
     // A chat of THIS agent may be dropped into another project (or out of its project); the target under the pointer is outlined.
     const chatDropTarget = (element, projectId) => {
       element.ondragover = event => {
@@ -2244,8 +2252,10 @@ export async function mountWorkspace({ request, notice, markdown }) {
   })(); };
   input.onkeydown = event => { if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); composer.requestSubmit(); } };
   window.addEventListener('beforeunload', () => events?.close());
-  await refresh(); await showWorkspace(true); await refreshAgents();
+  await refresh(); await showWorkspace(true);
+  const rosterLoaded = await refreshAgents();
   if (unifiedLocal && browsingAgent === 'local') { peerState = agentSnapshots.get('local'); renderTargets(); renderDashboard(); }
   await run(() => navigation.restore())();
+  if (!rosterLoaded) restoreRevision = navigationRevision;
   return true;
 }

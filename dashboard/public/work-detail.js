@@ -1,6 +1,7 @@
 // Detail of ONE run of the Agents panel: the full goal, state, source, last update and EVERY step with its full text, state and model.
 // The side panel shows only the head and a few steps; this view is where the operator reads everything. Display only.
 import { statusIcon, STATE_TEXT, sourceName, runModel } from './work-panel.js';
+import { renderUnresolvedActions } from './work-unresolved-actions.js';
 
 const el = (tag, className, text) => { const node = document.createElement(tag); if (className) node.className = className; if (text !== undefined) node.textContent = text; return node; };
 const stamp = at => at ? new Date(at).toLocaleString([], { dateStyle: 'short', timeStyle: 'medium' }) : '';
@@ -19,6 +20,7 @@ export function renderWorkDetail(root, record, { loadStep } = {}) {
   if (record.updatedAt) head.append(el('span', 'work-detail-time', `updated ${stamp(record.updatedAt)}`));
   root.append(head);
   root.append(el('div', 'work-detail-goal', record.goal || sourceName(record.source)));
+  renderUnresolvedActions(root, record.unresolvedActions);
   const done = record.tasks.filter(task => task.state === 'completed').length;
   root.append(el('div', 'work-detail-heading', record.tasks.length ? `Steps · ${done}/${record.tasks.length + (record.hiddenTasks || 0)} done` : 'No steps recorded'));
   const list = el('ol', 'work-detail-steps');
