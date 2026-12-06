@@ -5,7 +5,7 @@ import { pickDirectory } from './dir-picker.js';
 import { canChooseDirectory, canControlTurn, canCreateDirectory, directoryRequest, makeDirectoryRequest, stopRequest, canBindSessions, sessionBindingRequest, dialogAnswerRequest, captureDeliveryIntent } from './agent-kind.js';
 import { createComposer } from './ui/composer.jsx';
 import { createMediaDrafts, uploadImageChunks } from './media-drafts.js';
-import { choiceToSend, modelOutcome, readBackOutcome, handoverMessage } from './new-chat-model.js';
+import { choiceToSend, modelOutcome, readBackOutcome, handoverMessage, awaitStartup, sidebarState } from '/startup-request.js';
 import { renderChatMessage, renderLiveThinking, renderLiveTool, tickElapsed } from './ui/message.jsx';
 import { setupMobileNavigation } from './mobile-nav.js';
 import { createSessionCard } from './ui/session-card.jsx';
@@ -179,6 +179,9 @@ export async function mountWorkspace({ request, notice, markdown }) {
   // opId (one server ledger). Older backends keep the plain POST.
   let commands;
   const peerRequest = (agentId, capability, input) => {
+    // These are status reads (creation is independently idempotent by key).
+    // Do not fill the command replay ledger with fresh opIds while polling.
+    if (input.action === 'new-chat-models' || input.action === 'create' && input.async === true) return request(`/api/workspace/agents/${agentId}/request`, { capability, input });
     const read = ['list', 'read', 'resolve', 'submission-status', 'fork-eligibility', 'changes', 'image-read', 'outline', 'around', 'work', 'work-step', 'models', 'directories', 'orders'].includes(input.action) || ['pi-chats', 'sessions'].includes(input.action) && ['list', 'preview'].includes(input.operation)
 
       || capability === 'projects' && input.action === 'catalog' && ['providers', 'organizations', 'repositories'].includes(input.operation)
@@ -189,6 +192,15 @@ export async function mountWorkspace({ request, notice, markdown }) {
       return commands.run({ agentId, capability, input });
     }
     return request(`/api/workspace/agents/${agentId}/request`, { capability, input });
+  };
+  const startupRequest = (agentId, input) => {
+    const features = agentSnapshots.get(agentId)?.features ?? agentRoster.find(agent => agent.id === agentId)?.features ?? [];
+    if (!features.includes('async-chat-create-v1')) return peerRequest(agentId, 'streams', input);
+    const revision = navigationRevision;
+    return awaitStartup(data => peerRequest(agentId, 'streams', data), { ...input, async: true }, {
+      current: () => navigationRevision === revision,
+      notify: message => { if (input.action === 'create') notice(message); },
+    }).then(result => { if (input.action === 'create' && errorBox.textContent.startsWith('PI is starting…')) notice(''); return result; });
   };
   const panel = node('section', undefined, 'workspace-screen'); panel.hidden = true;
   const heading = node('header'); const headingText = node('h1', 'New chat');
@@ -596,7 +608,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
   let treeRevealed = false;
   function renderTree() {
     if (drag) { redrawAfterDrag = true; return; }
-    const signature = JSON.stringify({ state, hiddenAgents: [...hiddenAgents], pinned: pinnedKeys(), agents: agentRoster, order: agentOrder(), snapshots: [...agentSnapshots], query: $('search').value, projectId, streamId, remoteSelection: remoteSelection && { agentId: remoteSelection.agentId, streamId: remoteSelection.streamId }, browsingAgent });
+    const signature = JSON.stringify({ state: sidebarState(state), hiddenAgents: [...hiddenAgents], pinned: pinnedKeys(), agents: agentRoster.map(({ id, name, features }) => ({ id, name, features })), order: agentOrder(), snapshots: [...agentSnapshots].map(([id, source]) => [id, sidebarState(source)]), query: $('search').value, projectId, streamId, remoteSelection: remoteSelection && { agentId: remoteSelection.agentId, streamId: remoteSelection.streamId }, browsingAgent });
     if (signature === treeSignature) return;
     treeSignature = signature;
     const scrollTop = tree.scrollTop, scrollLeft = tree.scrollLeft;
@@ -848,16 +860,22 @@ export async function mountWorkspace({ request, notice, markdown }) {
         const attempt = attempts.get(`remote:${projectId}:${agentId}:new`);
         const pending = retained ?? ((attempt?.cwd ?? '') === cwd ? attempt?.modelChoice : undefined);
         draft = { loading: true, current: pending && typeof pending === 'object' ? { ...pending } : {}, ...(pending && typeof pending === 'object' ? { selected: true, pendingChoice: pending } : {}) }; newChatModels.set(draftKey, draft);
-        peerRequest(agentId, 'streams', { action: 'new-chat-models', projectId: destination, ...(cwd ? { cwd } : {}) }).then(result => {
+        startupRequest(agentId, { action: 'new-chat-models', projectId: destination, ...(cwd ? { cwd } : {}) }).then(result => {
           draft.loading = false; draft.models = result.models ?? []; draft.current = draft.pendingChoice ?? result.current ?? {};
           if (browsingAgent === agentId && !remoteSelection) renderDashboard();
-        }).catch(() => { draft.loading = false; draft.error = true; if (browsingAgent === agentId && !remoteSelection) renderDashboard(); });
+        }).catch(error => {
+          draft.loading = false;
+          if (error.code === 'navigation-changed') {
+            if (newChatModels.get(draftKey) === draft) newChatModels.delete(draftKey);
+          } else draft.error = true;
+          if (browsingAgent === agentId && !remoteSelection) renderDashboard();
+        });
       }
       draft.refreshDefaults = async () => {
         if (draft.loading || draft.error || draft.selected || draft.refreshing) return;
         draft.refreshing = true;
         try {
-          const result = await peerRequest(agentId, 'streams', { action: 'new-chat-models', projectId: destination, ...(cwd ? { cwd } : {}) });
+          const result = await startupRequest(agentId, { action: 'new-chat-models', projectId: destination, ...(cwd ? { cwd } : {}) });
           if (newChatModels.get(draftKey) !== draft || draft.selected) return;
           draft.models = result.models ?? []; draft.current = result.current ?? {};
           if (browsingAgent === agentId && !remoteSelection && !streamId && !management) renderDashboard();
@@ -891,7 +909,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
           if (!attempt || (attempt.cwd ?? '') !== cwd) attempt = { creationKey: crypto.randomUUID(), cwd };
           else if (attempt.cwd === undefined) attempt.cwd = cwd;
           sessionStorage.setItem(key, JSON.stringify(attempt));
-          const stream = await peerRequest(agentId, 'streams', { action: 'create', projectId: destination, title: 'New chat', idempotencyKey: attempt.creationKey, ...(attempt.cwd ? { cwd: attempt.cwd } : {}) });
+          const stream = await startupRequest(agentId, { action: 'create', projectId: destination, title: 'New chat', idempotencyKey: attempt.creationKey, ...(attempt.cwd ? { cwd: attempt.cwd } : {}) });
           if (revision !== navigationRevision) return;
           await showAgentStreams(agentId);
           if (revision !== navigationRevision) return;
@@ -1285,7 +1303,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
     const key = JSON.stringify([agentId, selection.streamId, prompt]);
     const attempt = taskAttempts.get(key) ?? { creationKey: crypto.randomUUID(), messageId: crypto.randomUUID() };
     taskAttempts.set(key, attempt);
-    const stream = await peerRequest(agentId, 'streams', { action: 'create', projectId: sourceProject ?? null, title, idempotencyKey: attempt.creationKey, ...(cwd && canChooseDirectory(features) ? { cwd } : {}) });
+    const stream = await startupRequest(agentId, { action: 'create', projectId: sourceProject ?? null, title, idempotencyKey: attempt.creationKey, ...(cwd && canChooseDirectory(features) ? { cwd } : {}) });
     await peerRequest(agentId, 'messages', { action: 'send', streamId: stream.id, id: attempt.messageId, text: prompt });
     taskAttempts.delete(key);
     await showAgentStreams(agentId); await selectRemote(agentId, stream.id);
@@ -2088,7 +2106,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
             attempts.set(key, attempt);
           }
           if (attempt.modelChoice === undefined) { attempt.modelChoice = choice; sessionStorage.setItem('workspace.pending', JSON.stringify([...attempts])); }
-          const stream = await peerRequest(agentId, 'streams', { action: 'create', projectId: destination, title: typed.slice(0, 72), idempotencyKey: attempt.creationKey, ...(attempt.cwd ? { cwd: attempt.cwd } : {}) }); remoteId = stream.id;
+          const stream = await startupRequest(agentId, { action: 'create', projectId: destination, title: typed.slice(0, 72), idempotencyKey: attempt.creationKey, ...(attempt.cwd ? { cwd: attempt.cwd } : {}) }); remoteId = stream.id;
           if (attempt.modelChoice && attempt.modelApplied !== true) {
             const wanted = choiceToSend(attempt.modelChoice);
             // The created chat's own state is authoritative. An apply with an unknown outcome (lost answer, reload
