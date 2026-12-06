@@ -3,6 +3,7 @@ import { chatBindings } from './chat-bindings.mjs';
 import { createMcpTools } from './mcp-tools.mjs';
 import { readFile, writeFile, mkdir, chmod, lstat, rename } from 'node:fs/promises';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 export const INHERIT_CHOICE_MS = 3 * 24 * 60 * 60 * 1000;
 const capabilities = ['projects', 'streams', 'messages', 'activity'];
 // Read-only data a dashboard may query on a PI host. Adding a tool here is a security decision (docs/DASHBOARD-TOOLS.md).
@@ -122,17 +123,15 @@ export async function startRelayClient({ stateFile, endpoint, adapterOrigin, Web
  const dispatch = async frame => {
   if (!capabilities.includes(frame.capability) || !state.capabilities.includes(frame.capability)) throw Error('Scope refused');
   const input = frame.input;
-  // Projects and streams must agree: the streams snapshot replaces the roster's
-  // features, so advertising draft selection only on projects loses it again.
+  // Capability discovery must never launch a native preview runtime.
   const draftFeatures = async () => {
     let features = NEUTRAL_FEATURES;
     try {
       const advertised = await request('/api/pi/capabilities');
-      if (Array.isArray(advertised?.features) && advertised.features.includes('new-chat-model-v1')) features = [...features, 'new-chat-model-v1'];
+      if (Array.isArray(advertised?.features)) features = [...features, ...advertised.features.filter(feature => ['new-chat-model-v1', 'async-chat-create-v1'].includes(feature))];
     } catch (error) {
       if (error.status !== 404) throw error;
-      // A legacy adapter without discovery stays on session-model-v1.
-      // Never start a resource-dependent preview while listing its chats.
+      // Older adapters retain session-model-v1; do not probe by spawning PI.
     }
     return features;
   };
@@ -142,7 +141,7 @@ export async function startRelayClient({ stateFile, endpoint, adapterOrigin, Web
   }
   if (frame.capability === 'streams' && input.action === 'new-chat-models') {
     if (input.cwd !== undefined && typeof input.cwd !== 'string') throw Error('Invalid workspace');
-    return request('/api/pi/new-chat-models', input.cwd === undefined ? {} : { cwd: input.cwd });
+    return request('/api/pi/new-chat-models', { ...(input.cwd === undefined ? {} : { cwd: input.cwd }), ...(input.async === true ? { async: true } : {}) });
   }
   if (frame.capability === 'streams' && input.action === 'fork-eligibility') {
     if (!/^[A-Za-z0-9_-]+$/.test(input.streamId)) throw Error('Invalid source session');
@@ -201,10 +200,14 @@ export async function startRelayClient({ stateFile, endpoint, adapterOrigin, Web
       if (prior.result) { await bindings.set(prior.result.id, 'active'); return prior.result; }
       // Unfinished earlier attempt: the adapter answers the same key with the same session (or starts one).
     }
-    const created = await request('/api/pi/sessions', { cwd: input.cwd, idempotencyKey: input.idempotencyKey });
+    const created = await request('/api/pi/sessions', { cwd: input.cwd, idempotencyKey: input.idempotencyKey, ...(input.async === true ? { async: true } : {}) });
+    if (created.status && created.status !== 'ready') return { status: created.status, ...(created.code ? { code: created.code } : {}), retryAfterMs: created.retryAfterMs ?? 500 };
     const result = { id: created.id, title: input.title ?? 'PI conversation', projectId: null };
-    await writeFile(operation + '.tmp', JSON.stringify({ fingerprint, result }), { mode: 0o600 });
-    await rename(operation + '.tmp', operation);
+    // Parallel status callers may observe readiness together. Each publishes
+    // the same receipt through its own temporary file, never races one .tmp.
+    const temporary = operation + '.' + randomUUID() + '.tmp';
+    await writeFile(temporary, JSON.stringify({ fingerprint, result }), { mode: 0o600 });
+    await rename(temporary, operation);
     await bindings.set(created.id, 'active');
     return result;
   }
@@ -350,7 +353,7 @@ export async function startRelayClient({ stateFile, endpoint, adapterOrigin, Web
    if (!binary && frame?.type === 'features' && Array.isArray(frame.features)) { if (frame.features.includes('stream-delta-v1')) streaming = current; return; }
    try { if (binary || !UUID.test(frame.id) || frame.type !== 'request' || !frame.input || typeof frame.input !== 'object' || seen.has(frame.id) || seenReads.has(frame.id)) throw Error(); }
    catch { current.close(1008, 'Invalid request'); return; }
-   const readOnly = ['list', 'read', 'resolve', 'submission-status', 'fork-eligibility', 'changes', 'image-read', 'outline', 'around', 'work', 'work-step', 'models', 'directories'].includes(frame.input.action) || frame.input.action === 'pi-chats' && ['list', 'preview'].includes(frame.input.operation) || frame.input.action === 'pi' && frame.input.body === undefined
+   const readOnly = ['list', 'read', 'resolve', 'submission-status', 'fork-eligibility', 'changes', 'image-read', 'outline', 'around', 'work', 'work-step', 'models', 'directories', 'new-chat-models'].includes(frame.input.action) || frame.input.action === 'create' && frame.input.async === true || frame.input.action === 'pi-chats' && ['list', 'preview'].includes(frame.input.operation) || frame.input.action === 'pi' && frame.input.body === undefined
     // Dashboards poll: listing tools and calling a read tool must not fill the (non-evicting) mutation ledger.
     || frame.input.action === 'dashboard-tools' && (frame.input.op === 'list' || frame.input.op === 'call' && (DASHBOARD_TOOLS.some(tool => tool.name === frame.input.tool && tool.kind === 'read') || frame.input.readOnly === true));
    if (readOnly) {
@@ -375,7 +378,7 @@ export async function startRelayClient({ stateFile, endpoint, adapterOrigin, Web
       const category = error?.message === 'PI response too large' ? 'response-size' : error?.message === 'Local PI request refused' ? 'adapter-refused' : error?.name === 'TimeoutError' ? 'timeout' : 'dispatch-failed';
       console.error('PI relay request failed:', category, error?.status ?? '');
       // The reason travels with the refusal (a fixed word, never the message): "not found" is not "older connector".
-      const reason = category === 'adapter-refused' ? (error.code === 'limit' ? 'limit' : { 400: 'invalid', 403: 'forbidden', 404: 'not-found', 409: 'conflict', 413: 'too-large' }[error.status] ?? 'unavailable') : category === 'response-size' ? 'too-large' : category === 'timeout' ? 'timeout' : 'unavailable';
+      const reason = category === 'adapter-refused' ? (error.code === 'limit' ? 'limit' : { 400: 'invalid', 403: 'forbidden', 404: 'not-found', 409: 'conflict', 413: 'too-large', 502: 'unavailable', 503: 'unavailable', 504: 'timeout' }[error.status] ?? 'unavailable') : category === 'response-size' ? 'too-large' : category === 'timeout' ? 'timeout' : 'unavailable';
       response = { type: 'response', id: frame.id, ok: false, reason };
     }
     const text = JSON.stringify(response);

@@ -47,7 +47,7 @@ for (const changed of [false, true]) test(`unpersisted worker snapshot ${changed
   const created = await fetch(origin + '/api/pi/sessions', {method:'POST', headers:{origin, 'content-type':'application/json', 'x-hayate-webui':'1'}, body:JSON.stringify({cwd:dir})});
   assert.equal(created.status, 201);
   const result = await fetch(origin + '/api/pi/sessions/initial-worker/snapshot?view=remote');
-  assert.equal(result.status, changed ? 409 : 200);
+  assert.equal(result.status, changed ? 502 : 200, 'unavailable history is not a native state conflict');
   if (!changed) {
    const prompt = await fetch(origin + '/api/pi/sessions/initial-worker/prompt', {method:'POST', headers:{origin, 'content-type':'application/json', 'x-hayate-webui':'1'}, body:JSON.stringify({text:'isolated test'})});
    assert.equal(prompt.status, 200);

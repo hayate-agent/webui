@@ -42,6 +42,9 @@ test('relay advertises and forwards directory-specific ephemeral PI previews', a
   };
   const features = await request('projects', { action: 'list' }); assert.equal(features.ok, true); assert.ok(features.result.features.includes('new-chat-model-v1'));
   assert.equal(launches.length, 0, 'discovery does not launch a preview');
+  const streams = await request('streams', { action: 'list' });
+  assert.ok(streams.result.features.includes('new-chat-model-v1'));
+  assert.ok(streams.result.features.includes('async-chat-create-v1'));
   assert.equal((await request('streams', { action: 'new-chat-models', cwd: a })).ok, false);
   assert.ok((await request('projects', { action: 'resolve' })).result.features.includes('new-chat-model-v1'));
   failPreview = false;

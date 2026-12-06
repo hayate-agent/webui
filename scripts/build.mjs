@@ -18,7 +18,7 @@ await scan('dashboard/public/ui');
 const compiler = await compile(await readFile('dashboard/public/components.css', 'utf8'), { base: resolve('dashboard/public'), onDependency() {} });
 await writeFile('dist/public/components.css', compiler.build([...candidates]));
 // app.js must stay small: the dashboard bundle (OpenUI + zod) is loaded on demand from /dashboard.js.
-await build({ entryPoints: ['dashboard/public/app.js'], bundle: true, jsx: 'automatic', format: 'esm', minify: true, legalComments: 'external', outfile: 'dist/public/app.js', external: ['/dashboard.js', '/speech-request.js'] });
+await build({ entryPoints: ['dashboard/public/app.js'], bundle: true, jsx: 'automatic', format: 'esm', minify: true, legalComments: 'external', outfile: 'dist/public/app.js', external: ['/dashboard.js', '/speech-request.js', '/startup-request.js'] });
 await build({ entryPoints: ['dashboard/public/dashboard-entry.js'], bundle: true, jsx: 'automatic', format: 'esm', minify: true, outfile: 'dist/public/dashboard.js' });
 // The agent-app frame (docs/AGENT-APPS.md): its own bundle (React, recharts, lucide, sucrase, shadcn) loaded only inside the sandboxed iframe.
 await mkdir('dist/public/app-sandbox', { recursive: true });
@@ -27,6 +27,7 @@ await copyFile('node_modules/@tailwindcss/browser/dist/index.global.js', 'dist/p
 await copyFile('dashboard/public/app-sandbox.html', 'dist/public/app-sandbox.html');
 await copyFile('dashboard/public/index.html', 'dist/public/index.html');
 await copyFile('dashboard/public/speech-request.js', 'dist/public/speech-request.js');
+await build({ entryPoints: ['dashboard/public/startup-request.js'], bundle: true, format: 'esm', minify: true, outfile: 'dist/public/startup-request.js' });
 for (const icon of ['favicon.svg', 'favicon.ico', 'apple-touch-icon.png', 'icon-192.png', 'icon-512.png', 'manifest.webmanifest']) await copyFile('dashboard/public/' + icon, 'dist/public/' + icon);
 // The running version is read back from the served bundle, never from a manifest:
 // `<package version>+<short revision>`, identical for full/shallow/git-less builds.

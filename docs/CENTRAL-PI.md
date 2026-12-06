@@ -28,6 +28,30 @@ The central workspace lists the enrolled PI host and supports create/send/steer/
 
 This is distinct from the optional Local PI panel (SSE) and its older compatibility polling mode (1.5 seconds while visible). Do not use that compatibility interval to describe the normal central workspace. History pages, outlines and image access are bounded; the relay does not send an entire arbitrarily large session in one response.
 
+## New-chat startup and model defaults
+
+Hosts advertising `async-chat-create-v1` accept `streams/create` with `async: true`
+and the existing stable `idempotencyKey`. A short response reports `starting`
+(with `retryAfterMs`), `failed` (fixed `code`), `unavailable` (owner reconciliation),
+or the ready chat. Poll the **same creation payload and key**; only send the first
+message after readiness. A transport timeout is never proof that no owner exists.
+Definite capacity/startup failures can be retried explicitly with that same key;
+ambiguous owners remain reserved. Older frontends/hosts retain synchronous behavior.
+
+The same capability supports asynchronous `streams/new-chat-models`. Preview
+requests share one temporary runtime per configuration and a successful bounded
+cache (32 workspaces, at most five minutes). Settings, catalog and credential file
+metadata changes invalidate it without reading credential contents. Preview
+capacity is independent of persistent chats, and an unverified shutdown retains
+its reservation until native exit is verified. Extension-only edits may take up
+to the five-minute expiry to refresh the displayed defaults. The real chat's
+model state remains authoritative before sending a selected model's first message.
+
+Both the connector **and the served frontend bundle** must be updated for the
+asynchronous protocol. Updating local source does not update the central image.
+The local gateway can reconnect detached brokers without restarting their native
+PI processes; verify the connected session identities across a gateway restart.
+
 ## Native terminals
 
 Install the connector with `npm run pi:install-connector`. The generated `~/.pi/agent/extensions/hayate-webui.js` bundle reads `~/.pi/webui.json` and defaults to `~/.pi/webui-runtime`. New TUI processes register automatically. Already running processes require `/reload`; a separate process cannot silently inject code into them. After source updates, refresh the bundle with `npm run pi:install-connector -- --update` and reload at a safe idle boundary. The managed service still references its installation checkout; keep that location available.

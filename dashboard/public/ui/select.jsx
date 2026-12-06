@@ -10,7 +10,13 @@ export function createSelect({ label, options = [], value = '', className = '' }
   let state = { label, options: options.map(o => ({ ...o })), value: String(value), disabled: false };
   const listeners = new Set(), changeHandlers = new Set();
   const store = { subscribe: l => { listeners.add(l); return () => listeners.delete(l); }, get: () => state };
-  const set = patch => { state = { ...state, ...patch }; for (const l of listeners) l(); };
+  const sameOptions = (a, b) => a.length === b.length && a.every((option, i) => option.value === b[i].value && option.label === b[i].label && option.disabled === b[i].disabled);
+  const set = patch => {
+    // Streaming refreshes call setOptions/value/disabled even when unchanged.
+    // Do not schedule React work for these no-op imperative writes.
+    if (Object.entries(patch).every(([key, value]) => key === 'options' ? sameOptions(state.options, value) : state[key] === value)) return;
+    state = { ...state, ...patch }; for (const l of listeners) l();
+  };
   const element = document.createElement('div'); element.className = 'ui-select-host' + (className ? ' ' + className : '');
   const choose = next => {
     if (next === null || next === undefined || next === state.value) return;

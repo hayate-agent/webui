@@ -58,7 +58,7 @@ test('one dashboard routes Hayate and live PI to distinct fixed owners without l
   assert.equal(retained.messages[0].text, 'Retained history');
   assert.equal(retained.busy, undefined, 'cached state must never claim the owner is idle');
   assert.deepEqual(retained.liveTools, []);
-  assert.equal((await fetch(origin + '/api/pi/sessions/live?view=remote&before=unknown')).status, 409, 'cache never substitutes a different history cursor');
+  assert.equal((await fetch(origin + '/api/pi/sessions/live?view=remote&before=unknown')).status, 502, 'unavailable owner is not a state conflict; cache never substitutes a different history cursor');
  } finally { peer.destroy(); await dashboard.stop(); await pi.stop(); hayate.closeAllConnections(); await new Promise(resolve => hayate.close(resolve)); await rm(directory, { recursive: true, force: true }); }
 });
 

@@ -16,6 +16,7 @@ import { choices as modelChoices, currentChoice, checkChoice } from './model-cho
 import { historyPage, historyOutline, historyAround, fitMessage, imageChunk, imageSummaries, quiet } from './history-page.mjs';
 import { createEventLog, createPiEventNormalizer } from './event-log.mjs';
 import { createPiReactions } from './reactions.mjs';
+import { createModelPreviews } from './model-preview.mjs';
 
 export function projectEntries(entries, leafId) {
   const byId = new Map(entries.map(entry => [entry.id, entry]));
@@ -62,7 +63,7 @@ export async function createPiService({ directory, roots, port = 0, executable =
   const owners = await createOwnerServer(directory), workers = new Map(), streams = new Set();
   // Every PI chat is a live process (~270 MB). The limit is generous and can be changed per machine; reaching it is reported by name, never as a generic conflict.
   const MAX_WORKERS = Math.max(1, Number.parseInt(process.env.PI_WEBUI_MAX_WORKERS ?? '', 10) || 24);
-  let pendingCreations = 0, pendingPreviews = 0, stopping = false;
+  let pendingCreations = 0, stopping = false;
   const resuming = new Set(), reloading = new Set(), RESUME_QUIET_MS = 20000;
   const creations = new Map();
   const liveTexts = new Map(), names = new Map(), liveThinking = new Map(), liveTools = new Map();
@@ -277,6 +278,79 @@ export async function createPiService({ directory, roots, port = 0, executable =
       finally { state.running = false; if (state.again) { state.again = false; trackEntries(id); } }
     }, state.failures ? 1000 : 150);
   };
+  // Keep the native startup independent of the lifetime of an HTTP/relay call.
+  const previewChildren = new Set();
+  const previews = createModelPreviews({ makeRpc, children: previewChildren, load: async worker => {
+    const [available, state] = await Promise.all([worker.command('get_available_models', {}, 15000), worker.command('get_state', {}, 15000)]);
+    if (!Array.isArray(available?.models) || !state || !('model' in state) || !('thinkingLevel' in state)) throw Error('Unsupported PI RPC');
+    return { models: modelChoices(available.models), current: currentChoice(state.model, state.thinkingLevel) };
+  } });
+  const startupJobs = new Map();
+  const createSession = async (body, json) => {
+    // A retried creation (same idempotency key) returns the same worker instead of starting a second one.
+    const key = typeof body.idempotencyKey === 'string' && /^[0-9a-f-]{36}$/i.test(body.idempotencyKey) ? body.idempotencyKey : undefined;
+    const earlier = key ? creations.get(key) : undefined;
+    if (earlier) { try {
+      const id = await earlier;
+      if (workers.has(id)) {
+        if (workers.get(id).closed) return json(409, { error: 'PI startup/owner requires reconciliation', code: 'owner-unavailable' });
+        return json(200, { id: workers.get(id).id });
+      }
+    } catch { /* A failed attempt may be retried. */ } creations.delete(key); }
+    let settle, fail, retained = false;
+    if (key) {
+      // Creation identity is an ownership fence, not an LRU cache. Never evict
+      // a live, starting or ambiguous native writer to admit another request.
+      if (creations.size >= 256) return json(503, { error: 'Creation registry full', code: 'startup-capacity' });
+      const attempt = new Promise((resolve, reject) => { settle = id => { retained = true; resolve(id); }; fail = reject; });
+      attempt.catch(() => {}); creations.set(key, attempt);
+    }
+    if (children.size + pendingCreations >= MAX_WORKERS) { fail?.(Error('limit')); if (key) creations.delete(key); return json(409, { error: 'PI worker limit reached', code: 'limit' }); }
+    pendingCreations++;
+    let slotCounted = true;
+    try {
+    // No folder chosen: use the same configured or legacy default as the preview.
+    const wanted = typeof body.cwd === 'string' && body.cwd ? body.cwd : undefined;
+    if (body.cwd !== undefined && body.cwd !== '' && typeof body.cwd !== 'string') return json(400, { error: 'Invalid workspace' });
+    const cwd = await realpath(wanted ?? await defaultDirectory());
+    if (!allowed.some(root => cwd === root || !path.relative(root, cwd).startsWith('..') && !path.isAbsolute(path.relative(root, cwd)))) return json(403, { error: 'Workspace outside allowed roots' });
+    if (stopping) return json(503, { error: 'PI adapter shutting down' });
+    const worker = makeRpc({ cwd, executable, ...(key ? { creationKey: key } : {}) });
+    children.add(worker); worker.once('exit', () => children.delete(worker));
+    pendingCreations--; slotCounted = false;
+    let changedDuringCapture = false;
+    const noteCaptureEvent = () => { changedDuringCapture = true; };
+    worker.on('event', noteCaptureEvent);
+    try {
+      await worker.ready();
+      // Only new workers, before any client can issue a prompt. Never use
+      // a full RPC snapshot as a fallback for an existing/resumed session.
+      const initialSnapshot = await worker.snapshot();
+      if (!changedDuringCapture) worker.initialSnapshot = initialSnapshot;
+    } catch (error) {
+      if (worker.persistent && worker.mayOwnNative && !worker.nativeExited) {
+        workers.set(worker.id, worker); worker.closed = true; worker.scheduleReconnect();
+        // HTTP failure is not authority to delete an admitted creation.
+        settle?.(worker.id);
+        worker.on('event', event => {
+          for (const [oldId, current] of workers) if (current === worker && oldId !== worker.id) workers.delete(oldId);
+          workers.set(worker.id, worker);
+          if (key) creations.set(key, Promise.resolve(worker.id));
+          recordEvent({ sessionId: worker.id, event }); broadcast({ sessionId: worker.id, event });
+        });
+      } else if (worker.persistent && (!worker.mayOwnNative || worker.nativeExited)) {
+        children.delete(worker); workers.delete(worker.id);
+      } else await worker.close();
+      throw error;
+    }
+    finally { worker.off('event', noteCaptureEvent); }
+    if (!worker.id || workers.has(worker.id) || owners.list().some(owner => owner.id === worker.id)) { await worker.close(); throw Error('Duplicate PI owner'); }
+    workers.set(worker.id, worker);
+    worker.on('event', event => { worker.initialSnapshot = undefined; recordEvent({ sessionId: worker.id, event }); broadcast({ sessionId: worker.id, event }); });
+    worker.once('exit', () => { workers.delete(worker.id); if (key) creations.delete(key); broadcast({ type: 'sessions', sessions: list() }); });
+    broadcast({ type: 'sessions', sessions: list() }); settle?.(worker.id); return json(201, { id: worker.id });
+    } finally { fail?.(Error('not created')); if (key && !retained) creations.delete(key); if (slotCounted) pendingCreations--; }
+  };
   const server = http.createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store'); res.setHeader('Content-Type', 'application/json');
     const json = (status, data) => { res.writeHead(status); res.end(JSON.stringify(data)); };
@@ -296,7 +370,7 @@ export async function createPiService({ directory, roots, port = 0, executable =
       if (url.pathname === '/api/pi/sessions' && req.method === 'GET') {
         await catalog.refresh(); return json(200, { sessions: list(), roots: allowed });
       }
-      if (url.pathname === '/api/pi/capabilities' && req.method === 'GET') return json(200, { features: ['new-chat-model-v1'] });
+      if (url.pathname === '/api/pi/capabilities' && req.method === 'GET') return json(200, { features: ['new-chat-model-v1', 'async-chat-create-v1'] });
       if (url.pathname === '/api/pi/dirs' && req.method === 'GET') {
         // Folder picker: only directories, only inside the configured roots, bounded.
         const inside = target => allowed.some(root => target === root || !path.relative(root, target).startsWith('..') && !path.isAbsolute(path.relative(root, target)));
@@ -328,28 +402,12 @@ export async function createPiService({ directory, roots, port = 0, executable =
         let cwd;
         try { cwd = await realpath(body.cwd || await defaultDirectory()); } catch { return json(404, { error: 'Directory not found' }); }
         if (!allowed.some(root => cwd === root || !path.relative(root, cwd).startsWith('..') && !path.isAbsolute(path.relative(root, cwd))) || !(await stat(cwd)).isDirectory()) return json(403, { error: 'Workspace outside allowed roots' });
-        // One bounded, temporary preview slot stays available even when all
-        // persistent chat slots are occupied. Reading defaults must not require
-        // closing a user's live chat (nor inherit the obsolete eight-chat cap).
-        if (pendingPreviews) return json(409, { error: 'Model preview already running', code: 'preview-busy' });
-        pendingPreviews++;
-        let worker, result, released = false;
-        const releasePreview = () => { if (!released) { released = true; pendingPreviews--; } };
-        try {
-          worker = makeRpc({ cwd, executable, noSession: true });
-          children.add(worker); worker.once('exit', () => { children.delete(worker); releasePreview(); });
-          const [available, state] = await Promise.all([worker.command('get_available_models', {}, 15000), worker.command('get_state', {}, 15000)]);
-          if (!Array.isArray(available?.models) || !state || !('model' in state) || !('thinkingLevel' in state)) throw Error('Unsupported PI RPC');
-          result = { models: modelChoices(available.models), current: currentChoice(state.model, state.thinkingLevel) };
-        } finally {
-          // A lost shutdown ACK is not proof of process exit. Keep admission
-          // reserved until the native owner reports exit, even if close fails.
-          if (worker) {
-            try { await worker.close(); }
-            finally { if (worker.nativeExited === true) { children.delete(worker); releasePreview(); } }
-          } else releasePreview();
-        }
-        return json(200, result);
+        const preview = await previews(cwd, executable);
+        if (body.async !== true && preview.status === 'starting') await preview.done;
+        if (preview.status === 'ready') return json(200, { ...preview.result, ...(body.async === true ? { status: 'ready' } : {}) });
+        if (preview.status === 'failed') previews.forgetFailure(preview);
+        if (body.async === true) return json(preview.status === 'starting' ? 202 : 200, { status: preview.status, ...(preview.code ? { code: preview.code } : {}), retryAfterMs: 500 });
+        return json(503, { error: 'Model defaults unavailable', code: preview.code ?? 'preview-failed' });
       }
       if (url.pathname === '/api/pi/dirs' && req.method === 'POST') {
         // New folder for the picker: one plain name inside a folder that is inside the configured roots. Never a path, never recursive.
@@ -364,61 +422,38 @@ export async function createPiService({ directory, roots, port = 0, executable =
         return json(201, { directory: created, parent });
       }
       if (url.pathname === '/api/pi/sessions' && req.method === 'POST') {
-        // A retried creation (same idempotency key) returns the same worker instead of starting a second one.
-        const key = typeof body.idempotencyKey === 'string' && /^[0-9a-f-]{36}$/i.test(body.idempotencyKey) ? body.idempotencyKey : undefined;
-        const earlier = key ? creations.get(key) : undefined;
-        if (earlier) { try {
-          const id = await earlier;
-          if (workers.has(id)) {
-            if (workers.get(id).closed) return json(409, { error: 'PI startup/owner requires reconciliation', code: 'owner-unavailable' });
-            return json(200, { id: workers.get(id).id });
+        if (body.async !== true) return await createSession(body, json);
+        const key = body.idempotencyKey;
+        if (typeof key !== 'string' || !/^[0-9a-f-]{36}$/i.test(key)) return json(400, { error: 'Stable creation identity required', code: 'invalid' });
+        const fingerprint = JSON.stringify({ cwd: body.cwd ?? '' });
+        let job = startupJobs.get(key);
+        if (job && job.fingerprint !== fingerprint) return json(409, { error: 'Creation identity belongs to another workspace', code: 'identity-conflict' });
+        if (!job) {
+          // Bound retained receipts, never evict a running startup.
+          if (startupJobs.size >= 256) {
+            for (const [id, old] of startupJobs) if (old.status === 'ready' || old.status === 'failed') { startupJobs.delete(id); break; }
+            if (startupJobs.size >= 256) return json(503, { error: 'Startup queue full', code: 'startup-capacity' });
           }
-        } catch { /* A failed attempt may be retried. */ } creations.delete(key); }
-        let settle, fail;
-        if (key) { const attempt = new Promise((resolve, reject) => { settle = resolve; fail = reject; }); attempt.catch(() => {}); creations.set(key, attempt); if (creations.size > 256) creations.delete(creations.keys().next().value); }
-        if (children.size + pendingCreations >= MAX_WORKERS) { fail?.(Error('limit')); return json(409, { error: 'PI worker limit reached', code: 'limit' }); }
-        pendingCreations++;
-        try {
-        // No folder chosen: use the same configured or legacy default as the preview.
-        const wanted = typeof body.cwd === 'string' && body.cwd ? body.cwd : undefined;
-        if (body.cwd !== undefined && body.cwd !== '' && typeof body.cwd !== 'string') return json(400, { error: 'Invalid workspace' });
-        const cwd = await realpath(wanted ?? await defaultDirectory());
-        if (!allowed.some(root => cwd === root || !path.relative(root, cwd).startsWith('..') && !path.isAbsolute(path.relative(root, cwd)))) return json(403, { error: 'Workspace outside allowed roots' });
-        if (stopping) return json(503, { error: 'PI adapter shutting down' });
-        const worker = makeRpc({ cwd, executable, ...(key ? { creationKey: key } : {}) });
-        children.add(worker); worker.once('exit', () => children.delete(worker));
-        let changedDuringCapture = false;
-        const noteCaptureEvent = () => { changedDuringCapture = true; };
-        worker.on('event', noteCaptureEvent);
-        try {
-          await worker.ready();
-          // Only new workers, before any client can issue a prompt. Never use
-          // a full RPC snapshot as a fallback for an existing/resumed session.
-          const initialSnapshot = await worker.snapshot();
-          if (!changedDuringCapture) worker.initialSnapshot = initialSnapshot;
-        } catch (error) {
-          if (worker.persistent && worker.mayOwnNative) {
-            workers.set(worker.id, worker); worker.closed = true; worker.scheduleReconnect();
-            // HTTP failure is not authority to delete an admitted creation.
-            settle?.(worker.id);
-            worker.on('event', event => {
-              for (const [oldId, current] of workers) if (current === worker && oldId !== worker.id) workers.delete(oldId);
-              workers.set(worker.id, worker);
-              if (key) creations.set(key, Promise.resolve(worker.id));
-              recordEvent({ sessionId: worker.id, event }); broadcast({ sessionId: worker.id, event });
-            });
-          } else if (worker.persistent && !worker.mayOwnNative) {
-            children.delete(worker); workers.delete(worker.id);
-          } else await worker.close();
-          throw error;
+          job = { fingerprint, status: 'starting' }; startupJobs.set(key, job);
+          void createSession(body, (status, data) => {
+            if (data.code === 'owner-unavailable') { job.status = 'unavailable'; job.code = 'owner-unavailable'; }
+            else Object.assign(job, status < 300 ? { status: 'ready', id: data.id } : { status: 'failed', code: data.code ?? (status === 403 ? 'forbidden' : status === 400 ? 'invalid' : 'startup-failed') });
+          }).catch(async () => {
+            const id = await creations.get(key)?.catch(() => undefined);
+            const worker = id && workers.get(id);
+            job.status = worker && !worker.nativeExited ? 'unavailable' : 'failed';
+            job.code = job.status === 'unavailable' ? 'owner-unavailable' : 'startup-failed';
+          });
+        } else if (job.status === 'unavailable') {
+          const id = await creations.get(key)?.catch(() => undefined);
+          const worker = id && workers.get(id);
+          if (worker?.nativeExited) Object.assign(job, { status: 'failed', code: 'startup-failed' });
+          else if (worker && !worker.closed && !worker.starting) Object.assign(job, { status: 'ready', id: worker.id, code: undefined });
         }
-        finally { worker.off('event', noteCaptureEvent); }
-        if (!worker.id || workers.has(worker.id) || owners.list().some(owner => owner.id === worker.id)) { await worker.close(); throw Error('Duplicate PI owner'); }
-        workers.set(worker.id, worker);
-        worker.on('event', event => { worker.initialSnapshot = undefined; recordEvent({ sessionId: worker.id, event }); broadcast({ sessionId: worker.id, event }); });
-        worker.once('exit', () => { workers.delete(worker.id); broadcast({ type: 'sessions', sessions: list() }); });
-        broadcast({ type: 'sessions', sessions: list() }); settle?.(worker.id); return json(201, { id: worker.id });
-        } finally { fail?.(Error('not created')); pendingCreations--; }
+        // Deliver a definite failure once, then allow an explicit retry of the
+        // retained identity. Ambiguous owners remain fenced, never evicted here.
+        if (job.status === 'failed') startupJobs.delete(key);
+        return json(job.status === 'starting' ? 202 : 200, { status: job.status, ...(job.id ? { id: job.id } : {}), ...(job.code ? { code: job.code } : {}), ...(job.status === 'starting' ? { retryAfterMs: 500 } : {}) });
       }
       const match = /^\/api\/pi\/sessions\/([a-zA-Z0-9_-]{1,128})(?:\/(prompt|abort|snapshot|dialog|release|rename|fork|media|changes|image|outline|around|work|step|resume|models|model|react))?$/.exec(url.pathname);
       if (!match) return json(404, { error: 'Unknown PI route' });
@@ -704,8 +739,8 @@ export async function createPiService({ directory, roots, port = 0, executable =
           const state = await worker.command('get_state');
           if (state.isStreaming || state.isCompacting || state.pendingMessageCount || worker.busy) return json(409, { error: 'Session busy: stop or wait before releasing' });
           if (typeof state.sessionFile !== 'string') return json(409, { error: 'PI has not persisted this session yet' });
-          const persistedFile = await stat(state.sessionFile);
-          if (!persistedFile.isFile() || persistedFile.size === 0) return json(409, { error: 'Session has no persisted conversation yet' });
+          const persistedFile = await stat(state.sessionFile).catch(error => { if (error.code === 'ENOENT') return undefined; throw error; });
+          if (!persistedFile?.isFile() || persistedFile.size === 0) return json(409, { error: 'Session has no persisted conversation yet' });
           await worker.close();
           if (workers.get(id) === worker) workers.delete(id);
           broadcast({ type: 'sessions', sessions: list() });
@@ -788,7 +823,10 @@ export async function createPiService({ directory, roots, port = 0, executable =
       // These three mean the command never reached PI's session (the owner said no, was busy, or is gone): a retry is safe, so the
       // refusal says so with a fixed code and the relay does not keep the attempt as "unknown".
       const notDelivered = req.method === 'POST' && route === 'prompt' && ['PI owner rejected command', 'Session has no connected owner', 'PI owner busy'].includes(error?.message);
-      if (!res.headersSent) json(409, { error: 'PI operation failed or acceptance unknown; not automatically retried', ...(notDelivered ? { code: 'not-delivered', ...(error.reason ? { reason: error.reason } : {}) } : {}) }); else res.destroy();
+      const timedOut = /timed out/.test(error?.message ?? '');
+      const rejected = ['PI rejected command', 'PI owner rejected command', 'The fork was cancelled by a PI extension', 'PI has no saved session to reload', 'Session history changed; reload conversation'].includes(error?.message);
+      const status = notDelivered ? (error.reason === 'busy' || error.message === 'PI owner busy' ? 409 : 503) : timedOut ? 504 : rejected ? 409 : 502;
+      if (!res.headersSent) json(status, { error: 'PI operation failed or acceptance unknown; not automatically retried', code: notDelivered ? 'not-delivered' : timedOut ? 'outcome-unknown' : rejected ? 'command-rejected' : 'unavailable', ...(notDelivered && error.reason ? { reason: error.reason } : {}) }); else res.destroy();
     }
   });
   // Rediscover actual live owners; never resume a file or replay an input here.
@@ -811,7 +849,7 @@ export async function createPiService({ directory, roots, port = 0, executable =
     const closed = new Promise(resolve => server.close(resolve));
     // Gateway shutdown is not authorization to stop an agent turn. Persistent
     // brokers retain native stdin, prompt reservations and dialogs across restart.
-    const results = await Promise.allSettled([...children].map(worker => worker.persistent ? worker.detach() : worker.close()));
+    const results = await Promise.allSettled([...children, ...previewChildren].map(worker => worker.persistent ? worker.detach() : worker.close()));
     await closed;
     // Keep the private owner socket alive when a child could still be writing.
     // Shutdown failure is explicit; a later stop can retry after actual exit.
