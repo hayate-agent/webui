@@ -127,6 +127,22 @@ try {
   release(); release = undefined;
   await page.waitForTimeout(150);
   assert.equal(await editor.inputValue(), 'Vorhandener Text. Weiter getippt.\nDas ist diktiert.', 'late result cannot change another draft');
+  // A silent provider/proxy must not leave the editor busy indefinitely.
+  await page.evaluate(() => {
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    AbortSignal.timeout = delay => timeout(delay === 60000 ? 150 : delay);
+    const fetch = window.fetch;
+    window.fetch = (url, options) => String(url).endsWith('/transcriptions')
+      ? new Promise((resolve, reject) => options.signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true }))
+      : fetch(url, options);
+  });
+  const beforeTimeout = await editor.inputValue();
+  await page.getByRole('button', { name: 'Record speech', exact: true }).click();
+  await page.getByRole('button', { name: 'Stop recording', exact: true }).click();
+  await page.waitForFunction(() => document.querySelector('.bui-composer').dataset.speechBusy === 'false');
+  assert.equal(await editor.inputValue(), beforeTimeout, 'timeout preserves existing draft');
+  assert.equal(await mic.isEnabled(), true, 'timeout restores usable microphone');
+  assert.equal(sent.length, 0, 'timeout never sends chat');
   assert.deepEqual(errors, [], 'no browser runtime errors');
   console.log('speech browser: settings, recording, append, blocked send, cancel and chat switch PASS');
 } finally {

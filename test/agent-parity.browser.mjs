@@ -12,6 +12,13 @@ const states = new Map(['local', 'remote'].map(id => [id, {
   streams: [{ id: 'c', title: 'Chat', projectId: null, settings: {}, updatedAt: 1 }, { id: 'a', title: 'Archived chat', archived: true, projectId: null, settings: {} }],
 }]));
 const calls = [];
+async function eventually(check, label, timeoutMs = 10000) {
+  const deadline = Date.now() + timeoutMs;
+  while (!check()) {
+    if (Date.now() > deadline) assert.fail(`timed out waiting for ${label}`);
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+}
 const prefs = { hidden: [], pinned: [], theme: 'green', mode: 'system' };
 const backend = createServer(async (req, res) => {
   res.setHeader('content-type', 'application/json');
@@ -38,7 +45,12 @@ const backend = createServer(async (req, res) => {
     calls.push({ agent, capability, input });
     const stream = state.streams.find(s => s.id === input.streamId);
     if (input.action === 'list') return out(capability === 'projects' ? { projects: state.projects } : { features, streams: state.streams });
-    if (input.action === 'read') return out({ ...stream, messages: [{ id: 'm', role: 'user', text: 'History on this agent', at: 1000 }], usage: { model: 'p/fast' } });
+    if (input.action === 'read') {
+      // Make stale content from the previous agent/chat observably different.
+      // Delay delivery to exercise the selection/render settlement boundary.
+      await new Promise(resolve => setTimeout(resolve, 100));
+      return out({ ...stream, messages: [{ id: 'm', role: 'user', text: `History on ${agent}/${input.streamId}`, at: 1000 }], usage: { model: 'p/fast' } });
+    }
     if (input.action === 'lifecycle') { Object.assign(stream, Object.fromEntries(['archived', 'deleted'].filter(k => k in input).map(k => [k, input[k]]))); return out({ archived: !!stream.archived, deleted: !!stream.deleted }); }
     if (input.action === 'rename') { stream.title = input.title; return out(stream); }
     if (input.action === 'settings') { (capability === 'projects' ? state : stream).settings = input.settings; return out({ updated: true }); }
@@ -82,14 +94,16 @@ try {
     if (agent === 'remote') await archived.getByRole('button', { name: 'Restore Archived after discovery (archived)', exact: true }).waitFor();
     await archived.getByRole('button', { name: 'Restore Archived chat (archived)', exact: true }).click();
     await page.waitForURL(url => url.hash === `#/chat/${agent}/a`);
-    await page.getByText('History on this agent', { exact: true }).waitFor();
+    await page.getByText(`History on ${agent}/a`, { exact: true }).waitFor();
     assert.equal(new URL(page.url()).hash, `#/chat/${agent}/a`);
-    assert.ok(calls.some(c => c.agent === agent && c.input.action === 'lifecycle' && c.input.archived === false));
-    assert.ok(calls.some(c => c.agent === agent && c.input.action === 'read' && c.input.streamId === 'a'));
+    // The UI may render before its background capability calls reach the fixture backend: wait, bounded.
+    await eventually(() => calls.some(c => c.agent === agent && c.input.action === 'lifecycle' && c.input.archived === false), `${agent}: lifecycle restore call`);
+    await eventually(() => calls.some(c => c.agent === agent && c.input.action === 'read' && c.input.streamId === 'a'), `${agent}: history read call`);
     await group.getByRole('button', { name: 'Chat', exact: true }).first().click();
+    await page.getByText(`History on ${agent}/c`, { exact: true }).waitFor();
     await page.locator('[data-model-picker]').waitFor();
     await page.getByRole('button', { name: 'Stop PI', exact: true }).click();
-    assert.ok(calls.some(c => c.agent === agent && c.input.action === 'stop'));
+    await eventually(() => calls.some(c => c.agent === agent && c.input.action === 'stop'), `${agent}: stop call`);
     await page.locator('.ui-composer-host textarea').fill(`Send to ${agent}`);
     await page.locator('.ui-composer-host textarea').press('Enter');
     await page.waitForFunction(() => document.querySelector('.ui-composer-host textarea')?.value === '');
@@ -106,7 +120,7 @@ try {
     assert.ok(calls.some(c => c.agent === agent && c.capability === 'projects' && c.input.action === 'settings' && c.input.settings.instructions === 'Agent defaults'));
     // Existing local route/bookmarks still open, now through the common renderer.
     await page.reload();
-    await page.getByText('History on this agent', { exact: true }).waitFor();
+    await page.getByText(`History on ${agent}/c`, { exact: true }).waitFor();
     assert.equal(new URL(page.url()).hash, `#/chat/${agent}/c`);
   }
   if (!centralOnly) assert.deepEqual(menus[0], menus[1], 'exact feature/menu parity for own and registered Hayate agents');

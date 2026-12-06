@@ -1,12 +1,6 @@
 // One recording belongs to one draft generation. No chat/model requests here.
-const API = '/api/webui/speech/v1';
-export async function speechRequest(route, data, options = {}) {
-  const response = await fetch(API + route, { ...options, ...(data === undefined ? {} : {
-    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Hayate-WebUI': '1' }, body: JSON.stringify(data),
-  }) });
-  const body = await response.json().catch(() => ({}));
-  if (!response.ok) throw Error(body.error ?? `Speech input unavailable (HTTP ${response.status})`);
-  return body;
+export async function speechRequest(...args) {
+  return (await import('/speech-request.js')).speechRequest(...args);
 }
 
 export function installSpeechInput({ composer, input, send, button, status, key, notice, canStart = () => true }) {
