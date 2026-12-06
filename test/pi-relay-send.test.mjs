@@ -133,10 +133,12 @@ test('a long-finished session does not come back through an old choice made for 
   const h = await harness((req, res) => res.end(JSON.stringify({ sessions: [
     { id: 'disk_old', nativeId: '019f-old', owner: 'disk', name: 'Months old', cwd: '/x', updatedAt: now - 40 * day },
     { id: 'disk_chosen', nativeId: '019f-chosen', owner: 'disk', name: 'Old but chosen here', cwd: '/x', updatedAt: now - 40 * day },
-    { id: 'disk_recent', nativeId: '019f-recent', owner: 'disk', name: 'Ended an hour ago', cwd: '/x', updatedAt: now - 3600000 }] })),
-    { '019f-old': { status: 'active' }, 'disk_chosen': { status: 'active' }, '019f-recent': { status: 'active' } });
+    { id: 'disk_recent', nativeId: '019f-recent', owner: 'disk', name: 'Ended an hour ago', cwd: '/x', updatedAt: now - 3600000 },
+    // released by the gateway a minute ago to make room for a new chat; its file is 40 days old
+    { id: 'disk_released', nativeId: '019f-released', owner: 'disk', name: 'Released for room', cwd: '/x', updatedAt: now - 40 * day, releasedAt: now - 60000 }] })),
+    { '019f-old': { status: 'active' }, 'disk_chosen': { status: 'active' }, '019f-recent': { status: 'active' }, '019f-released': { status: 'active' } });
   try {
     const streams = (await h.ask('streams', { action: 'list' })).result.streams;
-    assert.deepEqual(streams.map(item => item.id).sort(), ['disk_chosen', 'disk_recent']);
+    assert.deepEqual(streams.map(item => item.id).sort(), ['disk_chosen', 'disk_recent', 'disk_released'], 'a chat released by the gateway keeps its dashboard choice however old its file is');
   } finally { await h.close(); }
 });

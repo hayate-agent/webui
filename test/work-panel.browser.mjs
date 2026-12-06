@@ -73,6 +73,15 @@ try {
   // A chat with work: the panel appears to the RIGHT of the chat, active run first.
   await page.getByRole('button', { name: 'Busy chat', exact: true }).first().click();
   await panel.waitFor({ state: 'visible', timeout: 8000 });
+  records.s1.unshift({ id: 'unresolved-order', source: 'order', state: 'active', goal: 'Unresolved order', updatedAt: 12, hiddenTasks: 0, tasks: [], unresolvedActions: [{ turnId: 'turn-one', id: 'action-one', name: 'write-file', state: 'unknown' }] });
+  await page.waitForSelector('.work-card[data-work-id="unresolved-order"]', { timeout: 10000 });
+  await page.locator('.work-card[data-work-id="unresolved-order"]').click();
+  const unresolvedDetail = page.getByRole('dialog');
+  await unresolvedDetail.getByText('Unknown · write-file').waitFor();
+  assert.equal(await unresolvedDetail.getByText('No steps recorded').count(), 1);
+  await page.keyboard.press('Escape');
+  records.s1.shift();
+  await page.waitForSelector('.work-card[data-work-id="unresolved-order"]', { state: 'detached', timeout: 10000 });
   const geometry = () => page.evaluate(() => { const r = selector => { const box = document.querySelector(selector).getBoundingClientRect(); return { left: box.left, right: box.right, top: box.top, bottom: box.bottom, height: box.height }; }; return { panel: r('.work-panel'), chat: r('.workspace-chat-column') }; });
   if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT });
   let box = await geometry();

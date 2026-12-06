@@ -64,6 +64,36 @@ export async function createPiService({ directory, roots, port = 0, executable =
   // Every PI chat is a live process (~270 MB). The limit is generous and can be changed per machine; reaching it is reported by name, never as a generic conflict.
   const MAX_WORKERS = Math.max(1, Number.parseInt(process.env.PI_WEBUI_MAX_WORKERS ?? '', 10) || 24);
   let pendingCreations = 0, stopping = false;
+  // At the limit a NEW chat must not be refused while idle chats hold processes: the one that has rested longest is released like
+  // "release" does (only when idle and persisted; its history stays on disk and it resumes on demand). Busy chats are never touched,
+  // and a pinned chat (the source of a fork in progress) is never released. The slot is RESERVED here, in the same synchronous step as the capacity
+  // check, so concurrent requests can never exceed the limit; the caller releases it (pendingCreations--) when its creation ends.
+  // Own use clock per chat (every request for it and every event it emits) merged with the catalog's file times, and holds that keep a
+  // chat out of the release (a fork in progress pins its source).
+  const lastUse = new Map(), pinned = new Map(), releasedAt = new Map();
+  const usedAt = worker => Math.max(lastUse.get(worker.id) ?? 0, catalog.activity(worker.id) ?? 0);
+  const reserveSlot = async () => {
+    const full = () => children.size + pendingCreations >= MAX_WORKERS;
+    const tried = new Set();
+    for (;;) {
+      if (!full()) { pendingCreations++; return true; }
+      const worker = [...workers.values()].filter(candidate => !pinned.has(candidate.id) && !tried.has(candidate) && !candidate.releasing && !candidate.closed && !candidate.busy)
+        .sort((a, b) => usedAt(a) - usedAt(b))[0];
+      if (!worker) return false;
+      tried.add(worker); worker.releasing = true;
+      try {
+        const state = await worker.command('get_state');
+        if (state.isStreaming || state.isCompacting || state.pendingMessageCount || worker.busy || typeof state.sessionFile !== 'string') continue;
+        const persisted = await stat(state.sessionFile).catch(() => undefined);
+        if (!persisted?.isFile() || persisted.size === 0) continue;
+        await worker.close();
+        if (workers.get(worker.id) === worker) workers.delete(worker.id);
+        // Marked as just released: the dashboard keeps its choice for this chat however old the file is ("Continue here" instead of a ghost).
+        releasedAt.set(worker.id, Date.now()); if (releasedAt.size > 1000) releasedAt.delete(releasedAt.keys().next().value);
+        broadcast({ type: 'sessions', sessions: list() });
+      } catch { /* this one cannot be released now; try the next */ } finally { worker.releasing = false; }
+    }
+  };
   const resuming = new Set(), reloading = new Set(), RESUME_QUIET_MS = 20000;
   const creations = new Map();
   const liveTexts = new Map(), names = new Map(), liveThinking = new Map(), liveTools = new Map();
@@ -73,6 +103,7 @@ export async function createPiService({ directory, roots, port = 0, executable =
   let reactions;   // created below, once `remotePage` exists
   const toolRun = createToolRun();   // tool calls of the current/last turn, for the Agents panel
   const recordEvent = ({ sessionId, event }) => {
+    lastUse.set(sessionId, Date.now());
     if (event.type === 'session_info_changed') {
       const name = event.name ?? event.sessionName;
       if (typeof name === 'string') names.set(sessionId, name.slice(0, 300));
@@ -104,7 +135,7 @@ export async function createPiService({ directory, roots, port = 0, executable =
     const at = session => catalog.activity(session.id);
     // RPC owners have no registered title. Recover the native persisted name,
     // including after gateway restart; never let the generic live row hide it.
-    return [...live.map(session => ({ ...session, name: names.get(session.id) ?? (session.owner === 'rpc' ? savedNames.get(session.id) : undefined) ?? session.name, ...(at(session) !== undefined ? { updatedAt: at(session) } : {}) })), ...saved.filter(session => !active.has(session.nativeId))];
+    return [...live.map(session => ({ ...session, name: names.get(session.id) ?? (session.owner === 'rpc' ? savedNames.get(session.id) : undefined) ?? session.name, ...(at(session) !== undefined ? { updatedAt: at(session) } : {}) })), ...saved.filter(session => !active.has(session.nativeId)).map(session => releasedAt.has(session.nativeId) ? { ...session, releasedAt: releasedAt.get(session.nativeId) } : session)];
   };
   const broadcast = value => {
     const bytes = `data: ${JSON.stringify(value)}\n\n`;
@@ -305,8 +336,7 @@ export async function createPiService({ directory, roots, port = 0, executable =
       const attempt = new Promise((resolve, reject) => { settle = id => { retained = true; resolve(id); }; fail = reject; });
       attempt.catch(() => {}); creations.set(key, attempt);
     }
-    if (children.size + pendingCreations >= MAX_WORKERS) { fail?.(Error('limit')); if (key) creations.delete(key); return json(409, { error: 'PI worker limit reached', code: 'limit' }); }
-    pendingCreations++;
+    if (!(await reserveSlot())) { fail?.(Error('limit')); if (key) creations.delete(key); return json(409, { error: 'PI worker limit reached', code: 'limit' }); }
     let slotCounted = true;
     try {
     // No folder chosen: use the same configured or legacy default as the preview.
@@ -458,6 +488,7 @@ export async function createPiService({ directory, roots, port = 0, executable =
       const match = /^\/api\/pi\/sessions\/([a-zA-Z0-9_-]{1,128})(?:\/(prompt|abort|snapshot|dialog|release|rename|fork|media|changes|image|outline|around|work|step|resume|models|model|react))?$/.exec(url.pathname);
       if (!match) return json(404, { error: 'Unknown PI route' });
       const [, id, action = 'snapshot'] = match, worker = workers.get(id);
+      lastUse.set(id, Date.now());
       if (req.method === 'POST' && reloading.has(id)) return json(409, { error: 'PI reload is in progress', code: 'not-delivered', reason: 'busy' });
       if (req.method === 'POST' && action === 'media') {
         if (!worker && !owners.list().some(owner => owner.id === id && owner.features.includes('image-prompt-v1'))) return json(409, { error: 'Reload this PI connector to enable image messages' });
@@ -645,12 +676,12 @@ export async function createPiService({ directory, roots, port = 0, executable =
           if (!checked) return json(404, { error: 'Session unavailable' });
           const { file, mtime: written } = checked;
           if (Date.now() - written < RESUME_QUIET_MS) return json(409, { error: 'This session was written to a moment ago - it may be open in a terminal. Try again in a minute.', code: 'recently-written' });
-          if (children.size + pendingCreations >= MAX_WORKERS) return json(409, { error: 'PI worker limit reached', code: 'limit' });
           const cwd = await realpath(item.cwd).catch(() => undefined);
           if (!cwd) return json(409, { error: 'The folder of this session no longer exists', code: 'folder-missing' });
           if (!allowed.some(root => cwd === root || !path.relative(root, cwd).startsWith('..') && !path.isAbsolute(path.relative(root, cwd)))) return json(403, { error: 'Workspace outside allowed roots' });
           if (stopping) return json(503, { error: 'PI adapter shutting down' });
-          pendingCreations++; reservedSlot = true;
+          if (!(await reserveSlot())) return json(409, { error: 'PI worker limit reached', code: 'limit' });
+          reservedSlot = true;
           const worker = makeRpc({ cwd, executable, resume: file, nativeId: item.nativeId });
           children.add(worker); worker.once('exit', () => children.delete(worker));
           try { await worker.ready(); if (worker.id !== item.nativeId) throw Error('PI opened a different session'); }
@@ -676,9 +707,11 @@ export async function createPiService({ directory, roots, port = 0, executable =
       }
       if (req.method === 'POST' && action === 'fork') {
         if (id.startsWith('disk_')) return json(409, { error: 'Attach the original session before forking' });
-        if (children.size + pendingCreations >= MAX_WORKERS) return json(409, { error: 'PI worker limit reached', code: 'limit' });
-        pendingCreations++;
+        // The source is pinned for the whole fork: a concurrent create/resume must not release it while this request waits for a slot or copies it.
+        pinned.set(id, (pinned.get(id) ?? 0) + 1);
+        let slot = false;
         try {
+          if (!(slot = await reserveSlot())) return json(409, { error: 'PI worker limit reached', code: 'limit' });
           const source = list().find(session => session.id === id);
           if (!source) return json(404, { error: 'Session unavailable' });
           const snapshot = await forkState(id, worker);
@@ -719,7 +752,7 @@ export async function createPiService({ directory, roots, port = 0, executable =
           fork.once('exit', () => { workers.delete(fork.id); broadcast({ type: 'sessions', sessions: list() }); });
           names.set(fork.id, `${source.name} · Fork`);
           broadcast({ type: 'sessions', sessions: list() }); return json(201, { id: fork.id, title: `${source.name} · Fork`, ...(selectedText !== undefined ? { text: selectedText } : {}) });
-        } finally { pendingCreations--; }
+        } finally { if (slot) pendingCreations--; if ((pinned.get(id) ?? 1) <= 1) pinned.delete(id); else pinned.set(id, pinned.get(id) - 1); }
       }
       if (id.startsWith('disk_') && req.method !== 'GET') return json(409, { error: 'Read-only disk session: attach a live owner before writing' });
       if (req.method === 'POST' && action === 'rename') {

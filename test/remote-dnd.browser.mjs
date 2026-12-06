@@ -60,9 +60,12 @@ try {
  await chat.waitFor({ timeout: 8000 });
  assert.equal(await chat.getAttribute('draggable'), 'true', 'a chat of a connected agent can be dragged');
 
- // Warm cache: recent chats were read without being opened.
+ // Nothing is read in advance (weak lines carry no speculative traffic); pointing at a chat warms it.
+ await new Promise(resolve => setTimeout(resolve, 800));
+ assert.ok(!calls.some(c => c.capability === 'messages' && c.streamId === 'r1'), 'no chat is read before it is pointed at');
+ await chat.hover();
  await wait(() => calls.some(c => c.capability === 'messages' && c.streamId === 'r1'));
- assert.ok(calls.some(c => c.agent === 'akira' && c.capability === 'messages' && c.streamId === 'r1'), 'a recent chat is read ahead');
+ assert.ok(calls.some(c => c.agent === 'akira' && c.capability === 'messages' && c.streamId === 'r1'), 'a chat the pointer is on is read');
 
  // While a chat is held, the project it may go into is outlined; the project it already is in, and other agents' projects, are not.
  await drag(page, chat, page.locator('[data-agent-id="akira"] [data-project-id="p1"] summary'), undefined, false);

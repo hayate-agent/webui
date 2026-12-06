@@ -24,7 +24,9 @@ test('temporary preview admission is single-flight and released after runtime fa
  const origin = `http://127.0.0.1:${service.server.address().port}`;
  await mkdir(path.join(directory, '.pi'));
  let revision = 0;
- const invalidate = () => writeFile(path.join(directory, '.pi/settings.json'), JSON.stringify({ revision: ++revision }));
+ // The cache fingerprint is path + mtime + ctime + size. A coarse file system clock can give two quick writes the same times, so every
+ // write ALSO changes the size: the invalidation never depends on timestamp resolution.
+ const invalidate = () => writeFile(path.join(directory, '.pi/settings.json'), JSON.stringify({ revision: ++revision, pad: 'x'.repeat(revision) }));
  const preview = (asyncStatus = false) => fetch(origin + '/api/pi/new-chat-models', { method: 'POST', headers: { origin, 'content-type': 'application/json', 'x-hayate-webui': '1' }, body: JSON.stringify({ async: asyncStatus }) });
  try {
   const first = preview(); await entered;

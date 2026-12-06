@@ -22,7 +22,10 @@ test('same async identity retries after definite capacity refusal without a seco
  const input = { async: true, idempotencyKey: '6f1c2d3e-4a5b-4c6d-8e7f-0a1b2c3d4e5f' };
  try {
   await post({});
-  const refused = await post(input); assert.equal(refused.status, 'failed'); assert.equal(refused.code, 'limit');
+  // Before refusing, the service tries to release an idle chat to make room; the answer may therefore arrive one poll later.
+  let refused = await post(input);
+  for (let i = 0; i < 10 && refused.status === 'starting'; i++) refused = await post(input);
+  assert.equal(refused.status, 'failed'); assert.equal(refused.code, 'limit');
   assert.equal(workers.length, 1);
   await workers[0].close();
   let response = await post(input);
