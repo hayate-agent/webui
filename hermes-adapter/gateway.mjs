@@ -50,7 +50,7 @@ export class HermesGateway extends EventEmitter {
    if (frame.method && frame.id !== undefined) { socket.send(JSON.stringify({ jsonrpc: '2.0', id: frame.id, error: { code: -32601, message: 'Client request unavailable' } })); return; }
    const pending = this.pending.get(frame.id); if (!pending) return;
    this.pending.delete(frame.id); clearTimeout(pending.timer);
-   if (frame.error) pending.reject(Object.assign(Error('Hermes request refused'), { code: frame.error.code, reason: frame.error.data?.reason }));
+   if (frame.error) pending.reject(Object.assign(Error('Hermes request refused'), { code: frame.error.code, reason: frame.error.data?.reason, nativeError: typeof frame.error.message === 'string' ? frame.error.message.slice(0, 4000) : undefined }));
    else pending.resolve(frame.result);
   });
   socket.on('close', () => {

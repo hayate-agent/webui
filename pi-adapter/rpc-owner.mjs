@@ -2,6 +2,9 @@ import { spawn } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
+import { fileURLToPath } from 'node:url';
+
+const commandExtension = fileURLToPath(new URL('./rpc-commands.mjs', import.meta.url));
 import { displayEvent, lineReader } from './wire-events.mjs';
 
 /** A browser-created PI session has one RPC owner. Terminal clients must attach
@@ -14,7 +17,7 @@ export class RpcOwner extends EventEmitter {
     this.cwd = cwd;
     this.shutdownTimeoutMs = shutdownTimeoutMs;
     this.exitPromise = new Promise(resolve => { this.resolveExit = resolve; });
-    this.child = spawnProcess(executable, ['--mode', 'rpc', ...(noSession ? ['--no-session'] : []), ...(sessionDir ? ['--session-dir', sessionDir] : []), ...(forkFrom ? ['--fork', forkFrom] : []), ...(resume ? ['--session', resume] : [])], { cwd, stdio: ['pipe', 'pipe', 'pipe'] });
+    this.child = spawnProcess(executable, ['--mode', 'rpc', '--extension', commandExtension, ...(noSession ? ['--no-session'] : []), ...(sessionDir ? ['--session-dir', sessionDir] : []), ...(forkFrom ? ['--fork', forkFrom] : []), ...(resume ? ['--session', resume] : [])], { cwd, stdio: ['pipe', 'pipe', 'pipe'] });
     const decoder = new StringDecoder('utf8');
     const consume = lineReader({ maxBytes: 16 * 1024 * 1024,
       onDiscard: () => this.emit('diagnostic', { at: new Date().toISOString(), session: this.id, reason: 'oversized-rpc-frame-discarded' }),
@@ -29,8 +32,12 @@ export class RpcOwner extends EventEmitter {
           if ((!record.success || record.data?.disposition === 'handled') && request.promptReservation && this.promptReservation === record.id) {
             this.promptReservation = undefined; this.busy = this.observedBusy === true;
           }
-          if (record.success) request.resolve(record.data); else request.reject(Error('PI rejected command'));
+          if (request.reload) this.reloadReserved = false;
+          if (request.reload && this.reloadError) request.reject(Object.assign(Error('PI reload failed'), { nativeError: this.reloadError }));
+          else if (record.success) request.resolve(request.reload ? { accepted: true, operation: 'reload', completion: 'completed' } : record.data);
+          else request.reject(Object.assign(Error('PI rejected command'), { nativeError: typeof record.error === 'string' ? record.error.slice(0, 2000) : undefined }));
         } else {
+          if (record.type === 'extension_error' && record.extensionPath === 'command:webui-rpc-reload') this.reloadError = String(record.error ?? 'Native reload failed').slice(0, 2000);
           if (record.type === 'extension_ui_request' && ['select', 'confirm', 'input', 'editor'].includes(record.method) && typeof record.id === 'string') {
             const dialog = { ...record, expiresAt: record.timeout ? Date.now() + record.timeout : undefined };
             this.dialogs.set(record.id, dialog);
@@ -63,7 +70,7 @@ export class RpcOwner extends EventEmitter {
   }
   async startCompaction(data = {}) {
     if (Object.keys(data).some(key => key !== 'customInstructions') || data.customInstructions !== undefined && (typeof data.customInstructions !== 'string' || data.customInstructions.length > 4000)) throw Error('Invalid compaction instructions');
-    if (this.busy || this.compactReserved) throw Error('PI busy: compaction refused');
+    if (this.busy || this.compactReserved || this.reloadReserved) throw Error('PI busy: compaction refused');
     // Reserve BEFORE awaiting state: a second client must not race admission.
     this.compactReserved = true; this.compactionFailure = undefined; this.busy = true;
     try {
@@ -88,8 +95,17 @@ export class RpcOwner extends EventEmitter {
   }
   command(type, data = {}, timeout = 30000) {
     if (this.closed || this.closing || this.pending.size >= 32 || this.child.stdin.writableLength > 1024 * 1024) return Promise.reject(Error('PI RPC unavailable'));
-    if (this.compactReserved && ['prompt', 'fork', 'set_model', 'set_thinking_level', 'abort'].includes(type)) return Promise.reject(Error('PI busy: compaction in progress'));
-    if (type === 'prompt' && !data.streamingBehavior && this.busy) return Promise.reject(Error('PI busy: choose steer or followUp explicitly'));
+    if (this.reloadReserved && ['reload', 'prompt', 'compact', 'fork', 'set_model', 'set_thinking_level', 'abort'].includes(type)) return Promise.reject(Error('PI busy: reload in progress'));
+    if (this.compactReserved && ['reload', 'prompt', 'fork', 'set_model', 'set_thinking_level', 'abort'].includes(type)) return Promise.reject(Error('PI busy: compaction in progress'));
+    if (type === 'prompt' && !data.streamingBehavior && this.busy && !data.message?.startsWith('/')) return Promise.reject(Error('PI busy: choose steer or followUp explicitly'));
+    const reload = type === 'reload';
+    if (reload && (this.busy || this.promptReservation)) return Promise.reject(Error('PI busy: reload waits for the current response to finish'));
+    if (reload) {
+      // Execute an awaited extension command: the RPC protocol has no reload
+      // record, while its command context exposes the native session.reload().
+      this.reloadError = undefined; this.reloadReserved = true;
+      type = 'prompt'; data = { message: '/webui-rpc-reload' };
+    }
     // Reserve ownership immediately, before asynchronous provider events arrive.
     // Native RPC still enforces its own busy contract as a second boundary.
     const reserves = type === 'prompt' && !this.busy;
@@ -99,8 +115,13 @@ export class RpcOwner extends EventEmitter {
     return new Promise((resolve, reject) => {
       // Long maintenance commands retain their reservation until a native receipt
       // or process exit, never until an arbitrary transport deadline.
-      const timer = timeout ? setTimeout(() => { this.pending.delete(id); reject(Error('PI RPC timed out; outcome unknown; do not retry automatically')); }, timeout) : undefined;
-      this.pending.set(id, { resolve, reject, timer, promptReservation: reserves });
+      const timer = timeout ? setTimeout(() => {
+        // Caller timeout is not native completion. Retain reload correlation so
+        // a late receipt can release its reservation without replaying it.
+        if (!reload) this.pending.delete(id);
+        reject(Error('PI RPC timed out; outcome unknown; do not retry automatically'));
+      }, timeout) : undefined;
+      this.pending.set(id, { resolve, reject, timer, promptReservation: reserves, reload });
       this.child.stdin.write(JSON.stringify({ ...data, id, type }) + '\n');
     });
   }

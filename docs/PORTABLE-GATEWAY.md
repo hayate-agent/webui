@@ -109,6 +109,14 @@ because it begins with `/`. Extension commands (including `/commit-and-push`),
 skills and prompt templates pass through to native PI without a command allowlist.
 Origin, attachment, size and explicit busy-delivery checks still apply. The existing
 `/compact` and `/reload` maintenance routes retain their native control semantics.
+`/reload` also works for adapter-owned RPC chats: the launched command extension
+calls native `ctx.reload()` and acknowledges only after its receipt. Session ID,
+history and writer PID stay unchanged. Older detached brokers that cannot dispatch
+this command are upgraded at an idle boundary: verify saved history and native
+exit first, then resume exactly that file with one replacement owner. Concurrent
+writes/resume are fenced during this explicit reload; no prompt is replayed.
+Reload caller timeouts retain native receipt tracking, so a late completion
+releases the reservation rather than permanently wedging the session.
 This does not implement TUI-only built-in menus in RPC mode: forwarding a string
 is not proof that PI implements that built-in in its current mode.
 
@@ -133,8 +141,8 @@ IDs still prevent replay of the same accepted input; consequential commands must
 own their concurrency policy (the installed `/commit-and-push` and `/pr-and-merge`
 implementations use `withRepositoryWorkflowLock`). A global command serializer
 requires a native awaited dispatch API; it is not part of slash-filter removal.
-Existing brokers acquire their fix on their next controlled replacement; never
-kill a running turn just to load it.
+Existing brokers acquire their fix on their next explicit reload or controlled
+replacement; never kill a running turn just to load it.
 
 ## Verification and security
 

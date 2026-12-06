@@ -106,7 +106,7 @@ export default function piWebUIConnector(pi) {
             if (command === 'rename' && typeof data.name === 'string' && data.name.length <= 300) { pi.setSessionName(data.name); return {}; }
             if (command === 'prompt' && typeof data.text === 'string' && (data.text.trim() || data.images?.length) && data.text.length <= 100000) {
               if (data.mode !== undefined && !['steer', 'followUp'].includes(data.mode)) throw Error('Invalid delivery mode');
-              if ((!ctx.isIdle() || promptReserved) && !data.mode) throw Error('Busy: choose steer or followUp explicitly');
+              if ((!ctx.isIdle() || promptReserved) && !data.mode && !data.text.startsWith('/')) throw Error('Busy: choose steer or followUp explicitly');
               // Native PI dispatches extension commands, skills and templates.
               // The bridge must not reject input merely because it starts with /.
               const images = validatePromptImages(data.images);

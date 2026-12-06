@@ -40,7 +40,8 @@ test('connector controls existing owner and relays live output without creating 
   await assert.rejects(server.command('existing-session', 'prompt', { text: 'Ambiguous mode' }), /rejected/);
   await server.command('existing-session', 'prompt', { text: 'Steer', mode: 'steer' });
   assert.equal(prompts[1][1].deliverAs, 'steer');
-  await assert.rejects(server.command('existing-session', 'prompt', { text: '/new' }), /rejected/);
+  await server.command('existing-session', 'prompt', { text: '/new' });
+  assert.equal(prompts.at(-1)[0], '/new', 'native runtime, not bridge busy heuristics, decides slash execution');
   await server.command('existing-session', 'abort'); assert.equal(aborted, true);
   await assert.rejects(server.command('existing-session', 'reload'), /rejected/);
   busy = false; handlers.get('agent_settled')({ type: 'agent_settled' });

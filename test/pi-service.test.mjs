@@ -89,7 +89,7 @@ test('service refuses hostile origin and outside cwd; creates native worker thro
   id = 'new-session'; cwd = directory;
   async ready() { spawned++; return { sessionId: this.id }; }
   async snapshot() { return { entries: [], leafId: null, busy: false, sessionFile: path.join(directory, 'session.jsonl') }; }
-  async command(type, data) { if (type === 'get_state') return { sessionFile: path.join(directory, 'session.jsonl'), isStreaming: false, pendingMessageCount: 0 }; return { type, data }; }
+  async command(type, data) { if (type === 'get_commands') return { commands: [{ name: 'webui-rpc-reload', source: 'extension' }] }; if (type === 'get_state') return { sessionFile: path.join(directory, 'session.jsonl'), isStreaming: false, pendingMessageCount: 0 }; return { type, data }; }
   async close() { this.emit('exit'); }
  }
  let forkOptions;
@@ -110,6 +110,9 @@ test('service refuses hostile origin and outside cwd; creates native worker thro
    assert.equal(response.status, 200);
    assert.deepEqual(await response.json(), { type: 'prompt', data: { message: text } }, 'slash input reaches native PI unchanged, without an adapter allowlist');
   }
+  const reload = await post('/api/pi/sessions/new-session/prompt', { text: '/reload' });
+  assert.equal(reload.status, 200);
+  assert.deepEqual(await reload.json(), { accepted: true, operation: 'reload', completion: 'completed' });
   assert.equal((await post('/api/pi/sessions/new-session/prompt', { text: 'hello', mode: 'steer' })).status, 200);
   assert.equal((await post('/api/pi/sessions/new-session/release', {})).status, 409);
   await writeFile(path.join(directory, 'session.jsonl'), '{"type":"session"}\n');
@@ -125,6 +128,30 @@ test('service refuses hostile origin and outside cwd; creates native worker thro
   assert.equal(released.status, 200);
   assert.deepEqual((await released.json()).args, ['--session', path.join(directory, 'session.jsonl')]);
   assert.deepEqual((await (await fetch(origin + '/api/pi/sessions')).json()).sessions.map(session => session.id), ['fork-session']);
+ } finally { await service.stop(); await rm(directory, { recursive: true, force: true }); }
+});
+
+test('reload upgrades an older RPC owner only after verified exit and resumes the same saved history', async () => {
+ const directory = await realpath(await mkdtemp(path.join(os.tmpdir(), 'pi-old-reload-')));
+ const file = path.join(directory, 'saved.jsonl'); await writeFile(file, '{"type":"session"}\n');
+ const calls = []; let live = 0;
+ class Fake extends EventEmitter {
+  id = 'same-session'; cwd = directory;
+  constructor(options) { super(); this.options = options; live++; assert.equal(live, 1, 'never two native writers'); }
+  async ready() { return { sessionId: this.id }; }
+  async snapshot() { return { entries: [], leafId: null, busy: false }; }
+  async command(type) { if (type === 'get_commands') throw Error('old broker'); if (type === 'get_state') return { sessionFile: file }; return {}; }
+  async close() { calls.push('verified-exit'); live--; this.emit('exit'); }
+ }
+ const service = await createPiService({ directory, roots: [directory], sessionRoots: [directory], makeRpc: options => { calls.push(options); return new Fake(options); } });
+ const origin = `http://127.0.0.1:${service.server.address().port}`;
+ const post = (route, body) => fetch(origin + route, { method: 'POST', headers: { origin, 'content-type': 'application/json', 'x-hayate-webui': '1' }, body: JSON.stringify(body) });
+ try {
+  await post('/api/pi/sessions', { cwd: directory });
+  const response = await post('/api/pi/sessions/same-session/prompt', { text: '/reload' });
+  assert.equal(response.status, 200); assert.equal((await response.json()).completion, 'completed');
+  assert.equal(calls[1], 'verified-exit');
+  assert.equal(calls[2].resume, file); assert.equal(calls[2].nativeId, 'same-session');
  } finally { await service.stop(); await rm(directory, { recursive: true, force: true }); }
 });
 
@@ -177,23 +204,30 @@ test('a refused creation can be retried with the same key', async () => {
 test('many open chats are fine: the worker limit is generous, configurable and refuses with its own code', async () => {
  const directory = await mkdtemp(path.join(os.tmpdir(), 'pi-service-limit-'));
  let spawned = 0;
- class Fake extends EventEmitter { constructor() { super(); this.id = `w-${++spawned}`; this.cwd = directory; } async ready() { return { sessionId: this.id }; } async snapshot() { return { entries: [], leafId: null, busy: false }; } async close() {} }
+ class Fake extends EventEmitter { constructor() { super(); this.id = `w-${++spawned}`; this.cwd = directory; } async ready() { return { sessionId: this.id }; } async snapshot() { return { entries: [], leafId: null, busy: false }; } async command(type) { return type === 'get_state' ? { model: { provider: 'p', id: 'm' }, thinkingLevel: 'high' } : { models: [{ provider: 'p', id: 'm', reasoning: true }] }; } async close() { this.emit('exit'); } }
  const previous = process.env.PI_WEBUI_MAX_WORKERS;
  const open = async limit => {
   if (limit === undefined) delete process.env.PI_WEBUI_MAX_WORKERS; else process.env.PI_WEBUI_MAX_WORKERS = limit;
   const service = await createPiService({ directory: await mkdtemp(path.join(os.tmpdir(), 'pi-service-limit-d-')), roots: [directory], makeRpc: () => new Fake() });
   const origin = `http://127.0.0.1:${service.server.address().port}`;
-  return { service, post: () => fetch(origin + '/api/pi/sessions', { method: 'POST', headers: { origin, 'content-type': 'application/json', 'x-hayate-webui': '1' }, body: JSON.stringify({ cwd: directory }) }) };
+  const post = route => fetch(origin + route, { method: 'POST', headers: { origin, 'content-type': 'application/json', 'x-hayate-webui': '1' }, body: JSON.stringify({ cwd: directory }) });
+  return { service, post: () => post('/api/pi/sessions'), preview: () => post('/api/pi/new-chat-models') };
  };
  try {
   // the former hard limit of 8 is gone: eleven chats in a row open without a refusal
   const roomy = await open();
-  try { for (let i = 0; i < 11; i++) assert.equal((await roomy.post()).status, 201, `chat ${i + 1} opens`); } finally { await roomy.service.stop(); }
+  try {
+   for (let i = 0; i < 11; i++) assert.equal((await roomy.post()).status, 201, `chat ${i + 1} opens`);
+   const preview = await roomy.preview(); assert.equal(preview.status, 200, 'defaults remain readable beyond the old eight-chat limit');
+   assert.deepEqual((await preview.json()).current, { model: 'p/m', thinking: 'high' });
+  } finally { await roomy.service.stop(); }
   // a configured limit refuses with the fixed code "limit" (the browser words it), never as a plain conflict
   const small = await open('2');
   try {
    assert.equal((await small.post()).status, 201); assert.equal((await small.post()).status, 201);
    const refused = await small.post(); assert.equal(refused.status, 409); assert.equal((await refused.json()).code, 'limit');
+   assert.equal((await small.preview()).status, 200, 'a bounded preview slot is available at the configured chat capacity');
+   assert.equal((await small.post()).status, 409, 'reading defaults does not evict chats or raise their capacity');
   } finally { await small.service.stop(); }
  } finally { if (previous === undefined) delete process.env.PI_WEBUI_MAX_WORKERS; else process.env.PI_WEBUI_MAX_WORKERS = previous; await rm(directory, { recursive: true, force: true }); }
 });

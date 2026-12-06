@@ -122,22 +122,22 @@ export async function startRelayClient({ stateFile, endpoint, adapterOrigin, Web
  const dispatch = async frame => {
   if (!capabilities.includes(frame.capability) || !state.capabilities.includes(frame.capability)) throw Error('Scope refused');
   const input = frame.input;
-  // Capability discovery must not start a resource-dependent preview worker.
-  if (frame.capability === 'projects' && (input.action === 'list' || input.action === 'resolve')) {
+  // Projects and streams must agree: the streams snapshot replaces the roster's
+  // features, so advertising draft selection only on projects loses it again.
+  const draftFeatures = async () => {
     let features = NEUTRAL_FEATURES;
     try {
       const advertised = await request('/api/pi/capabilities');
       if (Array.isArray(advertised?.features) && advertised.features.includes('new-chat-model-v1')) features = [...features, 'new-chat-model-v1'];
     } catch (error) {
       if (error.status !== 404) throw error;
-      // Older adapters may implement preview without capability discovery.
-      try {
-        const preview = await request('/api/pi/new-chat-models', {});
-        if (Array.isArray(preview?.models) && preview?.current && typeof preview.current === 'object') features = [...features, 'new-chat-model-v1'];
-      } catch (probeError) {
-        if (probeError.status !== 404) throw probeError;
-      }
+      // A legacy adapter without discovery stays on session-model-v1.
+      // Never start a resource-dependent preview while listing its chats.
     }
+    return features;
+  };
+  if (frame.capability === 'projects' && (input.action === 'list' || input.action === 'resolve')) {
+    const features = await draftFeatures();
     return input.action === 'list' ? { projects: [], features } : { projectId: null, features };
   }
   if (frame.capability === 'streams' && input.action === 'new-chat-models') {
@@ -230,7 +230,7 @@ export async function startRelayClient({ stateFile, endpoint, adapterOrigin, Web
       // BOTH creates a writable-looking ghost whose every read/send gets 409.
       if (!connected.has(id) && savedNatives.has(id)) knownChats.delete(id);
     }
-    return { streams: [...knownChats.values()].filter(session => chosen(session)?.status === 'active').map(({ native, ...session }) => ({ ...session, unavailable: !connected.has(session.id) })), features: [...NEUTRAL_FEATURES, 'standalone-chats', 'idempotent-stream-create', 'pi-chat-bindings', 'chat-fork-v1', 'fork-eligibility-v1', 'fork-from-message-v1', 'timeline-outline-v1', 'resume-saved-v1'] };
+    return { streams: [...knownChats.values()].filter(session => chosen(session)?.status === 'active').map(({ native, ...session }) => ({ ...session, unavailable: !connected.has(session.id) })), features: [...await draftFeatures(), 'standalone-chats', 'idempotent-stream-create', 'pi-chat-bindings', 'chat-fork-v1', 'fork-eligibility-v1', 'fork-from-message-v1', 'timeline-outline-v1', 'resume-saved-v1'] };
   }
   if (frame.capability === 'messages' && input.action === 'pi-chats') {
     if (input.operation === 'list') { const result = await request('/api/pi/sessions'); const selected = await bindings.list(); return { sessions: result.sessions.map(session => ({ ...session, chatStatus: selected[session.id]?.status ?? 'unselected' })) }; }

@@ -82,6 +82,17 @@ test('installed PI supports native RPC state and entry snapshots', { skip: !proc
    assert.equal(sourceOwner.busy, false, 'native extension commands without a model run do not wedge admission');
   }
   assert.equal(providerRequests.length, requestsBeforeCommands, 'slash command executes natively, not through the model');
+  const beforeReload = await sourceOwner.command('get_state');
+  const pidBeforeReload = sourceOwner.child.pid;
+  const reloaded = await post(`/api/pi/sessions/${source.id}/prompt`, { text: '/reload' });
+  assert.equal(reloaded.status, 200);
+  assert.deepEqual(await reloaded.json(), { accepted: true, operation: 'reload', completion: 'completed' });
+  const afterReload = await sourceOwner.command('get_state');
+  assert.equal(afterReload.sessionId, beforeReload.sessionId);
+  assert.equal(afterReload.sessionFile, beforeReload.sessionFile);
+  assert.equal(sourceOwner.child.pid, pidBeforeReload, 'reload keeps the one writer process');
+  assert.equal(sourceOwner.busy, false);
+  assert.equal(providerRequests.length, requestsBeforeCommands, 'reload never reaches the model');
   const sourceSettled = new Promise(resolve => { const observe = event => { if (event.type === 'agent_settled') { sourceOwner.off('event', observe); resolve(); } }; sourceOwner.on('event', observe); });
   assert.equal((await post(`/api/pi/sessions/${source.id}/prompt`, { text: 'HTTP source history' })).status, 200);
   await sourceSettled;

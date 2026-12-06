@@ -20,6 +20,7 @@ class Gateway extends EventEmitter {
   if (method === 'session.resume') return { session_id: 'native', running: true, execution_generation: 9, replay_epoch: 'native-e', last_sequence: 0, pending: [], prompts: [{ kind: 'approval', prompt_id: 'approval', execution_generation: 9, choices: ['once', 'deny'], command: 'Confirm test operation' }], info: { title: 'Hermes native session', model: 'main-model' }, todo_state: { todos: [{ id: 'todo', content: 'Implement Hermes integration', status: 'in_progress' }] } };
   if (method === 'session.transcript') return { rows: [{ row_id: 1, role: 'user', content: 'Implement it' }, { row_id: 2, role: 'assistant', content: 'I am working on it.' }], next_cursor: null };
   if (method === 'subagent.list') return { subagents: [{ subagent_id: 'worker1', status: 'running', goal: 'Inspect the protocol', model: 'worker-model' }, { subagent_id: 'worker2', status: 'running', goal: 'Verify tests', model: 'test-model' }] };
+  if (method === 'slash.exec') return params.command === 'prefill' ? { type: 'prefill', message: '/prefill', output: 'Native prefill ready' } : { output: 'Native slash executed in Hermes' };
   if (method === 'session.control.read') return { control: { goal: { title: 'Implement native Hermes' } } };
   return {};
  }
@@ -67,5 +68,15 @@ try {
  await question.getByRole('button', { name: 'once', exact: true }).click(); await answered;
  assert.equal(gateway.calls.find(c => c.method === 'approval.respond').params.execution_generation, 9);
  assert.equal(gateway.calls.filter(c => c.method === 'prompt.submit').length, 0, 'reading, board and approval never start a second turn');
+ await page.getByLabel('Next project step').fill('/reload');
+ await page.getByRole('button', { name: 'Send ↑', exact: true }).click();
+ await page.getByRole('alert').filter({ hasText: 'Native slash executed in Hermes' }).waitFor();
+ assert.equal(gateway.calls.filter(c => c.method === 'slash.exec').length, 1);
+ assert.equal(gateway.calls.filter(c => c.method === 'prompt.submit' || c.method === 'session.steer').length, 0);
+ await page.getByLabel('Next project step').fill('/prefill');
+ await page.getByRole('button', { name: 'Send ↑', exact: true }).click();
+ await page.getByRole('alert').filter({ hasText: 'Native prefill ready' }).waitFor();
+ await page.waitForFunction(() => document.querySelector('[aria-label="Next project step"]')?.value === '/prefill');
+ assert.equal(await page.getByLabel('Next project step').inputValue(), '/prefill', 'native prefill survives clearing even when equal to the submitted command');
  assert.deepEqual(errors, []); console.log('Hermes browser fixture: neutral session picker, native chat, main/todo/two subagents and generation-bound approval passed');
 } finally { await browser?.close(); await dashboard.stop(); backend.closeAllConnections(); await new Promise(resolve => backend.close(resolve)); await service.stop(); await rm(home, { recursive: true, force: true }); }
