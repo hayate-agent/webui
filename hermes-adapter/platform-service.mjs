@@ -1,0 +1,121 @@
+import { connectorState, operationJournal, UUID, ID } from './state.mjs';
+import { createEventLog } from '../pi-adapter/event-log.mjs';
+import { message } from './projection.mjs';
+import { noMcpTools } from './mcp-config.mjs';
+
+const ROUTE = '/api/platforms/hayate_webui/events';
+const FEATURES = ['standalone-chats', 'idempotent-stream-create', 'session-bindings-v1'];
+const deny = () => { throw Error('Gateway plugin operation unavailable; nothing replayed'); };
+/** Opt-in supported platform plugin: native gateway owns both turns AND commands.
+ * No adoption of native-runs chats, no CLI/TUI sidecar, no fabricated run control.
+ */
+export async function createPlatformService({ api, directory, nativeUrl, mcpTools = noMcpTools }) {
+ const call = body => api.json('POST', ROUTE, body);
+ const contract = await call({ action: 'capabilities' });
+ if (contract.protocol !== 'hayate-webui-gateway-v1' || contract.native_commands !== true || contract.session_adoption !== false) deny();
+ const bindings = await connectorState(directory), journal = await operationJournal(directory), log = createEventLog();
+ await bindings.profile('gateway-plugin:' + nativeUrl);
+ const watched = new Map(); let stopped = false, polling = false;
+ const observe = async id => {
+  const native = await call({ action: 'read', chat_id: id });
+  const signature = JSON.stringify([native.revision, native.busy]);
+  if (watched.has(id) && watched.get(id) !== signature) {
+   log.append(id, 'history.reset', {});
+   log.append(id, 'turn.status', { busy: native.busy === true });
+  }
+  watched.set(id, signature);
+  return native;
+ };
+ // Read-only observation, never resubmission. Watch only explicitly opened chats.
+ const timer = setInterval(async () => {
+  if (stopped || polling) return;
+  polling = true;
+  try { for (const id of watched.keys()) { if (stopped) break; if (selected(id)) await observe(id); } }
+  catch { /* Preserve replay fences; next read/poll repairs observation only. */ }
+  finally { polling = false; }
+ }, 1000);
+ timer.unref();
+ const catalog = async () => {
+  const result = await call({ action: 'list' });
+  if (!Array.isArray(result.chats) || result.chats.length > 200 || result.chats.some(row => !UUID.test(row.id ?? '') || !ID.test(row.nativeId ?? ''))) deny();
+  return result.chats;
+ };
+ const selected = id => UUID.test(id ?? '') && bindings.sessions[id]?.status === 'active';
+ const owned = async id => { if (!UUID.test(id ?? '')) deny(); const row = (await catalog()).find(row => row.id === id); if (!row) deny(); return row; };
+ const history = async (id, before) => {
+  const row = await owned(id);
+  if (before !== undefined && !/^\d{1,7}$/.test(before)) deny();
+  const result = await api.json('GET', '/api/sessions/' + row.nativeId + '/messages?order=latest&limit=40&offset=' + (before ?? '0'));
+  const messages = (result.data ?? []).map(message).filter(Boolean);
+  while (Buffer.byteLength(JSON.stringify(messages)) > 100000) {
+   const largest = messages.reduce((a, b) => a.text.length > b.text.length ? a : b);
+   largest.text = largest.text.slice(0, Math.floor(largest.text.length / 2)); largest.truncated = true;
+  }
+  return { messages, ...((result.data ?? []).length === 40 ? { before: String(Number(before ?? 0) + 40) } : {}) };
+ };
+ async function dispatch(capability, input, operationId) {
+  if (stopped || !input || typeof input !== 'object' || Array.isArray(input)) deny();
+  if (capability === 'projects' && ['list', 'resolve'].includes(input.action)) return input.action === 'list' ? { projects: [], features: FEATURES } : { projectId: null, features: FEATURES };
+  if (capability === 'streams') {
+   if (input.action === 'list') return { streams: (await catalog()).filter(row => selected(row.id)).map(row => ({ id: row.id, title: row.title, projectId: null })), features: FEATURES };
+   if (input.action === 'create') {
+    if (!UUID.test(input.idempotencyKey ?? '') || input.projectId != null || input.cwd !== undefined) deny();
+    const result = await journal.run(input.idempotencyKey, { action: 'plugin-create', title: input.title ?? null }, async () => {
+     const row = await call({ action: 'create', chat_id: input.idempotencyKey, title: String(input.title ?? 'Hermes WebUI').slice(0, 200) });
+     if (row.id !== input.idempotencyKey || !ID.test(row.nativeId ?? '')) deny();
+     return { id: row.id, title: row.title, projectId: null };
+    });
+    await bindings.select(result.id, 'active'); return result;
+   }
+  }
+  if (capability === 'activity' && input.action === 'list') return { streams: [], features: FEATURES };
+  if (capability !== 'messages') deny();
+  if (input.action === 'sessions') {
+   if (input.operation === 'list') return { sessions: (await catalog()).map(row => ({ id: row.id, name: row.title, chatStatus: bindings.sessions[row.id]?.status ?? 'unselected', owner: 'gateway-plugin' })) };
+   await owned(input.sessionId);
+   if (input.operation === 'set') { await bindings.select(input.sessionId, input.status); return { updated: true }; }
+   if (input.operation === 'preview') return { messages: (await history(input.sessionId)).messages.slice(-3) };
+   deny();
+  }
+  const id = input.streamId;
+  if (!selected(id)) deny();
+  if (input.action === 'dashboard-tools') {
+   if (input.op === 'list') return { tools: (await mcpTools.list()).map(({ name, kind, description }) => ({ name, kind, description })) };
+   if (input.op !== 'call' || typeof input.tool !== 'string') deny();
+   return { result: await mcpTools.call(input.tool, input.args ?? {}, { readOnly: input.readOnly === true }) };
+  }
+  if (input.action === 'changes') { await observe(id); return log.since(id, input.since, { epoch: input.epoch }); }
+  if (input.action === 'read') {
+   const row = await owned(id), native = await observe(id), stream = log.head(id);
+   const page = await history(id, input.before);
+   // Gateway commands are often intentionally absent from agent/model history.
+   // Retain a bounded presentation-only command result, not fabricated model messages.
+   if (input.before === undefined) for (const entry of (native.commands ?? []).slice(-3)) {
+    page.messages.push({ id: 'command:' + entry.id, role: 'user', text: String(entry.text).slice(0, 2000) });
+    page.messages.push({ id: 'command-result:' + entry.id, role: 'assistant', text: String(entry.output).slice(0, 4000) });
+   }
+   return { id, title: row.title, projectId: null, ...page, stream, busy: native.busy === true, readOnly: false, activity: null };
+  }
+  if (input.action === 'submission-status') {
+   if (!UUID.test(input.id ?? '')) deny();
+   const entry = await journal.lookup(input.id);
+   if (!entry || JSON.parse(entry.fingerprint).id !== id) return { status: 'unknown' };
+   const result = await call({ action: 'operation-status', chat_id: id, operation_id: input.id });
+   return { status: ['completed', 'output-ready'].includes(result.status) ? 'accepted' : 'unknown' };
+  }
+  if (input.action === 'send') {
+   if (!UUID.test(input.id ?? '') || typeof input.text !== 'string' || !input.text.trim() || input.text.length > 32000 || input.attachments?.length || input.mode) deny();
+   await owned(id);
+   return journal.run(input.id, { action: 'plugin-send', id, text: input.text }, async () => {
+    const result = await call({ action: 'send', chat_id: id, operation_id: input.id, text: input.text });
+    if (result.chatId !== id || result.operationId !== input.id || !['completed', 'output-ready', 'pending', 'failed'].includes(result.status)) deny();
+    if (!watched.has(id)) watched.set(id, null);
+    log.append(id, 'history.reset', {});
+    // Pending is admission ONLY. Never label it completed or silently retry it.
+    return { accepted: true, operation: input.text.startsWith('/') ? 'command' : 'prompt', completion: ['completed', 'failed'].includes(result.status) ? result.status : 'pending', ...(result.output ? { output: String(result.output).slice(0, 12000) } : {}) };
+   });
+  }
+  deny();
+ }
+ return { features: FEATURES, log, async dispatch(...args) { const result = await dispatch(...args); if (Buffer.byteLength(JSON.stringify(result)) > 220000) deny(); return result; }, async stop() { stopped = true; clearInterval(timer); await mcpTools.stop(); await api.stop(); } };
+}

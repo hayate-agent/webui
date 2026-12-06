@@ -1,0 +1,7 @@
+name: hayate-webui-gateway
+label: Hayate WebUI Gateway
+kind: platform
+version: 0.1.0
+description: Native gateway-owned WebUI conversations and slash commands, without a second runtime.
+author: Hayate Agent
+license: Apache-2.0
