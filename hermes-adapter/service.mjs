@@ -4,6 +4,7 @@ import { createEventLog } from '../pi-adapter/event-log.mjs';
 import { connectorState, operationJournal, ID, UUID } from './state.mjs';
 import { createProjection, dialogs, message } from './projection.mjs';
 import { createReactions } from './reactions.mjs';
+import { executeSlash, isSlashCommand } from './slash-command.mjs';
 import { noMcpTools } from './mcp-config.mjs';
 
 export const FEATURES = ['working-directory-v1', 'turn-control-v1', 'generation-control-v1', 'standalone-chats', 'reactions-v1', 'idempotent-stream-create', 'session-bindings-v1', 'dialog-answer-v1', 'work-list-v1', 'work-step-v1'];
@@ -178,17 +179,29 @@ export async function createHermesService({ gateway, directory, roots, sharedSes
    if (!UUID.test(input.id ?? '') || typeof input.text !== 'string' || !input.text.trim() || input.text.length > 32000 || input.attachments?.length || input.mode && !['steer', 'followUp'].includes(input.mode)) deny();
    await attach(id); const snapshot = projection.get(id).snapshot;
    const prior = await journal.lookup(input.id);
-   const steer = input.mode === 'steer';
+   const slash = isSlashCommand(input.text);
+   const steer = !slash && input.mode === 'steer';
    const intent = { action: 'send', id, text: input.text, mode: input.mode ?? null, ...(steer ? { controlRef: input.controlRef } : {}) };
    // Reuse a completed receipt even when the execution has since ended; unknown steer ACKs stay fenced.
    if (steer && !prior && (!snapshot.running || !Number.isInteger(input.controlRef) || input.controlRef !== snapshot.execution_generation)) throw Error('Hermes execution is no longer available for steering');
    return journal.run(input.id, intent, async () => {
+    if (slash) {
+     const result = await executeSlash(request, id, input.text);
+     if (['send', 'skill'].includes(result.type)) {
+      if (typeof result.message !== 'string' || !result.message.trim()) throw Error('Hermes command returned no prompt');
+      const receipt = await request('prompt.submit', { session_id: id, text: result.message, submission_id: input.id, queued: input.mode === 'followUp' });
+      if (receipt.ref?.session_id !== id) throw Error('Hermes admission session mismatch');
+      return { accepted: true, ...(result.notice ? { output: String(result.notice).slice(0, 12000) } : {}) };
+     }
+     attached.delete(id); log.append(id, 'history.reset', {});
+     return { accepted: true, operation: 'command', output: String(result.output ?? result.notice ?? '').slice(0, 12000), ...(result.type === 'prefill' && typeof result.message === 'string' ? { prefill: result.message.slice(0, 32000) } : {}) };
+    }
     const params = steer ? { session_id: id, text: input.text, execution_generation: input.controlRef } : { session_id: id, text: input.text, submission_id: input.id, queued: input.mode === 'followUp' };
     const receipt = await request(steer ? 'session.steer' : 'prompt.submit', params);
     if (steer && receipt.status !== 'queued') throw Error('Hermes steer was not confirmed');
     if (!steer && receipt.ref?.session_id !== id) throw Error('Hermes admission session mismatch');
     return { accepted: true, ...(receipt.admission_id ? { admissionId: receipt.admission_id } : {}) };
-   }, { retryPending: !steer });
+   }, { retryPending: !steer && !slash });
   });
   if (input.action === 'stop') {
    await attach(id); const snapshot = projection.get(id).snapshot;

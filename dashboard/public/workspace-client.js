@@ -5,7 +5,6 @@ import { pickDirectory } from './dir-picker.js';
 import { canChooseDirectory, canControlTurn, canCreateDirectory, directoryRequest, makeDirectoryRequest, stopRequest, canBindSessions, sessionBindingRequest, dialogAnswerRequest, captureDeliveryIntent } from './agent-kind.js';
 import { createComposer } from './ui/composer.jsx';
 import { createMediaDrafts, uploadImageChunks } from './media-drafts.js';
-import { supportsImageDraft } from './image-capability.js';
 import { choiceToSend, modelOutcome, readBackOutcome, handoverMessage } from './new-chat-model.js';
 import { renderChatMessage, renderLiveThinking, renderLiveTool, tickElapsed } from './ui/message.jsx';
 import { setupMobileNavigation } from './mobile-nav.js';
@@ -245,9 +244,8 @@ export async function mountWorkspace({ request, notice, markdown }) {
   const body = node('section', undefined, 'workspace-content');
   const { host: composerHost, composer, input, send, piMode, piStop, attach, files, attachments, replyBar, replyLabel, replyText, replyCancel, speech, speechStatus } = createComposer();
   const mediaDrafts = createMediaDrafts();
-  const supportsImages = () => supportsImageDraft({ remoteSelection, browsingAgent, streamId, state, agentSnapshots });
   function renderAttachments() {
-    attach.hidden = !supportsImages();
+    attach.hidden = false;
     attachments.replaceChildren();
     for (const item of mediaDrafts.list(activeDraftKey)) {
       const row = node('div', undefined, 'ui-attachment'); row.dataset.draftId = item.id; const image = node('img'); image.src = item.url; image.alt = item.file.name; image.title = item.file.name;
@@ -277,7 +275,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
     try { return await uploadImageChunks(item.file, sendChunk, update); }
     finally { uploading.delete(item.id); if (!uploading.size) delete send.dataset.uploading; if (sendLabel && idle !== undefined) sendLabel.textContent = idle; renderAttachments(); }
   }
-  const addImages = selected => { if (sending) { notice('A message is being sent; add images afterwards.'); return; } if (!supportsImages()) { notice('This chat has not advertised image support. Your files were not sent.'); return; } try { mediaDrafts.add(activeDraftKey, selected); renderAttachments(); } catch (error) { notice(error.message); } };
+  const addImages = selected => { if (sending) { notice('A message is being sent; add images afterwards.'); return; } try { mediaDrafts.add(activeDraftKey, selected); renderAttachments(); } catch (error) { notice(error.message); } };
   attach.onclick = () => files.click();
   // Folder choice for a NEW chat is optional: without one the agent works in its own working directory (cwd).
   let attempts = new Map();
@@ -2028,7 +2026,6 @@ export async function mountWorkspace({ request, notice, markdown }) {
   composer.onsubmit = event => { event.preventDefault(); if (sending || creatingModelChat || remoteSelection?.modelPending || remoteSelection?.stale) return; sending = true; send.disabled = true; renderAttachments(); run(async () => {
     try {
     if (!input.value.trim() && !mediaDrafts.list(activeDraftKey).length) return;
-    if (mediaDrafts.list(activeDraftKey).length && !supportsImages()) throw Error('This conversation does not support images; files retained, nothing sent');
     const submittedDraft = activeDraftKey, submittedReply = reply, submittedFeatures = [...(agentRoster.find(agent => agent.id === (remoteSelection?.agentId ?? browsingAgent))?.features ?? [])];
     const submittedIntent = captureDeliveryIntent(submittedFeatures, piMode.value, remoteSelection?.conversation);
     const submittedMode = submittedIntent.mode, submittedControlRef = submittedIntent.controlRef;
@@ -2171,13 +2168,14 @@ export async function mountWorkspace({ request, notice, markdown }) {
           attempts.delete(key); sessionStorage.setItem('workspace.pending', JSON.stringify([...attempts]));
           throw Error(SEND_REFUSALS[delivery.refused] ?? SEND_REFUSALS.rejected);
         }
-        if (delivery?.operation === 'compact') notice('Kompaktierung gestartet; Session reserviert.');
-        else if (delivery?.operation === 'reload') {
+        if (delivery?.output) notice(delivery.output);
+        if (delivery?.operation === 'compact') notice('Kompaktiert …');
+        else if (delivery?.operation === 'reload' && delivery.completion !== 'completed') {
           // Admitted, not finished. The notice ends by itself as soon as the chat is listed again.
-          const waiting = 'Reload läuft … PI verbindet sich neu.';
+          const waiting = 'Reload läuft …';
           notice(waiting, { sticky: true });
           void watchReload({ list: () => peerRequest(agentId, 'streams', { action: 'list' }), streamId: remoteId, cancelled: () => errorBox.textContent !== waiting })
-            .then(result => { if (errorBox.textContent !== waiting) return; notice(result === 'back' ? '' : 'Reload gesendet, PI hat sich nicht zurückgemeldet. Im Terminal prüfen.'); if (result === 'back' && remoteSelection?.agentId === agentId && remoteSelection.streamId === remoteId) { remoteSelection.signature = undefined; void showRemote(remoteSelection, true).catch(() => {}); } });
+            .then(result => { if (errorBox.textContent !== waiting) return; notice(result === 'back' ? '' : 'Reload unbestätigt.'); if (result === 'back' && remoteSelection?.agentId === agentId && remoteSelection.streamId === remoteId) { remoteSelection.signature = undefined; void showRemote(remoteSelection, true).catch(() => {}); } });
         }
         else if (receipt) receipt.unconfirmed = false;
         attempts.delete(key);
@@ -2186,8 +2184,11 @@ export async function mountWorkspace({ request, notice, markdown }) {
         if (folderChoice?.agentId === agentId) { folderChoice = undefined; renderFolder(); }
         clearSentDraft(submittedDraft, typed);
         for (const item of submittedImages) mediaDrafts.remove(submittedDraft, item.id); renderAttachments();
+        if (projectId === submittedProject && navigationRevision === submittedNavigation && input.value.trim() === typed) { input.value = ''; if (reply === submittedReply) { reply = undefined; renderReply(); } }
+        // Clear only the submitted draft before applying native command input,
+        // including a prefill that happens to equal the submitted command.
+        if (delivery?.prefill && activeDraftKey === submittedDraft) { input.value ||= delivery.prefill; storeDraft(); }
         if (projectId === submittedProject && navigationRevision === submittedNavigation) {
-          if (input.value.trim() === typed) { input.value = ''; if (reply === submittedReply) { reply = undefined; renderReply(); } }
           const snapshot = await peerRequest(agentId, 'streams', { action: 'list' });
           if (navigationRevision === submittedNavigation) { peerState = mergeSnapshot(agentSnapshots.get(agentId) ?? peerState, snapshot); agentSnapshots.set(agentId, peerState); await reopenAfterSend(agentId, remoteId); }
         }

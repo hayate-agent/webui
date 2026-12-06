@@ -33,6 +33,19 @@ async function fixture(t) {
  t.after(async () => { await service.stop(); await rm(home, { recursive: true, force: true }); });
  return { home, root, gateway, service, directory };
 }
+test('explicit Hermes slash commands execute natively, show output and never become steer/model input', async t => {
+ const { service, gateway } = await fixture(t);
+ const ask = input => service.dispatch('messages', input, randomUUID());
+ await ask({ action: 'sessions', operation: 'set', sessionId: 'session', status: 'active' });
+ const native = gateway.request.bind(gateway);
+ gateway.request = async (method, params) => method === 'slash.exec' ? (gateway.calls.push({ method, params }), { output: 'Native command result' }) : native(method, params);
+ const input = { action: 'send', streamId: 'session', id: randomUUID(), text: '/reload', mode: 'steer', controlRef: 0 };
+ assert.deepEqual(await ask(input), { accepted: true, operation: 'command', output: 'Native command result' });
+ assert.deepEqual(await ask(input), { accepted: true, operation: 'command', output: 'Native command result' });
+ assert.equal(gateway.calls.filter(row => row.method === 'slash.exec').length, 1);
+ assert.equal(gateway.calls.some(row => ['prompt.submit', 'session.steer'].includes(row.method)), false);
+});
+
 test('canonical reactions are connector metadata, shared history refused, and wake uses ordinary admission only', async t => {
  const {service,gateway,root}=await fixture(t);const ask=(cap,input)=>service.dispatch(cap,input,randomUUID());
  await ask('messages',{action:'sessions',operation:'set',sessionId:'session',status:'active'});

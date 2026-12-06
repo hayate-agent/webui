@@ -6,7 +6,7 @@ import { validPng } from './image-fixture.mjs';
 // Real built page: an image draft is a thumbnail with a small remove button; while it uploads the thumbnail shows
 // progress and the send button says so; the sent image stays visible in the pending receipt; spacing in the live tail.
 const png = Buffer.from(validPng, 'base64');
-const stream = { id: 's1', projectId: null, title: 'Chat', updatedAt: 1, messages: [], cwd: '/w', features: ['image-prompt-v1'], pi: true };
+const stream = { id: 's1', projectId: null, title: 'Chat', updatedAt: 1, messages: [], cwd: '/w', features: [], pi: true }; // announces NO image feature: attaching must work anyway, the agent decides
 const state = { agent: 'a', projects: [], streams: [stream], roots: ['/w'], settings: {} };
 let release, chunks = 0, failMessages = true; const gate = new Promise(resolve => { release = resolve; });
 const backend = createServer(async (req, res) => {
@@ -29,6 +29,7 @@ const browser = await chromium.launch({ headless: true });
 try {
   const page = await browser.newPage({ viewport: { width: 1200, height: 900 } });
   await page.goto(origin); await page.waitForSelector('.workspace-stream-row'); await page.locator('.workspace-stream-row button').first().click();
+  assert.equal(await page.locator('button[aria-label="Attach images"]').isVisible(), true, 'attach button is visible for a chat that announces no image feature');
   await page.locator('input[type=file]').setInputFiles([{ name: 'image.png', mimeType: 'image/png', buffer: png }, { name: 'second.png', mimeType: 'image/png', buffer: png }]);
   const thumb = page.locator('.ui-attachment').first(); await page.locator('.ui-attachment').nth(1).waitFor();
   const box = await thumb.boundingBox(), remove = await thumb.locator('button').boundingBox();

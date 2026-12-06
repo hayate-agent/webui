@@ -62,8 +62,8 @@ export async function createPiService({ directory, roots, port = 0, executable =
   const owners = await createOwnerServer(directory), workers = new Map(), streams = new Set();
   // Every PI chat is a live process (~270 MB). The limit is generous and can be changed per machine; reaching it is reported by name, never as a generic conflict.
   const MAX_WORKERS = Math.max(1, Number.parseInt(process.env.PI_WEBUI_MAX_WORKERS ?? '', 10) || 24);
-  let pendingCreations = 0, stopping = false;
-  const resuming = new Set(), RESUME_QUIET_MS = 20000;
+  let pendingCreations = 0, pendingPreviews = 0, stopping = false;
+  const resuming = new Set(), reloading = new Set(), RESUME_QUIET_MS = 20000;
   const creations = new Map();
   const liveTexts = new Map(), names = new Map(), liveThinking = new Map(), liveTools = new Map();
   // Extension point: `sinks` observe every stream envelope (auditing, forwarding).
@@ -328,15 +328,27 @@ export async function createPiService({ directory, roots, port = 0, executable =
         let cwd;
         try { cwd = await realpath(body.cwd || await defaultDirectory()); } catch { return json(404, { error: 'Directory not found' }); }
         if (!allowed.some(root => cwd === root || !path.relative(root, cwd).startsWith('..') && !path.isAbsolute(path.relative(root, cwd))) || !(await stat(cwd)).isDirectory()) return json(403, { error: 'Workspace outside allowed roots' });
-        if (children.size + pendingCreations >= 8) return json(409, { error: 'PI worker limit reached' });
-        const worker = makeRpc({ cwd, executable, noSession: true });
-        children.add(worker); worker.once('exit', () => children.delete(worker));
-        let result;
+        // One bounded, temporary preview slot stays available even when all
+        // persistent chat slots are occupied. Reading defaults must not require
+        // closing a user's live chat (nor inherit the obsolete eight-chat cap).
+        if (pendingPreviews) return json(409, { error: 'Model preview already running', code: 'preview-busy' });
+        pendingPreviews++;
+        let worker, result, released = false;
+        const releasePreview = () => { if (!released) { released = true; pendingPreviews--; } };
         try {
+          worker = makeRpc({ cwd, executable, noSession: true });
+          children.add(worker); worker.once('exit', () => { children.delete(worker); releasePreview(); });
           const [available, state] = await Promise.all([worker.command('get_available_models', {}, 15000), worker.command('get_state', {}, 15000)]);
           if (!Array.isArray(available?.models) || !state || !('model' in state) || !('thinkingLevel' in state)) throw Error('Unsupported PI RPC');
           result = { models: modelChoices(available.models), current: currentChoice(state.model, state.thinkingLevel) };
-        } finally { await worker.close(); }
+        } finally {
+          // A lost shutdown ACK is not proof of process exit. Keep admission
+          // reserved until the native owner reports exit, even if close fails.
+          if (worker) {
+            try { await worker.close(); }
+            finally { if (worker.nativeExited === true) { children.delete(worker); releasePreview(); } }
+          } else releasePreview();
+        }
         return json(200, result);
       }
       if (url.pathname === '/api/pi/dirs' && req.method === 'POST') {
@@ -411,6 +423,7 @@ export async function createPiService({ directory, roots, port = 0, executable =
       const match = /^\/api\/pi\/sessions\/([a-zA-Z0-9_-]{1,128})(?:\/(prompt|abort|snapshot|dialog|release|rename|fork|media|changes|image|outline|around|work|step|resume|models|model|react))?$/.exec(url.pathname);
       if (!match) return json(404, { error: 'Unknown PI route' });
       const [, id, action = 'snapshot'] = match, worker = workers.get(id);
+      if (req.method === 'POST' && reloading.has(id)) return json(409, { error: 'PI reload is in progress', code: 'not-delivered', reason: 'busy' });
       if (req.method === 'POST' && action === 'media') {
         if (!worker && !owners.list().some(owner => owner.id === id && owner.features.includes('image-prompt-v1'))) return json(409, { error: 'Reload this PI connector to enable image messages' });
         const result = media.chunk(id, body);
@@ -582,7 +595,7 @@ export async function createPiService({ directory, roots, port = 0, executable =
         if (!item) return json(404, { error: 'Session unavailable' });
         // ONE resume per session at a time, reserved BEFORE anything asynchronous happens; ownership is checked again under the reservation
         // (a request that waited for the first one finds its live session instead of starting a second PI).
-        if (resuming.has(item.nativeId)) return json(409, { error: 'This session is being continued', code: 'busy' });
+        if (resuming.has(item.nativeId) || reloading.has(item.nativeId)) return json(409, { error: 'This session is being continued', code: 'busy' });
         resuming.add(item.nativeId);
         let reservedSlot = false;
         try {
@@ -723,7 +736,40 @@ export async function createPiService({ directory, roots, port = 0, executable =
       }
       if (action === 'prompt' && body.text.trim() === '/reload' && body.attachments?.length) return json(400, { error: 'Reload cannot include images; remove or keep them for a normal message' });
       if (action === 'prompt' && body.text.trim() === '/reload') {
-        if (worker) return json(409, { error: 'Reload currently requires a native TUI owner' });
+        if (worker) {
+          // Existing detached brokers keep their loaded JS across gateway updates.
+          // Discover an already-loaded native command instead of restarting them
+          // or sending an unknown /reload string to the model.
+          reloading.add(id);
+          try {
+            let commands;
+            try { ({ commands } = await worker.command('get_commands')); } catch { /* Older detached brokers lack discovery, not permission. */ }
+            const command = ['webui-rpc-reload', 'webui-reload-runtime'].find(name => commands?.some(item => item.name === name && item.source === 'extension'));
+            if (command) {
+              if (command === 'webui-rpc-reload') await worker.command('reload');
+              else await worker.command('prompt', { message: '/' + command });
+              worker.initialSnapshot = undefined;
+            } else {
+              // Upgrade an old broker only after its verified native exit. Keep
+              // every other writer out until the same saved session is attached.
+              const state = await worker.command('get_state');
+              if (worker.busy || state.isStreaming || state.isCompacting || state.pendingMessageCount) return json(409, { error: 'PI is working; reload after the current response finishes', code: 'not-delivered', reason: 'busy' });
+              if (typeof state.sessionFile !== 'string') throw Error('PI has no saved session to reload');
+              const saved = await stat(state.sessionFile);
+              if (!saved.isFile() || saved.size === 0) throw Error('PI has no saved session to reload');
+              await worker.close();
+              if (stopping) throw Error('PI adapter shutting down');
+              const replacement = makeRpc({ cwd: worker.cwd, executable, resume: state.sessionFile, nativeId: id });
+              workers.set(id, replacement); children.add(replacement);
+              replacement.on('event', event => { replacement.initialSnapshot = undefined; recordEvent({ sessionId: id, event }); broadcast({ sessionId: id, event }); });
+              replacement.once('exit', () => { children.delete(replacement); if (workers.get(id) === replacement) workers.delete(id); broadcast({ type: 'sessions', sessions: list() }); });
+              try { await replacement.ready(); }
+              catch (error) { if (replacement.persistent && replacement.mayOwnNative) { replacement.closed = true; replacement.scheduleReconnect(); } throw error; }
+              if (replacement.id !== id) throw Error('PI reload session identity mismatch');
+            }
+            return json(200, { accepted: true, operation: 'reload', completion: 'completed' });
+          } finally { reloading.delete(id); }
+        }
         if (!owners.list().find(owner => owner.id === id)?.features?.includes('reload-v1')) return json(409, { error: 'Connected PI uses an older connector; reload once in its terminal or start a new native session to enable WebUI reload' });
         return json(200, await owners.command(id, 'reload'));
       }

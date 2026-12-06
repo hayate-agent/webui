@@ -96,6 +96,30 @@ to retry. Annotation storage is bounded and fails closed instead of pruning.
 Messages are resolved within their authorized native session, scanning at most
 50 history pages; unavailable/older targets are refused, never retargeted.
 
+### Slash-command compatibility on the installed hosts
+
+Canonical mode executes explicit slash input through native `slash.exec` and,
+only for an explicit not-owned refusal, `command.dispatch`. It does not impose a
+WebUI command allowlist or silently convert a command into steer/model input.
+
+**Native-runs is not slash-command capable on the currently installed hosts.**
+Read-only checks on 2026-12-06 confirmed this on both `karsten@192.168.1.50`
+(kalliope-7-3) and `karsten@192.168.1.53` (kaenguru): authenticated
+`GET /v1/capabilities` advertises session/run APIs but no slash/command endpoint,
+and `hermes gateway attach --json` exits 2 because `attach` is not a command.
+No host upgrade, gateway restart, TUI sidecar or productive command was attempted.
+Sending `/reload` in `/v1/runs` input is ordinary model input, not a native reload,
+and must not be used as evidence that this requirement is complete.
+
+Completion requires a profile/session-scoped command API in the native gateway,
+including native command results and mutation acknowledgement, followed by its
+connector integration and a disposable live-session acceptance check. A generic
+CLI child is not an equivalent substitute: environment/model/history changes
+must affect the owning runtime, and uncertain mutations must not be replayed.
+Until that native capability is supplied, the operator's all-Hermes slash-command
+requirement remains open. Do not start the excluded legacy TUI sidecar or upgrade
+the installed Hermes hosts merely to hide this compatibility gap.
+
 ### Native-runs safety and reduced capability surface
 
 - Only sessions created by this connector are writable. Optional explicit
@@ -260,8 +284,15 @@ Installing this service does not restart Hermes. Keep the checkout available.
   the main runtime label explicitly marks unavailable subagent projection.
 - Canonical mode does not advertise rename until its revision-fenced metadata
   mutation contract is integrated; native-runs mode supports it as described above.
-- No media upload, branch, remote secret/sudo entry, arbitrary slash/RPC
-  forwarding, model-management UI, goal/loop control or OpenUI tool bridge in this
+- Canonical mode executes operator slash input through native `slash.exec`, with
+  `command.dispatch` fallback only for its explicit not-owned refusal. Native
+  send/skill directives become normal admissions; exec output/prefill is returned
+  to the composer. Commands are never demoted to steer/model text by WebUI mode
+  heuristics, and uncertain command ACKs are not replayed. Native authorization
+  still applies. Native-runs currently has no slash-dispatch API: unchanged
+  `/v1/runs` input alone is NOT evidence that a command executed natively.
+- No media upload, branch, remote secret/sudo entry, arbitrary raw RPC
+  forwarding, model-management UI or OpenUI tool bridge in this
   slice. Unavailable capabilities are not advertised. Clarify supports text (and
   skip/cancel as empty answer); richer multi-select rendering remains native.
 - Opening the first bounded page reads at most 40 native transcript rows and keeps
