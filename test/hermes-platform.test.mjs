@@ -1,0 +1,65 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { createPlatformService } from '../hermes-adapter/platform-service.mjs';
+import { readConfig } from '../hermes-adapter/main.mjs';
+
+test('gateway-plugin mode is explicit, never adopts native-runs state or invents turn control', async t => {
+ const directory = await mkdtemp(path.join(os.tmpdir(), 'platform-service-'));
+ t.after(() => rm(directory, { recursive: true, force: true }));
+ const config = path.join(directory, 'config.json');
+ await writeFile(config, JSON.stringify({ endpoint: 'https://example.test', directory, transport: 'gateway-plugin', nativeUrl: 'http://127.0.0.1:8642/p/test', nativeKeyFile: '/private/key' }));
+ assert.equal((await readConfig(config)).transport, 'gateway-plugin');
+ const chats = [], calls = [], receipts = new Map(); let fail = false, output = 'Native version', revision = 0, pending = false;
+ const api = { async stop() {}, async json(method, route, body) {
+  calls.push({ method, route, body });
+  if (method === 'GET') return { data: [{ id: 1, role: 'assistant', content: 'Native history' }] };
+  if (body.action === 'capabilities') return { protocol: 'hayate-webui-gateway-v1', native_commands: true, session_adoption: false };
+  if (body.action === 'list') return { chats };
+  if (body.action === 'create') { const row = { id: body.chat_id, title: body.title, nativeId: 'native1' }; chats.push(row); return row; }
+  if (body.action === 'read') return { busy: pending, revision };
+  if (body.action === 'operation-status') return receipts.get(body.operation_id) ?? { status: 'unknown' };
+  if (body.action === 'send') { if (fail) throw Error('lost ACK'); const result = { status: pending ? 'pending' : 'completed', operationId: body.operation_id, chatId: body.chat_id, output }; receipts.set(body.operation_id, result); return result; }
+  throw Error('unexpected native call');
+ } };
+ const create = () => createPlatformService({ api, directory, nativeUrl: 'http://127.0.0.1:8642/p/test' });
+ let service = await create();
+ t.after(() => service.stop());
+ const dispatch = (cap, input) => service.dispatch(cap, input, randomUUID());
+ const key = randomUUID(); const chat = await dispatch('streams', { action: 'create', idempotencyKey: key });
+ assert.equal(chat.id, key);
+ await dispatch('streams', { action: 'create', idempotencyKey: key });
+ assert.equal(calls.filter(c => c.body?.action === 'create').length, 1);
+ const listed = await dispatch('streams', { action: 'list' });
+ assert.equal(listed.streams[0].id, key);
+ assert.equal(listed.features.some(f => /control|steer|follow/.test(f)), false);
+ assert.equal((await dispatch('messages', { action: 'read', streamId: key })).messages[0].text, 'Native history');
+ const input = { action: 'send', streamId: key, id: randomUUID(), text: '/version' };
+ assert.equal((await dispatch('messages', input)).output, 'Native version');
+ await dispatch('messages', input);
+ await service.stop(); service = await create(); await dispatch('messages', input);
+ assert.equal(calls.filter(c => c.body?.action === 'send').length, 1, 'restart cannot replay native command');
+ await assert.rejects(dispatch('messages', { ...input, text: '/stop' }));
+ await assert.rejects(dispatch('messages', { ...input, id: randomUUID(), mode: 'steer' }));
+ await assert.rejects(dispatch('messages', { ...input, streamId: randomUUID() }));
+ assert.equal((await dispatch('messages', { action: 'submission-status', streamId: key, id: input.id })).status, 'accepted');
+ fail = true;
+ const unknown = { ...input, id: randomUUID() };
+ await assert.rejects(dispatch('messages', unknown));
+ fail = false; await service.stop(); service = await create(); await assert.rejects(dispatch('messages', unknown));
+ assert.equal(calls.filter(c => c.body?.action === 'send').length, 2);
+ pending = true;
+ const head = await dispatch('messages', { action: 'read', streamId: key });
+ await dispatch('messages', { ...input, id: randomUUID(), text: 'slow native turn' });
+ const initial = await dispatch('messages', { action: 'changes', streamId: key, since: head.stream.seq });
+ pending = false; revision++;
+ const later = await dispatch('messages', { action: 'changes', streamId: key, since: initial.seq });
+ assert.ok(later.events.some(e => e.kind === 'history.reset'), 'late native output refreshes clients without another send');
+ assert.ok(later.events.some(e => e.kind === 'turn.status' && e.data.busy === false));
+ assert.equal(calls.filter(c => c.body?.action === 'send').length, 3, 'observation never resubmits');
+ assert.equal(calls.some(c => c.route === '/v1/runs' || c.route.endsWith('/steer')), false, 'slash never becomes model input');
+ await assert.rejects(createPlatformService({ api, directory, nativeUrl: 'http://127.0.0.1:8642/p/foreign' }));
+});

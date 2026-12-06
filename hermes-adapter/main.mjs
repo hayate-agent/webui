@@ -10,6 +10,7 @@ import { enrollRelay, startHermesRelay } from './relay.mjs';
 import { privateDirectory } from './state.mjs';
 import { HermesRunsHttp, readNativeKey } from './runs-http.mjs';
 import { createRunsService } from './runs-service.mjs';
+import { createPlatformService } from './platform-service.mjs';
 import { readPairingCode } from '../scripts/pairing-input.mjs';
 
 /**
@@ -46,10 +47,10 @@ export async function readConfig(file) {
  if (!config || Array.isArray(config) || typeof config !== 'object' || Object.keys(config).some(key => !keys.has(key))) throw Error('Invalid Hermes connector configuration');
  const url = new URL(config.endpoint);
  if (url.protocol !== 'https:' || url.origin !== config.endpoint || url.username || url.password) throw Error('Canonical HTTPS relay endpoint required');
- const runs = config.transport === 'native-runs';
- if (config.transport !== undefined && !['canonical', 'native-runs'].includes(config.transport)) throw Error('Unsupported Hermes transport');
+ const runs = ['native-runs', 'gateway-plugin'].includes(config.transport);
+ if (config.transport !== undefined && !['canonical', 'native-runs', 'gateway-plugin'].includes(config.transport)) throw Error('Unsupported Hermes transport');
  if (runs && (typeof config.nativeUrl !== 'string' || !path.isAbsolute(config.nativeKeyFile ?? '') || config.startGateway || config.executable || config.roots || config.allowInsecureNativeHost !== undefined && typeof config.allowInsecureNativeHost !== 'boolean')) throw Error('Invalid native runs configuration');
- if (!runs && (config.nativeUrl || config.nativeKeyFile || config.allowInsecureNativeHost)) throw Error('Native settings require explicit native-runs mode');
+ if (!runs && (config.nativeUrl || config.nativeKeyFile || config.allowInsecureNativeHost)) throw Error('Native settings require explicit native-runs or gateway-plugin mode');
  if (!path.isAbsolute(config.directory ?? '') || !runs && (!Array.isArray(config.roots) || !config.roots.length || config.roots.some(root => typeof root !== 'string' || !path.isAbsolute(root)))
   || config.sharedSessions !== undefined && (!Array.isArray(config.sharedSessions) || config.sharedSessions.length > 200 || config.sharedSessions.some(id => typeof id !== 'string'))
   || config.profile !== undefined && (typeof config.profile !== 'string' || !/^[A-Za-z0-9_-]{1,80}$/.test(config.profile))
@@ -87,14 +88,15 @@ export async function main(args = process.argv.slice(2), { signals = process } =
  let gateway, service, relay;
  const stop = async () => { await relay?.stop(); await service?.stop(); if (!service) await gateway?.stop(); await lock.close(); await unlink(lockFile).catch(() => {}); };
  try {
-  if (config.transport === 'native-runs') {
+  if (['native-runs', 'gateway-plugin'].includes(config.transport)) {
    const api = new HermesRunsHttp({ url: config.nativeUrl, key: await readNativeKey(config.nativeKeyFile), allowInsecureHost: config.allowInsecureNativeHost });
    gateway = api;
    // A stop must also cut an in-flight probe (accepted but never answered), not wait for its timeout.
    const cut = () => { void api.stop(); }; startup.signal.addEventListener('abort', cut, { once: true });
    try {
     await waitForNativeApi(api, { signal: startup.signal });
-    service = await createRunsService({ api, ...config, mcpTools: createHermesMcpTools({ profile: config.profile }) });
+    const createService = config.transport === 'gateway-plugin' ? createPlatformService : createRunsService;
+    service = await createService({ api, ...config, mcpTools: createHermesMcpTools({ profile: config.profile }) });
    } finally { startup.signal.removeEventListener('abort', cut); }
   } else {
    gateway = new HermesGateway({ attach: nativeAttach(config) });

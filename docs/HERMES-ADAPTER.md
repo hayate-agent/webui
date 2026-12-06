@@ -120,6 +120,22 @@ Until that native capability is supplied, the operator's all-Hermes slash-comman
 requirement remains open. Do not start the excluded legacy TUI sidecar or upgrade
 the installed Hermes hosts merely to hide this compatibility gap.
 
+### Supported platform plugin alternative (opt-in)
+
+The separate [`hayate-webui-gateway` platform plugin](../hermes-adapter/gateway-plugin/README.md)
+and explicit `gateway-plugin` connector transport use Hermes' existing authenticated
+platform event callbacks. They do not modify Hermes sources, start a TUI sidecar,
+or send slash text through `/v1/runs`. Both ordinary messages and commands enter
+the native gateway's platform lifecycle, including native permission/confirmation
+handling. Delayed output/completion is observed read-only and published to clients.
+
+This mode creates new gateway-owned WebUI chats; it does **not** retrofit or adopt
+existing native-runs sessions. Use separate connector state and retain old chats
+and replay receipts. The plugin README documents public installation, exact API
+requirements, security boundaries, reduced features, testing and rollback.
+Local real-GatewayRunner tests do not establish deployment/live acceptance on the
+two hosts; the native-runs limitation above remains true for that transport.
+
 ### Native-runs safety and reduced capability surface
 
 - Only sessions created by this connector are writable. Optional explicit

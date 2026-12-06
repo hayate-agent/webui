@@ -1,5 +1,5 @@
 {
-  "contentDigest": "c42c0509ff0482a3960cc1228b7634ebd48c8da5d223a4383189e676435ad7e4",
+  "contentDigest": "14488dc819fe148c088350caec4fbf9ba4a58d3c5473e3adf77142b5b0d92670",
   "files": [
     {
       "mode": "100644",
@@ -44,7 +44,7 @@
     {
       "mode": "100644",
       "path": "PUBLIC-SOURCE.json",
-      "sha256": "f02987a28c6dfb15d44f8b76d5db53fff4a0ea6a3432a952f2843dda508708d2"
+      "sha256": "6f3ac03b671c62de95590fccd7a574041ad194552e36a6d84cb13c3c13e107d2"
     },
     {
       "mode": "100644",
@@ -694,7 +694,7 @@
     {
       "mode": "100644",
       "path": "docs/HERMES-ADAPTER.md",
-      "sha256": "c07ac010665699ef0034925394413c5ce87c93444426b4870c3c982e959c29e6"
+      "sha256": "c84e724ba3f8e636cc1562a2e481905938b4f42d7c504ad053d2d4a1f6fca172"
     },
     {
       "mode": "100644",
@@ -748,18 +748,43 @@
     },
     {
       "mode": "100644",
+      "path": "hermes-adapter/gateway-plugin/README.md",
+      "sha256": "1d971c50468623f50333dcaf25f82ebf4323e352c296f8287f0df7de40a599f5"
+    },
+    {
+      "mode": "100644",
+      "path": "hermes-adapter/gateway-plugin/__init__.py",
+      "sha256": "42977f97200ad10bb114780d6ac2a93750c5525fc25dbcb39cbdce71ad1dc36b"
+    },
+    {
+      "mode": "100644",
+      "path": "hermes-adapter/gateway-plugin/adapter.py",
+      "sha256": "1b94126906f96d507550a722d5862f8bd3bf423e12dc7d5c17d9592a72562f4a"
+    },
+    {
+      "mode": "100644",
+      "path": "hermes-adapter/gateway-plugin/plugin.yaml",
+      "sha256": "0cf03ca160c9d5fd121e1400591d1d3f358b3220928ec5707455146192203a81"
+    },
+    {
+      "mode": "100644",
       "path": "hermes-adapter/gateway.mjs",
       "sha256": "8a4a7be4ab10a66d38b1f61b86b5abacdbdfffb7543a3d59c83b2d70c77f40d1"
     },
     {
       "mode": "100644",
       "path": "hermes-adapter/main.mjs",
-      "sha256": "ccce76788759d7ca739a19f4de3534c459becc1a820f78b636a5b9f251b52925"
+      "sha256": "0ea6220844b977a61afd28007e6b4603ab53b17ee424f84ea2da1513c991c4dd"
     },
     {
       "mode": "100644",
       "path": "hermes-adapter/mcp-config.mjs",
       "sha256": "b3497240180c29736467d44db17a122a1271f95f6ec3bb94d1d61761cb68474f"
+    },
+    {
+      "mode": "100644",
+      "path": "hermes-adapter/platform-service.mjs",
+      "sha256": "1bb71d5c39c476f9a25e2b5eaf6e544f8a3f6fa8f8c1c9381e0d60a4b17487b5"
     },
     {
       "mode": "100644",
@@ -1268,6 +1293,11 @@
     },
     {
       "mode": "100644",
+      "path": "test/hermes-gateway-plugin.py",
+      "sha256": "0f4ff25acb0a193ec497052fabbc3aa591ce7b3b2a0abf078c3977c87fef1b22"
+    },
+    {
+      "mode": "100644",
       "path": "test/hermes-gateway.test.mjs",
       "sha256": "f91b6b669871b991107441d39c8de47777e476e33d87434a44b371b0593aef3d"
     },
@@ -1295,6 +1325,11 @@
       "mode": "100644",
       "path": "test/hermes-pairing.test.mjs",
       "sha256": "487669c899aecc45e6b57dc503ec4884d9d8c1a4153c5299868ca0420b8c8d04"
+    },
+    {
+      "mode": "100644",
+      "path": "test/hermes-platform.test.mjs",
+      "sha256": "a7a9717bed320d9c9e9f826db44e1d45fe84f41a8932f9f2896e503f8b55b2f5"
     },
     {
       "mode": "100644",
@@ -2124,5 +2159,5 @@
   ],
   "historyPolicy": "fresh public snapshot; no private ancestry or source author metadata",
   "schema": 1,
-  "sourceSHA": "f2674683e6296180354a9585402a395e0c2439ec"
+  "sourceSHA": "84fc6c1109e20ed86b6a0156e8ebe3f806de1072"
 }
