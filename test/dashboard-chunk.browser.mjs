@@ -21,6 +21,14 @@ try {
   page.on('pageerror', error => problems.push(String(error).slice(0, 160)));
   await page.goto(origin); await page.waitForSelector('[data-shell]');
   assert.ok(requested.includes('/app.js'), 'app.js was loaded');
+  assert.ok(requested.includes('/markdown-vendor.js'), 'the markdown vendor module was loaded');
+  const vendor = await page.request.get(`${origin}/markdown-vendor.js`);
+  assert.equal(vendor.status(), 200); assert.match(vendor.headers()['content-type'], /text\/javascript/);
+  const markdown = await page.evaluate(async () => {
+    const { marked, default: purify } = await import('/markdown-vendor.js');
+    return purify.sanitize(marked.parse('**hello** <a href="javascript:alert(1)">link</a>'));
+  });
+  assert.match(markdown, /<strong>hello<\/strong>/); assert.doesNotMatch(markdown, /javascript:/);
   assert.ok(!requested.includes('/dashboard.js'), 'the dashboard bundle is not loaded at start');
   const appBytes = (await (await page.request.get(`${origin}/app.js`)).body()).length;
   assert.ok(appBytes < 1000 * 1024, `app.js stays small (it is ${Math.round(appBytes / 1024)} KiB; OpenUI belongs in dashboard.js)`);

@@ -26,9 +26,45 @@ export function connectorDirectory(env = process.env, configFile = path.join(hom
 export default function piWebUIConnector(pi) {
   let socket, retry, generation = 0, active = false, context, promptReserved = false, connected = false, lastConnected = 0;
   const diagnostic = (reason, ctx = context) => console.error(JSON.stringify({ component: 'pi-connector', at: new Date().toISOString(), session: ctx?.sessionManager.getSessionId(), reason }));
+  const idleQueue = [];
+  const unknownOutcome = () => Object.assign(Error('Native prompt outcome unknown'), { promptOutcomeUnknown: true });
+  const rejectIdle = () => { for (const item of idleQueue.splice(0)) item.reject(Error('Connector disconnected before queued prompt was sent')); };
+  const drainIdle = () => {
+    while (active && connected && context?.isIdle() && !promptReserved && idleQueue.length) {
+      const item = idleQueue.shift();
+      promptReserved = true;
+      try {
+        pi.sendUserMessage(item.content, { expandPromptTemplates: true });
+        item.resolve({ accepted: true });
+      } catch (error) {
+        // A synchronous throw does not prove that the message was not accepted.
+        // Keep the reservation and discard waiting work rather than replaying.
+        item.reject(unknownOutcome());
+        rejectIdle();
+      }
+    }
+  };
+  // Nonce of the reload admitted by the bridge. The command handler running is the SDK's own proof
+  // that this slash command was dispatched; a slash command never starts an agent run, so no
+  // agent_settled will release the reservation. A successful reload emits session_shutdown first.
+  let reloadNonce;
   pi.registerCommand('webui-reload-runtime', {
     description: 'Reload the native PI runtime from the authenticated WebUI bridge',
-    handler: async (_args, ctx) => { await ctx.reload(); },
+    handler: async (args, ctx) => {
+      const ours = reloadNonce !== undefined && String(args).trim() === reloadNonce;
+      if (ours) reloadNonce = undefined;
+      let failed = false;
+      try { await ctx.reload(); }
+      catch (error) { failed = true; throw error; }
+      finally {
+        // Still active means this runtime was not replaced (refused, early return or error).
+        if (ours && active) {
+          promptReserved = false;
+          send({ type: 'event', event: { type: 'webui_reload_failed', ...(failed ? {} : { reason: 'not-reloaded' }) } });
+          drainIdle();
+        }
+      }
+    },
   });
   const send = record => {
     if (!socket || socket.destroyed) return;
@@ -58,12 +94,12 @@ export default function piWebUIConnector(pi) {
       const peer = net.createConnection(path.join(directory, 'owners.sock'));
       socket = peer; peer.setEncoding('utf8');
       const registrationTimer = setTimeout(() => { diagnostic('registration-timeout', ctx); peer.destroy(); }, 5000);
-      peer.on('connect', () => send({ type: 'register', sessionId: ctx.sessionManager.getSessionId(), cwd: ctx.cwd, name: ctx.sessionManager.getSessionName(), features: ['reload-v1', 'history-page-v1', 'image-prompt-v1', 'history-images-v1', 'history-outline-v1', 'session-model-v1', 'bounded-events-v1'] }));
+      peer.on('connect', () => send({ type: 'register', sessionId: ctx.sessionManager.getSessionId(), cwd: ctx.cwd, name: ctx.sessionManager.getSessionName(), features: ['reload-v1', 'history-page-v1', 'image-prompt-v1', 'history-images-v1', 'history-outline-v1', 'session-model-v1', 'bounded-events-v1', 'idle-prompt-v1', 'prompt-outcome-v1'] }));
       peer.on('error', () => diagnostic('socket-error', ctx));
       peer.on('close', () => {
         clearTimeout(registrationTimer);
         if (socket !== peer || current !== generation) return;
-        socket = undefined; if (connected) lastConnected = Date.now(); connected = false;
+        socket = undefined; if (connected) lastConnected = Date.now(); connected = false; rejectIdle();
         diagnostic('socket-closed', ctx);
         if (active) retry = setTimeout(connect, 500);
       });
@@ -72,7 +108,7 @@ export default function piWebUIConnector(pi) {
         onInvalid: () => { diagnostic('invalid-command', ctx); peer.destroy(); },
         onRecord: record => {
           if (socket !== peer || current !== generation) return;
-          if (record.type === 'registered') { clearTimeout(registrationTimer); connected = true; lastConnected = Date.now(); diagnostic('registered', ctx); return; }
+          if (record.type === 'registered') { clearTimeout(registrationTimer); connected = true; lastConnected = Date.now(); diagnostic('registered', ctx); drainIdle(); return; }
           if (record.type !== 'command' || typeof record.id !== 'string') { peer.destroy(); return; }
           void Promise.resolve().then(async () => {
             const { command, data = {} } = record;
@@ -83,10 +119,11 @@ export default function piWebUIConnector(pi) {
             if (command === 'reload') {
               if (!ctx.isIdle() || promptReserved) throw Error('Reload requires an idle session');
               promptReserved = true;
+              const nonce = reloadNonce = Math.random().toString(36).slice(2);
               // Ack means admitted, not completed. The native command owns reload.
               setTimeout(() => {
-                try { pi.sendUserMessage('/webui-reload-runtime', { expandPromptTemplates: true }); }
-                catch { promptReserved = false; send({ type: 'event', event: { type: 'webui_reload_failed' } }); }
+                try { pi.sendUserMessage(`/webui-reload-runtime ${nonce}`, { expandPromptTemplates: true }); }
+                catch { if (reloadNonce === nonce) { reloadNonce = undefined; promptReserved = false; } send({ type: 'event', event: { type: 'webui_reload_failed' } }); }
               }, 25);
               return { accepted: true, operation: 'reload', completion: 'reconnect-required' };
             }
@@ -105,13 +142,16 @@ export default function piWebUIConnector(pi) {
             }
             if (command === 'rename' && typeof data.name === 'string' && data.name.length <= 300) { pi.setSessionName(data.name); return {}; }
             if (command === 'prompt' && typeof data.text === 'string' && (data.text.trim() || data.images?.length) && data.text.length <= 100000) {
-              if (data.mode !== undefined && !['steer', 'followUp'].includes(data.mode)) throw Error('Invalid delivery mode');
+              if (data.mode !== undefined && !['steer', 'followUp', 'idle'].includes(data.mode)) throw Error('Invalid delivery mode');
               if ((!ctx.isIdle() || promptReserved) && !data.mode && !data.text.startsWith('/')) throw Error('Busy: choose steer or followUp explicitly');
               // Native PI dispatches extension commands, skills and templates.
               // The bridge must not reject input merely because it starts with /.
               const images = validatePromptImages(data.images);
               const content = images.length ? [...(data.text.trim() ? [{ type: 'text', text: data.text }] : []), ...images] : data.text;
-              const previousReservation = promptReserved;
+              if (data.mode === 'idle') {
+                if (idleQueue.length >= 32) throw Error('Idle queue full');
+                return new Promise((resolve, reject) => { idleQueue.push({ content, resolve, reject }); drainIdle(); });
+              }
               // PI runs registered extension commands immediately, without a model
               // turn or a completion event. sendUserMessage() is fire-and-forget:
               // reserving here would stick forever for a read-only command. Let
@@ -121,13 +161,13 @@ export default function piWebUIConnector(pi) {
               const extensionCommand = commandName !== undefined && pi.getCommands?.().some(item => item.source === 'extension' && item.name === commandName);
               if (!extensionCommand) promptReserved = true;
               try { pi.sendUserMessage(content, { ...(data.mode ? { deliverAs: data.mode } : {}), expandPromptTemplates: true }); }
-              catch (error) { promptReserved = previousReservation; throw error; }
+              catch { throw unknownOutcome(); }
               return { accepted: true };
             }
             throw Error('Unsupported command');
           }).then(data => { if (socket === peer) send({ type: 'response', id: record.id, success: true, data }); }, error => {
             // WHY it was refused travels as one fixed word (never the message): the dashboard words it for the operator.
-            const reason = /^Busy:/.test(error?.message) ? 'busy' : /^Invalid delivery mode/.test(error?.message) ? 'invalid-mode' : 'rejected';
+            const reason = error?.promptOutcomeUnknown ? 'unknown' : /^Busy:/.test(error?.message) ? 'busy' : /^Invalid delivery mode/.test(error?.message) ? 'invalid-mode' : 'rejected';
             if (socket === peer) send({ type: 'response', id: record.id, success: false, reason });
           });
         }
@@ -143,7 +183,7 @@ export default function piWebUIConnector(pi) {
     return { systemPrompt: event.systemPrompt + '\n\n<webui_openui>\n' + OPENUI_GUIDE + '\n</webui_openui>' };
   });
   for (const name of ['agent_start', 'agent_settled', 'message_start', 'message_update', 'message_end', 'tool_execution_start', 'tool_execution_update', 'tool_execution_end', 'session_info_changed', 'ui_prompt_start', 'ui_prompt_end']) {
-    pi.on(name, event => { if (name === 'agent_settled') promptReserved = false; if (active && context) send({ type: 'event', event: displayEvent(event) }); });
+    pi.on(name, event => { if (name === 'agent_settled') { promptReserved = false; drainIdle(); } if (active && context) send({ type: 'event', event: displayEvent(event) }); });
   }
-  pi.on('session_shutdown', () => { active = false; generation++; connected = false; lastConnected = 0; promptReserved = false; clearTimeout(retry); socket?.destroy(); socket = undefined; context = undefined; });
+  pi.on('session_shutdown', () => { active = false; generation++; connected = false; lastConnected = 0; promptReserved = false; rejectIdle(); clearTimeout(retry); socket?.destroy(); socket = undefined; context = undefined; });
 }

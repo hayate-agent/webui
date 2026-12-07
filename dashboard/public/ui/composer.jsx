@@ -34,7 +34,7 @@ export function createComposer() {
     <footer className="ui-app-footer"><span data-webui-version="">WebUI version …</span></footer>
   </>));
   // shadcn Select with the same surface as the <select> it replaced (value / change / hidden).
-  refs.piMode = createSelect({ label: 'PI delivery mode', value: 'steer', options: [{ value: 'steer', label: 'Steer current work' }, { value: 'followUp', label: 'Follow up' }, { value: '', label: 'Send when idle' }] });
+  refs.piMode = createSelect({ label: 'PI delivery mode', value: 'steer', options: [{ value: 'steer', label: 'Steer current work' }, { value: 'followUp', label: 'Follow up' }, { value: 'idle', label: 'Send when idle' }] });
   refs.modeSlot.append(refs.piMode.element);
   refs.piMode.hidden = true; refs.piStop.hidden = true;
   return { host, ...refs };

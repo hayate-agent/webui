@@ -109,9 +109,13 @@ test('native runs created sessions, durable receipt, actual event board and exac
  assert.ok(!RUN_FEATURES.includes('turn-control-v1'));assert.ok(RUN_FEATURES.includes('run-control-v1'));
  const created=await call('streams',{action:'create',idempotencyKey:randomUUID(),title:'test'});const id=created.id;
  const input={action:'send',streamId:id,id:randomUUID(),text:'test'};
+ await assert.rejects(call('messages',{...input,mode:'idle'}));
+ assert.equal(s.api.calls.filter(c=>c.route==='/v1/runs').length,0);
  await call('messages',input);await call('messages',input);assert.equal(s.api.calls.filter(c=>c.route==='/v1/runs').length,1);
  await assert.rejects(call('messages',{...input,id:randomUUID()}));
  await assert.rejects(call('messages',{...input,id:randomUUID(),mode:'followUp'}));
+ await assert.rejects(call('messages',{...input,id:randomUUID(),mode:'idle'}));
+ assert.equal(s.api.calls.filter(c=>c.route==='/v1/runs').length,1);
  await assert.rejects(call('messages',{...input,id:randomUUID(),mode:'steer',controlRef:'stale'}));
  await call('messages',{...input,id:randomUUID(),mode:'steer',controlRef:native.run_id});
  await assert.rejects(call('messages',{action:'stop',streamId:id,controlRef:'stale'}));

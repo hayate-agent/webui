@@ -7,11 +7,16 @@ import { fileURLToPath } from 'node:url';
 const commandExtension = fileURLToPath(new URL('./rpc-commands.mjs', import.meta.url));
 import { displayEvent, lineReader } from './wire-events.mjs';
 
+const notDispatched = Symbol('notDispatched');
+
 /** A browser-created PI session has one RPC owner. Terminal clients must attach
  * through the adapter, not resume the same active file with a second PI. */
 export class RpcOwner extends EventEmitter {
   pending = new Map();
   dialogs = new Map();
+  idleQueue = [];
+  idleInFlight = false;
+  idleBlocked = false;
   constructor({ cwd, executable = 'pi', spawnProcess = spawn, sessionDir, forkFrom, resume, noSession = false, shutdownTimeoutMs = 30000 }) {
     super();
     this.cwd = cwd;
@@ -27,6 +32,10 @@ export class RpcOwner extends EventEmitter {
           const request = this.pending.get(record.id);
           if (!request) return;
           clearTimeout(request.timer); this.pending.delete(record.id);
+          if (!record.success && request.isPrompt) {
+            this.idleBlocked = true;
+            this.rejectIdle('PI queued delivery stopped; previous outcome may be unknown');
+          }
           // A handled command may never emit agent_settled (e.g. /status).
           // Release only this submission's reservation, not work started by it.
           if ((!record.success || record.data?.disposition === 'handled') && request.promptReservation && this.promptReservation === record.id) {
@@ -35,7 +44,8 @@ export class RpcOwner extends EventEmitter {
           if (request.reload) this.reloadReserved = false;
           if (request.reload && this.reloadError) request.reject(Object.assign(Error('PI reload failed'), { nativeError: this.reloadError }));
           else if (record.success) request.resolve(request.reload ? { accepted: true, operation: 'reload', completion: 'completed' } : record.data);
-          else request.reject(Object.assign(Error('PI rejected command'), { nativeError: typeof record.error === 'string' ? record.error.slice(0, 2000) : undefined }));
+          else request.reject(Object.assign(Error(request.isPrompt ? 'PI prompt outcome unknown; do not retry automatically' : 'PI rejected command'), { nativeError: typeof record.error === 'string' ? record.error.slice(0, 2000) : undefined }));
+          if (request.isPrompt) this.drainIdle();
         } else {
           if (record.type === 'extension_error' && record.extensionPath === 'command:webui-rpc-reload') this.reloadError = String(record.error ?? 'Native reload failed').slice(0, 2000);
           if (record.type === 'extension_ui_request' && ['select', 'confirm', 'input', 'editor'].includes(record.method) && typeof record.id === 'string') {
@@ -48,6 +58,7 @@ export class RpcOwner extends EventEmitter {
           if (record.type === 'agent_settled') this.dialogs.clear();
           if (record.type === 'agent_start') { this.observedBusy = true; this.busy = true; }
           if (record.type === 'agent_settled') { this.observedBusy = false; this.busy = !!this.compactReserved; this.promptReservation = undefined; }
+          if (record.type === 'agent_settled') this.drainIdle();
           this.emit('event', displayEvent(record));
         }
       }
@@ -67,6 +78,22 @@ export class RpcOwner extends EventEmitter {
     this.closed = true;
     for (const request of this.pending.values()) { clearTimeout(request.timer); request.reject(Error('PI RPC disconnected; outcome may be unknown')); }
     this.pending.clear();
+    this.rejectIdle('PI RPC disconnected before queued prompt was sent');
+  }
+  rejectIdle(message) {
+    for (const item of this.idleQueue.splice(0)) item.reject(Error(message));
+  }
+  drainIdle() {
+    if (this.closed || this.closing || this.idleBlocked || this.idleInFlight || this.busy || !this.idleQueue.length || [...this.pending.values()].some(request => request.isPrompt)) return;
+    const item = this.idleQueue.shift();
+    this.idleInFlight = true;
+    this.command('prompt', item.data, item.timeout).then(item.resolve, error => {
+      if (!error?.[notDispatched]) {
+        this.idleBlocked = true;
+        this.rejectIdle('PI queued delivery stopped; previous outcome may be unknown');
+      }
+      item.reject(error);
+    }).finally(() => { this.idleInFlight = false; this.drainIdle(); });
   }
   async startCompaction(data = {}) {
     if (Object.keys(data).some(key => key !== 'customInstructions') || data.customInstructions !== undefined && (typeof data.customInstructions !== 'string' || data.customInstructions.length > 4000)) throw Error('Invalid compaction instructions');
@@ -94,9 +121,14 @@ export class RpcOwner extends EventEmitter {
     }
   }
   command(type, data = {}, timeout = 30000) {
-    if (this.closed || this.closing || this.pending.size >= 32 || this.child.stdin.writableLength > 1024 * 1024) return Promise.reject(Error('PI RPC unavailable'));
+    if (this.closed || this.closing || this.pending.size >= 32 || this.child.stdin.writableLength > 1024 * 1024) return Promise.reject(Object.assign(Error('PI RPC unavailable'), { [notDispatched]: true }));
     if (this.reloadReserved && ['reload', 'prompt', 'compact', 'fork', 'set_model', 'set_thinking_level', 'abort'].includes(type)) return Promise.reject(Error('PI busy: reload in progress'));
     if (this.compactReserved && ['reload', 'prompt', 'fork', 'set_model', 'set_thinking_level', 'abort'].includes(type)) return Promise.reject(Error('PI busy: compaction in progress'));
+    if (type === 'prompt' && data.streamingBehavior === 'idle') {
+      if (this.idleBlocked || this.idleQueue.length >= 32) return Promise.reject(Error('PI idle queue unavailable'));
+      const { streamingBehavior, ...prompt } = data;
+      return new Promise((resolve, reject) => { this.idleQueue.push({ data: prompt, timeout, resolve, reject }); this.drainIdle(); });
+    }
     if (type === 'prompt' && !data.streamingBehavior && this.busy && !data.message?.startsWith('/')) return Promise.reject(Error('PI busy: choose steer or followUp explicitly'));
     const reload = type === 'reload';
     if (reload && (this.busy || this.promptReservation)) return Promise.reject(Error('PI busy: reload waits for the current response to finish'));
@@ -119,9 +151,10 @@ export class RpcOwner extends EventEmitter {
         // Caller timeout is not native completion. Retain reload correlation so
         // a late receipt can release its reservation without replaying it.
         if (!reload) this.pending.delete(id);
+        if (type === 'prompt' && !reload) { this.idleBlocked = true; this.rejectIdle('PI queued delivery stopped; previous outcome may be unknown'); }
         reject(Error('PI RPC timed out; outcome unknown; do not retry automatically'));
       }, timeout) : undefined;
-      this.pending.set(id, { resolve, reject, timer, promptReservation: reserves, reload });
+      this.pending.set(id, { resolve, reject, timer, promptReservation: reserves, reload, isPrompt: type === 'prompt' && !reload });
       this.child.stdin.write(JSON.stringify({ ...data, id, type }) + '\n');
     });
   }
@@ -157,6 +190,7 @@ export class RpcOwner extends EventEmitter {
     if (this.exited) return Promise.resolve();
     if (this.closePromise) return this.closePromise;
     this.closing = true;
+    this.rejectIdle('PI closing before queued prompt was sent');
     // Channel failure does not imply process exit. Never release ownership on
     // timeout or kill a potentially persisting worker behind the user's back.
     if (!this.child.stdin.destroyed && !this.child.stdin.writableEnded) this.child.stdin.end();

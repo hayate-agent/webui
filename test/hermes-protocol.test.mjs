@@ -1,10 +1,29 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { canBindSessions, canControlTurn, sessionBindingRequest, dialogAnswerRequest, captureDeliveryIntent, stopRequest } from '../dashboard/public/agent-kind.js';
+import { canBindSessions, canControlTurn, sessionBindingRequest, dialogAnswerRequest, captureDeliveryIntent, stopRequest, deliveryModeOptions, rejectUnsupportedIdle } from '../dashboard/public/agent-kind.js';
 import { FEATURES, contains } from '../hermes-adapter/service.mjs';
+import { RUN_FEATURES } from '../hermes-adapter/runs-service.mjs';
+import { discoverAgent } from '../dashboard/public/agent-discovery.js';
 import { createProjection } from '../hermes-adapter/projection.mjs';
 import { createEventLog } from '../pi-adapter/event-log.mjs';
+import { readFile } from 'node:fs/promises';
 
+test('Hermes idle refusal is explained as not sent', async () => {
+ const source = await readFile(new URL('../dashboard/public/resume-bar.js', import.meta.url), 'utf8');
+ assert.match(source, /'idle-unsupported': 'Hermes cannot safely send when idle\. Nothing was sent/);
+});
+test('Hermes idle capability propagates through discovery, disables the choice and preserves an existing intent', async () => {
+ for (const features of [FEATURES, RUN_FEATURES]) {
+  const discovered = await discoverAgent(async (capability) => capability === 'streams' ? { streams: [], features } : { projects: [], features });
+  assert.ok(discovered.features.includes('idle-delivery-unsupported-v1'));
+  assert.equal(deliveryModeOptions(discovered.features).find(option => option.value === 'idle').disabled, true);
+ }
+ assert.equal(deliveryModeOptions(['turn-control-v1']).find(option => option.value === 'idle').disabled, false);
+ const intent = captureDeliveryIntent(FEATURES, 'idle', { busy: true });
+ assert.equal(intent.mode, 'idle');
+ assert.throws(() => rejectUnsupportedIdle(FEATURES, intent.mode), /Nothing was sent/);
+ assert.doesNotThrow(() => rejectUnsupportedIdle(FEATURES, 'followUp'));
+});
 test('Hermes uses neutral picker/dialog routes without PI identity; legacy PI remains compatible', () => {
  assert.equal(canBindSessions(FEATURES), true); assert.equal(canControlTurn(FEATURES), true); assert.ok(!FEATURES.some(f => f.startsWith('pi-')));
  assert.deepEqual(sessionBindingRequest(FEATURES, 'preview', { sessionId: 'native' }), ['messages', { action: 'sessions', operation: 'preview', sessionId: 'native' }]);
@@ -20,7 +39,10 @@ test('captured native delivery keeps steer and exact run when async work changes
  await Promise.resolve(); conversation.busy = false; conversation.controlRef = 'run_next';
  assert.deepEqual(intent, { mode: 'steer', controlRef: 'run_original' });
  assert.deepEqual(stopRequest(features, 'session', intent.controlRef), ['messages', { action: 'stop', streamId: 'session', controlRef: 'run_original' }]);
- assert.equal(captureDeliveryIntent(features, 'steer', { busy: false }).mode, '');
+ for (const mode of ['steer', 'followUp', 'idle', '']) {
+  assert.equal(captureDeliveryIntent(features, mode, { busy: false }).mode, mode);
+  assert.equal(captureDeliveryIntent(features, mode, { busy: true }).mode, mode);
+ }
 });
 test('canonical generation is captured for steer/stop without changing Pi turn controls', () => {
  const features = ['session-bindings-v1', 'turn-control-v1', 'generation-control-v1'];

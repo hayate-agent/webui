@@ -485,7 +485,7 @@ export async function createPiService({ directory, roots, port = 0, executable =
         if (job.status === 'failed') startupJobs.delete(key);
         return json(job.status === 'starting' ? 202 : 200, { status: job.status, ...(job.id ? { id: job.id } : {}), ...(job.code ? { code: job.code } : {}), ...(job.status === 'starting' ? { retryAfterMs: 500 } : {}) });
       }
-      const match = /^\/api\/pi\/sessions\/([a-zA-Z0-9_-]{1,128})(?:\/(prompt|abort|snapshot|dialog|release|rename|fork|media|changes|image|outline|around|work|step|resume|models|model|react))?$/.exec(url.pathname);
+      const match = /^\/api\/pi\/sessions\/([a-zA-Z0-9_-]{1,128})(?:\/(prompt|abort|snapshot|dialog|release|close|rename|fork|media|changes|image|outline|around|work|step|resume|models|model|react))?$/.exec(url.pathname);
       if (!match) return json(404, { error: 'Unknown PI route' });
       const [, id, action = 'snapshot'] = match, worker = workers.get(id);
       lastUse.set(id, Date.now());
@@ -764,6 +764,23 @@ export async function createPiService({ directory, roots, port = 0, executable =
         names.set(id, name); broadcast({ type: 'sessions', sessions: list() });
         return json(200, { renamed: true, name });
       }
+      // The dashboard closed / archived / removed this chat: its PI process ends. Nothing is lost: a persisted conversation stays on disk
+      // (resumable on demand), a chat that never got a single message has nothing to keep. A running turn is never cut off: the answer is
+      // `busy` and the caller asks again once the turn is over.
+      if (req.method === 'POST' && action === 'close') {
+        if (!worker) return json(200, { closed: true, alreadyClosed: true });
+        if (worker.releasing) return json(409, { error: 'Session release already in progress', code: 'busy' });
+        worker.releasing = true;
+        try {
+          const state = await worker.command('get_state');
+          if (state.isStreaming || state.isCompacting || state.pendingMessageCount || worker.busy) return json(409, { error: 'Session busy', code: 'busy' });
+          await worker.close();
+          if (workers.get(id) === worker) workers.delete(id);
+          if (typeof state.sessionFile === 'string') releasedAt.set(worker.id, Date.now());
+          broadcast({ type: 'sessions', sessions: list() });
+          return json(200, { closed: true });
+        } finally { worker.releasing = false; }
+      }
       if (req.method === 'POST' && action === 'release') {
         if (!worker) return json(409, { error: 'Only adapter-owned RPC sessions can be released' });
         if (worker.releasing) return json(409, { error: 'Session release already in progress' });
@@ -793,7 +810,7 @@ export async function createPiService({ directory, roots, port = 0, executable =
       }
       if (req.method !== 'POST' || !['prompt', 'abort'].includes(action)) return json(405, { error: 'Method refused' });
       if (action === 'prompt' && body.attachments !== undefined && (!Array.isArray(body.attachments) || body.attachments.length > 4 || body.attachments.some(item => !item || typeof item.id !== 'string'))) return json(400, { error: 'Invalid image attachments' });
-      if (action === 'prompt' && (typeof body.text !== 'string' || (!body.text.trim() && !body.attachments?.length) || body.text.length > 100000 || body.mode !== undefined && !['steer', 'followUp'].includes(body.mode))) return json(400, { error: 'Invalid prompt or delivery mode' });
+      if (action === 'prompt' && (typeof body.text !== 'string' || (!body.text.trim() && !body.attachments?.length) || body.text.length > 100000 || body.mode !== undefined && !['steer', 'followUp', 'idle'].includes(body.mode))) return json(400, { error: 'Invalid prompt or delivery mode' });
       if (action === 'prompt' && /^\/compact(?:\s|$)/.test(body.text.trim())) {
         if (body.attachments?.length || body.mode !== undefined || body.text.trim().slice(8).trim().length > 4000) return json(400, { error: 'Compact requires an idle session, no attachments or delivery mode, and at most 4000 instruction characters', code: 'not-delivered' });
         if (!worker) return json(409, { error: 'Compact currently requires an RPC-owned PI session', code: 'not-delivered' });
@@ -845,7 +862,9 @@ export async function createPiService({ directory, roots, port = 0, executable =
       if (images.length > 4) return json(400, { error: 'At most four images' });
       if (images.length && !worker && !owners.list().some(owner => owner.id === id && owner.features.includes('image-prompt-v1'))) return json(409, { error: 'Reload this PI connector to enable image messages' });
       if (worker && action === 'prompt') worker.initialSnapshot = undefined;
-      const result = worker ? await worker.command(action, action === 'prompt' ? { message: body.text, ...(images.length ? { images } : {}), ...(body.mode ? { streamingBehavior: body.mode } : {}) } : {}) : await owners.command(id, action, action === 'prompt' ? { text: body.text, ...(body.mode ? { mode: body.mode } : {}), ...(images.length ? { images } : {}) } : body);
+      const piMode = body.mode;
+      if (!worker && action === 'prompt' && piMode === 'idle' && !owners.list().some(owner => owner.id === id && owner.features.includes('idle-prompt-v1'))) return json(409, { error: 'Reload this PI connector to enable send when idle' });
+      const result = worker ? await worker.command(action, action === 'prompt' ? { message: body.text, ...(images.length ? { images } : {}), ...(piMode ? { streamingBehavior: piMode } : {}) } : {}) : await owners.command(id, action, action === 'prompt' ? { text: body.text, ...(piMode ? { mode: piMode } : {}), ...(images.length ? { images } : {}) } : body);
       json(200, result ?? {});
     } catch (error) {
       // Do not log native data, paths, prompts or arbitrary exception messages.

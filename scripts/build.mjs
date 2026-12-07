@@ -18,7 +18,13 @@ await scan('dashboard/public/ui');
 const compiler = await compile(await readFile('dashboard/public/components.css', 'utf8'), { base: resolve('dashboard/public'), onDependency() {} });
 await writeFile('dist/public/components.css', compiler.build([...candidates]));
 // app.js must stay small: the dashboard bundle (OpenUI + zod) is loaded on demand from /dashboard.js.
-await build({ entryPoints: ['dashboard/public/app.js'], bundle: true, jsx: 'automatic', format: 'esm', minify: true, legalComments: 'external', outfile: 'dist/public/app.js', external: ['/dashboard.js', '/speech-request.js', '/startup-request.js'] });
+// Keep the markdown parser and sanitizer in a separate module while preserving
+// synchronous rendering and keeping their code out of app.js.
+const markdownVendor = { name: 'markdown-vendor', setup(build) {
+  build.onResolve({ filter: /^(marked|dompurify)$/ }, () => ({ path: '/markdown-vendor.js', external: true }));
+} };
+await build({ entryPoints: ['dashboard/public/markdown-vendor.js'], bundle: true, format: 'esm', minify: true, legalComments: 'external', outfile: 'dist/public/markdown-vendor.js' });
+await build({ entryPoints: ['dashboard/public/app.js'], bundle: true, jsx: 'automatic', format: 'esm', minify: true, legalComments: 'external', outfile: 'dist/public/app.js', external: ['/dashboard.js', '/speech-request.js', '/startup-request.js'], plugins: [markdownVendor] });
 await build({ entryPoints: ['dashboard/public/dashboard-entry.js'], bundle: true, jsx: 'automatic', format: 'esm', minify: true, outfile: 'dist/public/dashboard.js' });
 // The agent-app frame (docs/AGENT-APPS.md): its own bundle (React, recharts, lucide, sucrase, shadcn) loaded only inside the sandboxed iframe.
 await mkdir('dist/public/app-sandbox', { recursive: true });
