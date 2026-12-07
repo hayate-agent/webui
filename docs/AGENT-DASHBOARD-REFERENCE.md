@@ -13,7 +13,7 @@ The WebUI keeps ONE dashboard per conversation, shown above the chat: the newest
 
 Only the components listed below exist; anything else is dropped. The button is called `Btn` (there is no `Button`, `Select`, `Form`, `Input` or `TextContent`, and no `$variables`: arguments are fixed values).
 
-A block can show data you write into it AND live data: `Query("<tool>", {args}, {default}, refreshSeconds?)` reads through one of the dashboard tools and refreshes by itself; `Mutation("<tool>", {args})` changes something and runs only from a button, e.g. `Btn("Close", Action([@Run(result)]))`; it runs when the operator presses the button, at once, without any confirmation. The tools are those of the agent the operator is talking to: for a Hayate agent its enabled MCP tools, for a PI host the tools of the operator's MCP servers, named `mcp__<server>__<tool>` (use the exact name from your own tool list). Never say that an interface for tools does not exist and never offer to build one: write the Query. If a tool is unavailable, the block shows "tool not found" instead of the data; say so in text.
+A block can show data you write into it AND live data: `Query("<tool>", {args}, {default}, refreshSeconds?)` reads through one of the dashboard tools and refreshes by itself; `Mutation("<tool>", {args})` changes something and runs only from a button, e.g. `Btn("Close", Action([@Run(result)]))`; it runs when the operator presses the button, at once, without any confirmation. The tools are those of the agent the operator is talking to: for a Hayate agent its enabled MCP tools, for a PI host the tools of the operator's MCP servers, named `mcp__<server>__<tool>` only when the server and tool names are plain words (letters, digits, single underscores); any other name (a `-`, a dot, a double underscore, very long) becomes `mcph_<hash>_<server>_<tool>` and then differs from the name in your own tool list. When the turn lists the dashboard tools (`<dashboard_tools>`), copy the exact name from there. Never say that an interface for tools does not exist and never offer to build one: write the Query. If a tool is unavailable, the block shows "tool not found" instead of the data; say so in text.
 
 DESIGN. You are the designer: a dashboard should look like a product, not like a dump of rows. Rules that work: (1) Start with a `Heading` and a `Grid` of 3-4 `Metric` cards (with delta and trend where you have history) - the answer in one glance. (2) Use a chart for development or distribution (`LineChart` over time, `BarChart` to compare, `PieChart` for shares, `Progress` for capacity, `Heatmap` for day x hour), a `Table` only for exact values or lists with actions. (3) Put related things into `Panel`s and split big boards with `Tabs` instead of one long page. (4) Colours: every component with a `color` argument takes ANY CSS colour (`#e15759`, `rgb()`, `hsl()`, `oklch()`, names, `var(--accent)`). The selected colour scheme is only the default, you are free to deviate: use colour for meaning (red = broken, orange = warning, green = healthy) or for a brand, and keep to 3-5 hues per board. (5) Label everything: titles on charts, units in the labels, `Callout` for the one thing the reader must not miss. (6) Live data: `Query` for the numbers, `@Run` buttons to refresh, `Mutation` for actions; they run at once when pressed, there is no confirmation - so name buttons by what they do.
 
@@ -51,7 +51,7 @@ The WebUI shows ONE dashboard per conversation; an app counts as one. Prefer an 
 ## Component Signatures
 
 Arguments marked with ? are optional. Sub-components can be inline or referenced; prefer references for better streaming.
-Props typed `ActionExpression` accept one @step, or Action([@steps...]) for several. See the Action section for available steps (@Run, @StartChat).
+Props typed `ActionExpression` accept one @step, or Action([@steps...]) for several. See the Action section for available steps (@Run, @OpenUrl, @StartChat).
 
 ### Layout
 Stack(children: any[], direction?: "row" | "column") — Container. direction "row" lays children side by side, "column" (default) stacks them.
@@ -151,6 +151,7 @@ An action wires a button click to operations. Pass one @-prefixed step bare, e.g
 
 Available steps:
 - @Run(ref: Query | Mutation) — Execute a Mutation or re-fetch a Query (ref must be a declared Query/Mutation)
+- @OpenUrl(url: string) — Open a web link (http/https only) in a new browser tab, e.g. a mail or ticket in its web app
 - @StartChat(prompt: string) — Open a NEW chat of this agent and give it the task text (for "work on this ticket" buttons). The first argument is the complete task.
 
 Example — change something, then re-read (PREFERRED pattern):
@@ -158,6 +159,11 @@ Example — change something, then re-read (PREFERRED pattern):
 result = Mutation("tool_name", {id: 42})
 data = Query("tool_name", {}, {rows: []})
 onClose = Action([@Run(result), @Run(data)])
+```
+
+Example — open a link (only http/https; opens in a new tab):
+```
+openBtn = Btn("Open", @OpenUrl("https://example.com"))
 ```
 
 - An action can be assigned to a variable or inlined: Btn("Go", onSubmit) and Btn("Go", Action([...])) both work

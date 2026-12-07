@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -76,20 +76,24 @@ test('asynchronous model previews return promptly and share one runtime across p
 });
 
 
-test('an ambiguous native owner remains reserved; late reconnection completes the same startup', async () => {
+test('an ambiguous native owner remains reserved; late reconnection completes the same startup', { timeout: 10000 }, async t => {
  let worker, launches = 0;
+ const startup = new EventEmitter();
  class Unknown extends EventEmitter {
   persistent = true; mayOwnNative = true; closed = false; id = 'starting_owner';
   constructor(opts) { super(); this.cwd = opts.cwd; launches++; }
   async ready() { throw Error('ack lost'); }
-  scheduleReconnect() {}
+  scheduleReconnect() { startup.emit('retry-scheduled'); }
   detach() {}
  }
  const f = await fixture(opts => worker = new Unknown(opts));
  try {
   const input = { async: true, idempotencyKey: key };
+  // Wait for the native boundary, not a fixed number of fast HTTP round trips.
+  const reconnect = once(startup, 'retry-scheduled', { signal: t.signal });
+  const [accepted] = await Promise.all([f.post(input), reconnect]);
+  assert.equal(accepted.data.status, 'starting');
   let response = await f.post(input);
-  for (let i = 0; i < 10 && response.data.status === 'starting'; i++) response = await f.post(input);
   assert.equal(response.data.status, 'unavailable');
   assert.equal((await f.post(input)).data.code, 'owner-unavailable'); assert.equal(launches, 1);
   worker.id = 'native-owner'; worker.starting = false; worker.closed = false;

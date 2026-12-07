@@ -127,7 +127,7 @@ try {
   assert.deepEqual(await many.locator('.work-task-label').allTextContents(), ['Step number 3', 'Step number 4', 'Step number 5', 'Step number 6', 'Step number 7', 'Step number 8'], 'six steps, the running one (8) included');
   assert.equal((await many.locator('.work-task-more-button').textContent()).trim(), '+5 more · show all', 'three hidden by the panel + two the agent did not send');
   assert.equal(await page.locator('.work-task').evaluateAll(rows => Math.max(...rows.map(n => n.getBoundingClientRect().height / parseFloat(getComputedStyle(n).lineHeight)))) <= 1.05, true, 'a step is one line');
-  assert.equal((await page.locator('.work-panel-count').textContent()).trim(), '2 running · 8/13');
+  assert.equal((await page.locator('.work-panel-count').textContent()).trim(), 'Steps: 2 running · 8/13 done');
   // A finished run (no step running, nothing waiting) shows how it ENDED: its newest steps, not its first ones.
   records.s1.unshift({ id: 'fin', source: 'turn', state: 'returned', goal: 'Finished with many calls', updatedAt: 9, hiddenTasks: 0, tasks: Array.from({ length: 10 }, (_, i) => ({ id: 'f' + i, label: 'Call ' + (i + 1), state: 'completed' })) });
   await page.locator('.work-card[data-work-id="fin"]').waitFor({ timeout: 9000 });
