@@ -426,7 +426,7 @@ test('connected sessions are told that the WebUI renders openui blocks; unconnec
   assert.match(OPENUI_GUIDE, /## Query — Live Data Fetching/); assert.match(OPENUI_GUIDE, /## Mutation — Write Operations/); assert.match(OPENUI_GUIDE, /## Action — Button Behavior/, 'the generated sections for tools are present');
   assert.doesNotMatch(OPENUI_GUIDE, /Interactive Filters|## Forms/, 'no sections for components this library does not have');
   // Every example in the guide must be something the chat can render: no components/steps/variables of a bigger kit.
-  assert.doesNotMatch(OPENUI_GUIDE.replaceAll('NOT `$metrics = Query(...)`', '').replaceAll('NOT `$result`', ''), /Button\(|TextContent\(|@Reset|@Set\b|@ToAssistant|@OpenUrl|\$\w+ = |, \$\w+[,}\)]/, 'no unsupported example syntax');
+  assert.doesNotMatch(OPENUI_GUIDE.replaceAll('NOT `$metrics = Query(...)`', '').replaceAll('NOT `$result`', ''), /Button\(|TextContent\(|@Reset|@Set\b|@ToAssistant|\$\w+ = |, \$\w+[,}\)]/, 'no unsupported example syntax');
   const rules = OPENUI_GUIDE.slice(OPENUI_GUIDE.indexOf('## Syntax Rules'), OPENUI_GUIDE.indexOf('## Component Signatures')).match(/^\d+\. /gm).map(item => parseInt(item));
   assert.deepEqual(rules, rules.map((_, index) => index + 1), 'syntax rules are numbered without gaps');
   // Gateway gone: still told during the grace period (a restart must not flip the prompt), not after it.

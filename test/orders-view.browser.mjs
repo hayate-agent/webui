@@ -13,7 +13,8 @@ let all = [
   { streamId: 's1', streamTitle: 'AgentOS chat', orderId: 'a', goal: 'Mail the report', runtime: 'läuft', actions: ['stop', 'done'], updatedAt: 3 },
   { streamId: 's2', streamTitle: 'Other chat', orderId: 'b', goal: 'Clean the disk', runtime: 'angehalten (Rückfrage offen)', actions: ['start', 'done'], question: 'Darf ich /tmp leeren?', updatedAt: 2 },
 ];
-const commands = []; let ordersFail = false, slow = 0;
+const commands = [], externalStops = []; let ordersFail = false, slow = 0;
+const external = { id: 'mcp-1', client: 'codex-cli', title: 'Summarize the report', status: 'running' };
 const backend = createServer(async (req, res) => {
  res.setHeader('content-type', 'application/json'); const out = value => res.end(JSON.stringify(value));
  if (req.url === '/api/auth') return out({ required: false, authenticated: true });
@@ -28,7 +29,10 @@ const backend = createServer(async (req, res) => {
   if (capability === 'projects') return out({ projects: [], features: [] });
   if (capability === 'activity') return out({ streams: [] });
   if (capability === 'streams' && input.action === 'orders') { if (ordersFail) { res.statusCode = 502; return out({ error: 'x' }); } return out({ orders: all, total: all.length }); }
-  if (capability === 'streams') return out({ streams: [{ id: 's1', title: 'AgentOS chat', projectId: null }, { id: 's2', title: 'Other chat', projectId: null }], features: legacy ? ['work-list-v1', 'order-control-v1'] : ['work-list-v1', 'order-control-v1', 'orders-list-v1'] });
+  if (capability === 'streams' && input.action === 'external-mcp-orders') return out(input.id === external.id ? { ...external, progress: 'Three files read', canReleaseResult: external.status === 'cancelled' } : { orders: [external] });
+  if (capability === 'messages' && input.action === 'release-external-mcp-result') { external.releasedResult = input.summary; return out(external); }
+  if (capability === 'messages' && input.action === 'stop-external-mcp-order') { externalStops.push(input.id); external.status = 'cancelled'; return out(external); }
+  if (capability === 'streams') return out({ streams: [{ id: 's1', title: 'AgentOS chat', projectId: null }, { id: 's2', title: 'Other chat', projectId: null }], features: legacy ? ['work-list-v1', 'order-control-v1'] : ['work-list-v1', 'order-control-v1', 'orders-list-v1', 'external-mcp-orders-v1'] });
   if (input.action === 'work') return out({ records: input.streamId === 's1' ? orders : [], total: input.streamId === 's1' ? orders.length : 0 });
   if (input.action === 'order') {
    commands.push([input.streamId, input.orderId, input.op]);
@@ -68,6 +72,7 @@ try {
  await page.getByRole('button', { name: /Settings for agent Hayate|Actions for agent Hayate/ }).click();
  if (legacy) {
   assert.equal(await page.getByRole('menuitem', { name: 'Orders…', exact: true }).count(), 0, 'without orders-list-v1 there is no Orders entry');
+  assert.equal(await page.getByRole('menuitem', { name: 'External MCP orders…', exact: true }).count(), 0);
   assert.deepEqual(errors, []); console.log('orders view legacy ok');
  } else {
   all = [{ streamId: 's1', streamTitle: 'AgentOS chat', orderId: 'a', goal: 'Mail the report', runtime: 'läuft', actions: ['stop', 'done'], updatedAt: 3 }, { streamId: 's2', streamTitle: 'Other chat', orderId: 'b', goal: 'Clean the disk', runtime: 'gestoppt', actions: ['start', 'done'], question: 'Darf ich /tmp leeren?', updatedAt: 2 }];
@@ -76,7 +81,7 @@ try {
   await page.getByRole('menuitem', { name: 'Orders…', exact: true }).click();
   const view = page.getByRole('dialog', { name: 'Orders · Hayate' }); await view.waitFor();
   const items = view.locator('.orders-item'); await items.first().waitFor();
-  assert.equal(await items.count(), 2, 'open orders of ALL chats, not only the open one');
+  assert.equal(await items.count(), 3, 'both ordinary orders and the MCP order are in the same list');
   assert.equal(await view.locator('.orders-item[data-order-id="b"] .orders-question').textContent(), 'Darf ich /tmp leeren?', 'the open question is in the Orders view');
  assert.equal(await view.locator('.orders-item[data-order-id="a"] .orders-question').count(), 0);
  assert.deepEqual(await view.locator('.orders-item[data-order-id="b"] [data-order-action]').evaluateAll(b => b.map(n => n.getAttribute('aria-label'))), ['Start', 'Close order']);
@@ -100,7 +105,28 @@ try {
   assert.deepEqual(commands.at(-1), ['s2', 'b', 'done']); assert.equal(commands.length, 2);
   // An agent that does not answer: the view says so instead of "No open orders".
   ordersFail = true; await page.waitForTimeout(5600);
-  assert.match(await view.locator('.orders-empty').textContent(), /No answer from the agent/, 'a failed read is not shown as an empty list');
+  await view.getByText('Some orders could not be loaded.').waitFor();
+  const mcp = view.locator('.orders-item[data-order-id="mcp-1"]');
+  await mcp.getByText('MCP', { exact: true }).waitFor();
+  await mcp.getByText('Details', { exact: true }).click();
+  await mcp.getByText('Three files read').waitFor();
+  await mcp.getByRole('button', { name: 'Stop work' }).click();
+  const cancel = page.getByRole('alertdialog', { name: 'Stop order' }).or(page.getByRole('dialog', { name: 'Stop order', exact: true }));
+  await cancel.getByRole('button', { name: 'Cancel', exact: true }).click();
+  assert.deepEqual(externalStops, []);
+  await mcp.getByRole('button', { name: 'Stop work' }).click();
+  await cancel.getByRole('button', { name: 'Stop order', exact: true }).click();
+  await mcp.locator('.orders-runtime').getByText('Cancelled', { exact: true }).waitFor();
+  assert.deepEqual(externalStops, ['mcp-1']);
+  assert.equal(await mcp.getByRole('button', { name: 'Stop work' }).count(), 0);
+  await mcp.getByText('Details', { exact: true }).click();
+  await mcp.getByText('Details', { exact: true }).click();
+  const summary = mcp.getByRole('textbox', { name: /Summary to share/ });
+  await summary.waitFor(); assert.equal(await summary.inputValue(), '');
+  await summary.fill('The order was cancelled before changes were made.');
+  await mcp.getByRole('button', { name: 'Release summary' }).click();
+  await mcp.getByText(/Shared with requester:/).waitFor();
+  assert.equal(external.releasedResult, 'The order was cancelled before changes were made.');
   assert.deepEqual(errors, []); console.log('orders view ok');
  }
 } catch (error) { console.error(error); process.exitCode = 1; } finally { await browser.close(); await dashboard.close?.(); backend.closeAllConnections?.(); backend.close(); process.exit(process.exitCode ?? 0); }

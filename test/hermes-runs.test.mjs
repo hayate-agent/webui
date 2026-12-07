@@ -141,3 +141,20 @@ test('native lost admission permanently fences new submissions, including after 
  assert.equal(s.api.calls.filter(c=>c.route==='/v1/runs').length,1);
  const view=await s.service.dispatch('messages',{action:'read',streamId:id},randomUUID());assert.equal(view.readOnly,true);assert.equal(view.busyUnknown,true);
 });
+test('native runs: the composer default `steer` on an idle new chat starts a run instead of refusing', async t => {
+ const s=await setup(t);const call=(cap,input)=>s.service.dispatch(cap,input,randomUUID());
+ const {id}=await call('streams',{action:'create',idempotencyKey:randomUUID(),title:'First message'});
+ const runs=()=>s.api.calls.filter(c=>c.route==='/v1/runs');
+ assert.deepEqual(await call('messages',{action:'send',streamId:id,id:randomUUID(),text:'hello',mode:'steer'}),{accepted:true,admissionId:native.run_id});
+ assert.equal(runs().length,1);assert.equal(s.api.calls.filter(c=>c.route.endsWith('/steer')).length,0);
+ // While that run is running, a steer for another (stale) run is still refused and starts nothing.
+ await assert.rejects(call('messages',{action:'send',streamId:id,id:randomUUID(),text:'x',mode:'steer',controlRef:'other-run'}));
+ await assert.rejects(call('messages',{action:'send',streamId:id,id:randomUUID(),text:'x',mode:'steer'}));
+ assert.equal(runs().length,1);
+ // Finished run: steering the finished run (the view's controlRef) becomes the next run.
+ s.api.state='completed';
+ await call('messages',{action:'send',streamId:id,id:randomUUID(),text:'again',mode:'steer',controlRef:native.run_id});
+ assert.equal(runs().length,2);
+ await assert.rejects(call('messages',{action:'send',streamId:id,id:randomUUID(),text:'x',mode:'steer',controlRef:'other-run'}));
+ assert.equal(runs().length,2);
+});

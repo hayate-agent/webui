@@ -53,9 +53,17 @@ Rules that always hold: only offered tools exist (unknown name = "tool not found
 server declares `readOnlyHint` (checked again when it runs), otherwise `write`; results above 150 000 bytes are
 refused. Details: [`DASHBOARD-TOOLS.md`](DASHBOARD-TOOLS.md).
 
+Tool names: `mcp__<server>__<tool>` only when server and tool are plain words (letters, digits, single underscores).
+Anything else (`mail-imap`, `list-messages`, a dot, a double underscore, more than 80 characters) is
+`mcph_<hash>_<server>_<tool>` on the dashboard, while the model's own tool list shows e.g. `mcp__mail_imap__list`.
+A Hayate agent gets those differing names with every WebUI turn (`<dashboard_tools>` in the turn instructions);
+other agents must take the name from the dashboard tool list, not from their own tool list.
+
 ## 4. Actions from a dashboard into a new conversation
 
 - `StartChat("task")`, and the task buttons of a `Table`: start a **new chat** with that task on the same agent.
+- `Btn("Open", @OpenUrl("https://…"))`: opens a web link in a new tab (only `http`/`https`, no credentials in the
+  URL, `noopener,noreferrer`). Anything else is ignored.
 
 ## 5. Agent apps (`hayate-app`)
 

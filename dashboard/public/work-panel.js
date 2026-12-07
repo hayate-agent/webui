@@ -4,7 +4,7 @@
 // `work-list-v1` AND there is something to show, and polls only while the chat is open and the tab is visible.
 import { stageButtonClass } from './ui/button-class.js';
 import { iconAction } from './icon-action.js';
-import { isMainThread, visibleWork, cardState, stepState } from './work-order.js';
+import { isMainThread, visibleWork, cardState, stepState, panelSections, orderOfRun } from './work-order.js';
 import { layoutKey } from './layout-state.js';
 import { whenText, finishedRuns } from './work-time.js';
 export { isMainThread, visibleWork };
@@ -65,7 +65,8 @@ export function shownSteps(tasks, max = MAX_STEPS) {
 export const summary = records => {
   const tasks = (Array.isArray(records) ? records : []).filter(record => record.state === 'active').flatMap(record => record.tasks);
   const running = tasks.filter(task => task.state === 'running').length, done = tasks.filter(task => task.state === 'completed').length;
-  return tasks.length ? `${running} running · ${done}/${tasks.length}` : '';
+  // These are the STEPS (tool calls) of the running turns, not agents: say so.
+  return tasks.length ? `Steps: ${running} running · ${done}/${tasks.length} done` : '';
 };
 
 const el = (tag, className, text) => { const node = document.createElement(tag); if (className) node.className = className; if (text !== undefined) node.textContent = text; return node; };
@@ -101,7 +102,7 @@ export function createWorkPanel({ fetchWork, supported, showDetail, controlOrder
   const initial = chatKey => layout?.get(layoutKey(chatKey)) ?? narrow();
   let key, timer, ager, collapsed = narrow(), token = 0, last = [], okAt = 0, failures = 0;
   const draw = () => {
-    const { active, done, hidden } = visibleWork(last);
+    const { active } = visibleWork(last), { sections, hidden, runs } = panelSections(last);
     if (detailId !== undefined) detail?.update?.(last.find(record => record.id === detailId));
     element.hidden = !last.length;
     const seen = observation({ now: Date.now(), okAt, failures }), stale = seen.stale && last.length > 0;
@@ -130,6 +131,9 @@ export function createWorkPanel({ fetchWork, supported, showDetail, controlOrder
         const goal = el('span', 'work-card-goal', record.goal || 'No task summary'); if (record.goal) goal.title = record.goal;
         const lines = el('span', 'work-card-lines'); lines.append(meta, goal);
         head.append(mark, lines); card.append(head);
+        // A run names the order it worked on (by ID); it shows that order's request, not the order's state.
+        const linked = record.kind === 'run' ? orderOfRun(record, last) : undefined;
+        if (linked?.goal) { const of = el('div', 'work-card-order', `Order: ${linked.goal}`); of.title = linked.goal; card.append(of); }
         // An operator order: what the agent is doing with it now, and Start / Stop (the agent offers only what applies).
         if (record.runtime) { const runtime = el('div', 'work-card-runtime', record.runtime); runtime.title = record.runtime; card.append(runtime); }
         // The question a paused order waits on, in full: the operator answers it in the chat.
@@ -191,12 +195,12 @@ export function createWorkPanel({ fetchWork, supported, showDetail, controlOrder
         card.append(list); body.append(card);
       }
     };
-    section('Running', active); section('Recently finished', done);
+    for (const { heading, records } of sections) section(heading, records);
     if (hidden) {
       const more = el('div', 'work-panel-more');
       if (showOlder) {
         const open = el('button', 'work-task-more-button', `+${hidden} older`); open.type = 'button'; open.dataset.workOlder = 'true';
-        open.onclick = () => showOlder(finishedRuns(last), select); more.append(open);
+        open.onclick = () => showOlder(finishedRuns(runs), select); more.append(open);
       } else more.textContent = `+${hidden} older`;
       body.append(more);
     }
@@ -236,6 +240,6 @@ export function createWorkPanel({ fetchWork, supported, showDetail, controlOrder
     /** Folded as the DEFAULT of a chat without a choice of its own (nothing is stored: the operator's later choice wins). */
     foldByDefault() { if (key !== undefined && !collapsed && layout?.get(layoutKey(key)) === undefined) { collapsed = true; render(); return true; } return false; },
     /** The list of every finished run (the dock's "older runs" symbol). */
-    showFinished() { if (showOlder) showOlder(finishedRuns(last), select); },
+    showFinished() { if (showOlder) showOlder(finishedRuns(panelSections(last).runs), select); },
   };
 }

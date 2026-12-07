@@ -26,7 +26,7 @@ import { createTimelineRail } from './timeline-rail.js';
 import { createPinnedMessage } from './pinned-message.js';
 import { pinKey, pinnedOf, unpinnedOf, dropBefore, movePatch, stepPatch } from './pin-order.js';
 import { createWorkPanel, WORK_FEATURE, ORDER_FEATURE, ORDER_ASK } from './work-panel.js';
-import { renderOrders } from './orders-view.js';
+import { renderOrders, mergeOrderSources } from './orders-view.js';
 import { createAgentControls } from './agent-controls.js';
 import { renderWorkDetail } from './work-detail.js';
 import { sharedLayout } from './layout-state.js';
@@ -182,7 +182,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
     // These are status reads (creation is independently idempotent by key).
     // Do not fill the command replay ledger with fresh opIds while polling.
     if (input.action === 'new-chat-models' || input.action === 'create' && input.async === true) return request(`/api/workspace/agents/${agentId}/request`, { capability, input });
-    const read = ['list', 'read', 'resolve', 'submission-status', 'fork-eligibility', 'changes', 'image-read', 'outline', 'around', 'work', 'work-step', 'models', 'directories', 'orders'].includes(input.action) || ['pi-chats', 'sessions'].includes(input.action) && ['list', 'preview'].includes(input.operation)
+    const read = ['list', 'read', 'resolve', 'submission-status', 'fork-eligibility', 'changes', 'image-read', 'outline', 'around', 'work', 'work-step', 'models', 'directories', 'orders', 'external-mcp-orders'].includes(input.action) || ['pi-chats', 'sessions'].includes(input.action) && ['list', 'preview'].includes(input.operation)
 
       || capability === 'projects' && input.action === 'catalog' && ['providers', 'organizations', 'repositories'].includes(input.operation)
       || input.action === 'dashboard-tools' && (input.op === 'list' || input.op === 'call' && input.readOnly === true);
@@ -547,7 +547,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
       if (work.finished) items.push({ id: 'runs', icon: 'runs', label: `Finished runs (${work.finished})`, onClick: () => workPanel.showFinished() });
     }
     // Orders belong to the agent, not to the chat: they join the dock only when the chat has something to switch anyway (the agent's menu always has them).
-    if (items.length && controls.canListOrders(agentId ?? 'local')) items.push({ id: 'orders', icon: 'orders', label: 'Orders', onClick: () => openOrders(agentId ?? 'local', agentRoster.find(item => item.id === agentId)?.name ?? agentId ?? 'local') });
+    if (items.length && (controls.canListOrders(agentId ?? 'local') || controls.canListExternalOrders(agentId ?? 'local'))) items.push({ id: 'orders', icon: 'orders', label: 'Orders', onClick: () => openOrders(agentId ?? 'local', agentRoster.find(item => item.id === agentId)?.name ?? agentId ?? 'local') });
     dock.set(items);
   };
   syncDock();
@@ -609,7 +609,8 @@ export async function mountWorkspace({ request, notice, markdown }) {
     peerState = undefined; projectId = undefined; streamId = undefined;
     if (id === 'local' && !unifiedLocal) { browsingAgent = undefined; clearRemote(); navigation.show({ kind: 'home' }); render(); beginEvents(); return; }
     browsingAgent = id; clearRemote(); streamId = undefined; projectId = undefined; navigation.show({ kind: 'agent', agent: id });
-    renderTree(); renderTargets(); headingText.textContent = 'New chat'; body.replaceChildren(node('p', 'Loading conversations…'));
+    // A new chat is ready to type into at once; the agent's conversations fill the sidebar when they arrive.
+    peerState = agentSnapshots.get(id); renderTree(); renderTargets(); renderDashboard();
     // No error text for a slow answer: the conversations are asked for again until they arrive (or the user goes elsewhere).
     const revision = navigationRevision;
     for (let delay = 1000; revision === navigationRevision; delay = Math.min(delay * 2, 8000)) {
@@ -714,17 +715,30 @@ export async function mountWorkspace({ request, notice, markdown }) {
   // All open orders of one agent in one place (neutral feature `orders-list-v1`): stop, start or finish each one, or open its chat.
   function openOrders(agentId, name) {
     const content = openWorkspaceDialog(`Orders · ${name}`, root => { root.classList.add('orders-view'); });
-    const load = () => controls.listOrders(agentId);
-    const draw = async () => {
+    const expanded = new Map(), notes = new Map();
+    let drawing, queued = false;
+    const draw = (force = false) => {
       if (!content.open) return;
-      let data; try { data = await load(); } catch { data = undefined; }
-      if (!content.open) return;
-      renderOrders(content, data, {
-        control: (order, op) => controls.controlOrder(agentId, order.streamId, order.orderId, op),
-        confirm: (order, action) => confirmAction({ title: 'Close order', message: ORDER_ASK[action], confirmLabel: 'Close order', destructive: true }),
-        openChat: order => { content.close(); void selectRemote(agentId, order.streamId); },
-        refresh: () => draw(),
-      });
+      if (drawing) { queued ||= force; return drawing; }
+      drawing = (async () => {
+        const [normal, mcp] = await Promise.allSettled([
+          controls.canListOrders(agentId) ? controls.listOrders(agentId) : undefined,
+          controls.canListExternalOrders(agentId) ? controls.listExternalOrders(agentId) : undefined,
+        ]);
+        if (!content.open) return;
+        const focused = document.activeElement;
+        if (content.contains(focused) && !force) return; // Do not steal focus while using the list.
+        renderOrders(content, mergeOrderSources(normal, mcp), {
+          notes, expanded,
+          detail: id => controls.externalOrder(agentId, id),
+          release: (id, summary) => controls.releaseExternalResult(agentId, id, summary),
+          control: (order, op) => order.origin === 'mcp' ? controls.stopExternalOrder(agentId, order.orderId) : controls.controlOrder(agentId, order.streamId, order.orderId, op),
+          confirm: (order, action) => order.origin === 'mcp' ? confirmAction({ title: 'Stop order', message: 'Cancel this order on the agent?', confirmLabel: 'Stop order', destructive: true }) : confirmAction({ title: 'Close order', message: ORDER_ASK[action], confirmLabel: 'Close order', destructive: true }),
+          openChat: order => { content.close(); void selectRemote(agentId, order.streamId); },
+          refresh: () => draw(true),
+        });
+      })().finally(() => { drawing = undefined; if (queued) { queued = false; void draw(true); } });
+      return drawing;
     };
     void draw();
     const timer = setInterval(() => { if (!content.open) clearInterval(timer); else if (!document.hidden) void draw(); }, 5000);
@@ -777,7 +791,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
     const add = button('+', () => newAgentChat(agentId ?? 'local')); add.setAttribute('aria-label', `New chat with ${name}`); add.title = `New chat with ${name}`;
     const more = button('⋮', event => popup(event, [
       ...(agentId && canBindSessions(source.features) ? [[source.features?.includes('session-bindings-v1') ? 'Select sessions…' : 'Select PI sessions…', () => selectPiSessions(agentId)]] : []),
-      ...(controls.canListOrders(agentId ?? 'local') ? [['Orders…', () => openOrders(agentId ?? 'local', name)]] : []),
+      ...(controls.canListOrders(agentId ?? 'local') || controls.canListExternalOrders(agentId ?? 'local') ? [['Orders…', () => openOrders(agentId ?? 'local', name)]] : []),
       ...(agentId ? [['Refresh chats', () => showAgentStreams(agentId)]] : []),
       ...(agentId && agentRoster.find(item => item.id === agentId)?.features?.includes('project-create-v1') ? [['New project…', () => remoteProjectDialog(agentId)]] : []),
       ...(agentId && agentRoster.find(item => item.id === agentId)?.features?.includes('stream-lifecycle-v1') ? [['Archived / removed chats…', () => restoreRemoteChats(agentId, source)]] : []),
@@ -2196,7 +2210,11 @@ export async function mountWorkspace({ request, notice, markdown }) {
       try {
         if (!remoteId) {
           const agent = agentRoster.find(agent => agent.id === agentId);
-          if (!agent?.features?.includes('idempotent-stream-create')) throw Error('Target does not support safe stream creation');
+          if (!agent?.features?.includes('idempotent-stream-create')) {
+            // Features unknown = the agent never answered (connector offline or restarting), not an agent that cannot do it.
+            if (!agent?.features?.length || agentSnapshots.get(agentId)?.unavailable) throw Error(`${agent?.name ?? 'The agent'} is not reachable right now (its connector may be offline). Nothing was sent; try again once it is connected.`);
+            throw Error('This agent cannot create chats safely from the dashboard. Nothing was sent; update its connector.');
+          }
           const destination = newChatDestination();
           if (!destination && !agent.features.includes('standalone-chats')) throw Error('Choose a shared project; this agent has not enabled standalone chats.');
           // Optional folder: only what the operator chose beforehand; otherwise the agent's own cwd (no cwd sent).

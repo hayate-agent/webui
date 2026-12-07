@@ -38,3 +38,22 @@ test('a step is not "running" when its order is held (no stop on offer) and the 
   assert.equal(stepState(held, { state: 'completed' }), 'completed');
   assert.equal(stepState(run('p', 'turn', 'returned'), { state: 'running' }), 'running', 'plain run unchanged');
 });
+import { panelSections, orderOfRun, hasKinds } from '../dashboard/public/work-order.js';
+test('with `kind` the panel has two areas: orders (open first) and runs (running, recently finished); without it the old mixed list stays', () => {
+  const records = [
+    { id: 'turn', kind: 'run', source: 'turn', state: 'active', order: 'o-old', tasks: [] },
+    { id: 'run-1', kind: 'run', source: 'turn', state: 'returned', order: 'o-new', tasks: [] },
+    { id: 'order-o-new', kind: 'order', source: 'main', state: 'open', orderId: 'o-new', goal: 'Same text', actions: ['stop', 'done'], tasks: [] },
+    { id: 'order-o-old', kind: 'order', source: 'main', state: 'open', orderId: 'o-old', goal: 'Same text', actions: ['start', 'done'], tasks: [] },
+    { id: 'order-o-done', kind: 'order', source: 'main', state: 'returned', orderId: 'o-done', tasks: [] },
+  ];
+  assert.ok(hasKinds(records));
+  const { sections, runs } = panelSections(records);
+  assert.deepEqual(sections.map(s => [s.heading, s.records.map(r => r.id)]), [
+    ['Orders', ['order-o-new', 'order-o-old', 'order-o-done']], ['Runs · running', ['turn']], ['Runs · recently finished', ['run-1']]]);
+  assert.deepEqual(runs.map(r => r.id), ['turn', 'run-1'], 'older runs never list orders');
+  assert.equal(orderOfRun(records[0], records).orderId, 'o-old', 'linked by ID even though both orders have the same text');
+  assert.equal(orderOfRun({ kind: 'run', order: 'missing' }, records), undefined);
+  const legacy = panelSections([{ id: 'a', source: 'turn', state: 'active', tasks: [] }]);
+  assert.deepEqual(legacy.sections.map(s => s.heading), ['Running', 'Recently finished']);
+});

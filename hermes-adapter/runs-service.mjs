@@ -167,9 +167,14 @@ export async function createRunsService({ api, directory, sharedSessions = [], n
     const intent = { action: 'native-send', id, text: input.text, mode: input.mode ?? null, controlRef: input.mode === 'steer' ? input.controlRef ?? null : null };
     const prior = await journal.lookup(key);
     if (prior) return journal.run(key, intent, refuse); // Completed receipt, else fenced, never replay after retention expiry.
-    if (current.uncertain || ['unknown', 'abandoned'].includes(current.status) || input.mode === 'steer' && (!current.runId || input.controlRef !== current.runId || current.status !== 'running') || !input.mode && current.runId && !terminal(current.status)) refuse();
+    // The composer's default mode is `steer`: with nothing running there is nothing to steer, so the message
+    // starts a new run. Only a view that knew no run or exactly the finished one may do that; a stale view of
+    // another run stays refused.
+    const idle = !current.runId || terminal(current.status);
+    const steer = input.mode === 'steer' && !(idle && (input.controlRef == null || input.controlRef === current.runId));
+    if (current.uncertain || ['unknown', 'abandoned'].includes(current.status) || steer && (!current.runId || input.controlRef !== current.runId || current.status !== 'running') || !steer && !idle) refuse();
     return journal.run(key, intent, async () => {
-     if (input.mode === 'steer') {
+     if (steer) {
       const result = await api.json('POST', '/v1/runs/' + current.runId + '/steer', { input: input.text });
       if (result.run_id !== current.runId || result.accepted !== true) refuse();
       return { accepted: true };
