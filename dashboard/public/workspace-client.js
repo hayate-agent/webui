@@ -2,7 +2,7 @@ import { openActionMenu } from './ui/menu.jsx';
 import { lifecyclePresentation, setText } from './agent-header.js';
 import { openWorkspaceDialog } from './ui/dialog.jsx';
 import { pickDirectory } from './dir-picker.js';
-import { canChooseDirectory, canControlTurn, canCreateDirectory, directoryRequest, makeDirectoryRequest, stopRequest, canBindSessions, sessionBindingRequest, dialogAnswerRequest, captureDeliveryIntent } from './agent-kind.js';
+import { canChooseDirectory, canControlTurn, canCreateDirectory, directoryRequest, makeDirectoryRequest, stopRequest, canBindSessions, sessionBindingRequest, dialogAnswerRequest, captureDeliveryIntent, deliveryModeOptions, rejectUnsupportedIdle } from './agent-kind.js';
 import { createComposer } from './ui/composer.jsx';
 import { createMediaDrafts, uploadImageChunks } from './media-drafts.js';
 import { choiceToSend, modelOutcome, readBackOutcome, handoverMessage, awaitStartup, sidebarState } from '/startup-request.js';
@@ -381,7 +381,9 @@ export async function mountWorkspace({ request, notice, markdown }) {
   };
   const speechInput = installSpeechInput({ composer, input, send, button: speech, status: speechStatus,
     key: () => activeDraftKey, notice: message => notice(message), canStart: () => !sending });
-  input.addEventListener('input', storeDraft); piMode.addEventListener('change', storeDraft);
+  let draftRevision = 0, submissionRevision = 0;
+  input.addEventListener('input', () => { draftRevision++; storeDraft(); }); piMode.addEventListener('change', () => { draftRevision++; storeDraft(); });
+  const idleInFlight = new Set();
   const clearSentDraft = (key, text) => {
     if (activeDraftKey === key) storeDraft();
     if (drafts.get(key)?.text.trim() === text) { drafts.delete(key); if (activeDraftKey === key) { input.value = ''; reply = undefined; renderReply(); } }
@@ -390,10 +392,11 @@ export async function mountWorkspace({ request, notice, markdown }) {
   // attempt whose identity matches the message that the agent itself reports.
   function reconcileDelivered(agentId, remoteId, receipt) {
     let changed = false;
-    for (const [key, attempt] of attempts) if (attempt.id === receipt.id && key.endsWith(`:${agentId}:${remoteId}`)) { attempts.delete(key); changed = true; }
+    for (const [key, attempt] of attempts) if (attempt.id === receipt.id && (key.endsWith(`:${agentId}:${remoteId}`) || key.includes(`:${agentId}:${remoteId}:idle:`))) { attempts.delete(key); changed = true; }
     if (changed) sessionStorage.setItem('workspace.pending', JSON.stringify([...attempts]));
     const draftId = JSON.stringify(['remote', agentId, remoteId]);
-    if (drafts.get(draftId)?.text.trim() === receipt.text) { drafts.delete(draftId); if (activeDraftKey === draftId) { input.value = ''; send.disabled = sending || creatingModelChat || !!remoteSelection?.modelPending; } }
+    const ownsDraft = receipt.submittedRevision === undefined || (submissionRevision === receipt.submittedRevision && draftRevision === receipt.draftRevision);
+    if (ownsDraft && drafts.get(draftId)?.text.trim() === receipt.text) { drafts.delete(draftId); if (activeDraftKey === draftId) { input.value = ''; send.disabled = sending || creatingModelChat || !!remoteSelection?.modelPending; } }
     if (/WebUI operation failed|acceptance unknown|retry with the same/i.test(errorBox.textContent)) notice('');
   }
   piStop.onclick = run(async () => {
@@ -840,6 +843,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
     const existing = Boolean(streamId || remoteSelection);
     agentLabel.hidden = existing; projectLabel.hidden = existing; chatContext.hidden = !existing; myMessages.hidden = !existing;
     const agentId = remoteSelection?.agentId ?? browsingAgent;
+    if (!remoteSelection) piMode.hidden = agentId ? true : capabilities['local-delivery-mode-v1'] !== 1;
     agentPicker.value = agentId ?? 'local';
     const source = agentId ? agentSnapshots.get(agentId) : state;
     projectPicker.setOptions([{ value: '', label: 'No project' }, ...(source?.projects ?? []).filter(p => !p.deleted && !p.archived && p.importSource !== 'webui').map(p => ({ value: p.id, label: p.title }))]);
@@ -1133,11 +1137,10 @@ export async function mountWorkspace({ request, notice, markdown }) {
     renderAgentLifecycle(conversation.lifecycle ?? agentSnapshots.get(selection.agentId)?.lifecycle);
     selection.stale = conversation.stale === true;
     const isPi = canControlTurn(agent?.features);
+    const runControl = agent?.features?.includes('run-control-v1') || agent?.features?.includes('generation-control-v1');
     piMode.hidden = !isPi; piStop.hidden = !isPi;
-    const runControl = agent?.features?.includes('run-control-v1');
-    const modeOptions = [{ value: 'steer', label: 'Steer current work' }, ...(!runControl ? [{ value: 'followUp', label: 'Follow up' }] : []), { value: '', label: 'Send when idle' }];
-    piMode.setOptions(modeOptions);
-    if (runControl && piMode.value === 'followUp') piMode.value = '';
+    const deliveryFeatures = agentSnapshots.get(selection.agentId)?.features ?? agent?.features;
+    piMode.setOptions(deliveryModeOptions(deliveryFeatures));
     input.disabled = conversation.readOnly === true; send.disabled = sending || creatingModelChat || !!selection.modelPending || conversation.readOnly === true;
     resumeBar.show(conversation.readOnly === true && !conversation.stale && (agentSnapshots.get(selection.agentId)?.features ?? agentRoster.find(item => item.id === selection.agentId)?.features ?? []).includes(RESUME_FEATURE) && String(selection.streamId).startsWith('disk_'), { agentId: selection.agentId, streamId: selection.streamId });
     chatContext.hidden = false;
@@ -1200,7 +1203,8 @@ export async function mountWorkspace({ request, notice, markdown }) {
     const receiptKey = JSON.stringify(['remote', selection.agentId, selection.streamId]);
     const accepted = acceptedMessages.get(receiptKey) ?? [];
     // Only the agent's own read proves delivery (see receipts.js); a cached page never does.
-    const { pending: pendingAccepted, delivered } = settleReceipts(accepted, conversation.messages, { authoritative: !warmPage });
+    const { pending: unsettled, delivered } = settleReceipts(accepted.filter(receipt => !receipt.refused), conversation.messages, { authoritative: !warmPage });
+    const pendingAccepted = [...unsettled, ...accepted.filter(receipt => receipt.refused)];
     // The agent's history contains these exact submissions: delivered even if the HTTP
     // answer failed. Drop the unresolved attempt and draft so the composer does not
     // keep (and re-offer) a message that is already in the chat.
@@ -2049,12 +2053,14 @@ export async function mountWorkspace({ request, notice, markdown }) {
       })();
     });
   }
-  composer.onsubmit = event => { event.preventDefault(); if (sending || creatingModelChat || remoteSelection?.modelPending || remoteSelection?.stale) return; sending = true; send.disabled = true; renderAttachments(); run(async () => {
+  composer.onsubmit = event => { event.preventDefault(); if (sending || creatingModelChat || remoteSelection?.modelPending || remoteSelection?.stale) return; sending = true; let ownsSendLock = true; const submittedRevision = ++submissionRevision, submittedDraftRevision = draftRevision; send.disabled = true; renderAttachments(); run(async () => {
     try {
     if (!input.value.trim() && !mediaDrafts.list(activeDraftKey).length) return;
-    const submittedDraft = activeDraftKey, submittedReply = reply, submittedFeatures = [...(agentRoster.find(agent => agent.id === (remoteSelection?.agentId ?? browsingAgent))?.features ?? [])];
+    const submittedAgent = remoteSelection?.agentId ?? browsingAgent;
+    const submittedDraft = activeDraftKey, submittedReply = reply, submittedFeatures = [...(agentSnapshots.get(submittedAgent)?.features ?? agentRoster.find(agent => agent.id === submittedAgent)?.features ?? [])];
     const submittedIntent = captureDeliveryIntent(submittedFeatures, piMode.value, remoteSelection?.conversation);
-    const submittedMode = submittedIntent.mode, submittedControlRef = submittedIntent.controlRef;
+    if (submittedAgent) rejectUnsupportedIdle(submittedFeatures, submittedIntent.mode);
+    const submittedMode = !remoteSelection && !browsingAgent && capabilities['local-delivery-mode-v1'] !== 1 ? undefined : submittedIntent.mode, submittedControlRef = submittedIntent.controlRef;
     let submittedImages = [...mediaDrafts.list(submittedDraft)];
     let imageDraftIdentity = submittedImages.map(item => item.id).join(':');
     if (capabilities['local-agent'] === false && !browsingAgent && !remoteSelection) throw Error('Choose a registered agent before sending');
@@ -2064,13 +2070,21 @@ export async function mountWorkspace({ request, notice, markdown }) {
       const typed = input.value.trim(), text = withReply(typed, submittedReply); const submittedProject = projectId, submittedNavigation = navigationRevision;
       let agentId = remoteSelection?.agentId ?? id.split(':')[1];
       let remoteId = remoteSelection?.streamId ?? (id.startsWith('remote:') ? id.split(':')[2] : null);
-      const key = `remote:${projectId}:${agentId}:${remoteId ?? 'new'}`;
+      const baseKey = `remote:${projectId}:${agentId}:${remoteId ?? 'new'}`;
+      const detachedIdle = submittedMode === 'idle' && canControlTurn(submittedFeatures);
+      let key = baseKey;
+      if (detachedIdle && remoteId) {
+        const existing = [...attempts].find(([k, a]) => k.startsWith(`${baseKey}:idle:`) && a.text === text && a.mode === submittedMode && (a.imageDraftIdentity ?? '') === imageDraftIdentity);
+        if (existing && idleInFlight.has(existing[1].id)) { notice('This idle message is still awaiting a response; it was not resent.'); return; }
+        key = existing?.[0] ?? `${baseKey}:idle:${crypto.randomUUID()}`;
+      }
       let attempt = attempts.get(key);
       if (attempt && remoteId) {
         let status;
         try { status = await peerRequest(agentId, 'messages', { action: 'submission-status', streamId: remoteId, id: attempt.id }); } catch { /* Older peers or unknown outcomes require explicit review. */ }
         if (status?.status === 'accepted') {
           attempts.delete(key); sessionStorage.setItem('workspace.pending', JSON.stringify([...attempts]));
+          if (detachedIdle) { const prior = acceptedMessages.get(JSON.stringify(['remote', agentId, remoteId]))?.find(item => item.id === attempt.id); if (prior) prior.unconfirmed = false; }
           const acceptedImages = new Set((attempt.imageDraftIdentity ?? '').split(':').filter(Boolean));
           for (const item of mediaDrafts.list(submittedDraft)) if (acceptedImages.has(item.id)) mediaDrafts.remove(submittedDraft, item.id);
           renderAttachments();
@@ -2081,13 +2095,13 @@ export async function mountWorkspace({ request, notice, markdown }) {
         }
       }
       // A changed image selection (or text, below) replaces an unconfirmed earlier attempt with a new submission; it never blocks the composer.
-      if (attempt && (attempt.imageDraftIdentity ?? '') !== imageDraftIdentity) attempt = undefined;
-      attempt ??= { id: crypto.randomUUID(), creationKey: crypto.randomUUID(), text };
+      if (attempt && ((attempt.imageDraftIdentity ?? '') !== imageDraftIdentity || attempt.mode !== submittedMode)) attempt = undefined;
+      attempt ??= { id: crypto.randomUUID(), creationKey: crypto.randomUUID(), text, mode: submittedMode };
       if (attempt.text !== text) {
         // Explicit operator policy: a different draft discards the old attempt,
         // never replays it. The new draft gets its own submission identity.
         attempts.delete(key);
-        attempt = { id: crypto.randomUUID(), creationKey: crypto.randomUUID(), text };
+        attempt = { id: crypto.randomUUID(), creationKey: crypto.randomUUID(), text, mode: submittedMode };
         sessionStorage.setItem('workspace.pending', JSON.stringify([...attempts]));
       }
       attempts.set(key, attempt); sessionStorage.setItem('workspace.pending', JSON.stringify([...attempts])); send.disabled = true;
@@ -2102,7 +2116,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
           if (attempt.cwd !== undefined && attempt.cwd !== cwd) {
             // Like a changed draft: a different folder is a NEW submission, never a replay of the earlier
             // (possibly already created) chat in the old folder. The shown choice is what is sent.
-            attempt = { id: crypto.randomUUID(), creationKey: crypto.randomUUID(), text, imageDraftIdentity: attempt.imageDraftIdentity };
+            attempt = { id: crypto.randomUUID(), creationKey: crypto.randomUUID(), text, imageDraftIdentity: attempt.imageDraftIdentity, mode: submittedMode };
             attempts.set(key, attempt);
           }
           if (attempt.cwd === undefined) { attempt.cwd = cwd; sessionStorage.setItem('workspace.pending', JSON.stringify([...attempts])); }
@@ -2110,7 +2124,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
           const choice = draft?.selected ? { ...draft.current } : null;
           if (attempt.modelChoice !== undefined && JSON.stringify(attempt.modelChoice) !== JSON.stringify(choice)) {
             // A changed choice must not reuse a possibly-created stream with a different configuration.
-            attempt = { id: crypto.randomUUID(), creationKey: crypto.randomUUID(), text, cwd, imageDraftIdentity: attempt.imageDraftIdentity };
+            attempt = { id: crypto.randomUUID(), creationKey: crypto.randomUUID(), text, cwd, imageDraftIdentity: attempt.imageDraftIdentity, mode: submittedMode };
             attempts.set(key, attempt);
           }
           if (attempt.modelChoice === undefined) { attempt.modelChoice = choice; sessionStorage.setItem('workspace.pending', JSON.stringify([...attempts])); }
@@ -2163,6 +2177,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
             }
             attempt.modelApplied = true; attempt.modelApplying = false; sessionStorage.setItem('workspace.pending', JSON.stringify([...attempts]));
           }
+          if (detachedIdle) { attempts.delete(key); key = `remote:${submittedProject}:${agentId}:${remoteId}:idle:${attempt.id}`; attempts.set(key, attempt); sessionStorage.setItem('workspace.pending', JSON.stringify([...attempts])); }
         }
         const previousIds = remoteSelection?.agentId === agentId && remoteSelection.streamId === remoteId ? (remoteSelection.history ?? []).map(message => message.id) : [];
         const receiptKey = JSON.stringify(['remote', agentId, remoteId]);
@@ -2171,7 +2186,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
         if (!receipt && text.trim() !== '/reload' && !/^\/compact(?:\s|$)/.test(text.trim())) {
           // The draft previews are released once the send is done; the receipt keeps its own copies so the sent images stay visible.
           const sameChat = remoteSelection?.agentId === agentId && remoteSelection.streamId === remoteId;
-          receipt = { id: attempt.id, text, mode: submittedMode, previousIds, liveAtSend: sameChat ? visibleLiveText(remoteSelection.liveText)?.length ?? 0 : 0, sentAt: Date.now() + serverOffsetMs, floor: newestTime(remoteSelection?.agentId === agentId && remoteSelection.streamId === remoteId ? remoteSelection.history : []), unconfirmed: true, previews: submittedImages.map(item => ({ url: URL.createObjectURL(item.file), name: item.file.name })) };
+          receipt = { id: attempt.id, text, mode: submittedMode, ...(detachedIdle ? { submittedRevision, draftRevision: submittedDraftRevision } : {}), previousIds, liveAtSend: sameChat ? visibleLiveText(remoteSelection.liveText)?.length ?? 0 : 0, sentAt: Date.now() + serverOffsetMs, floor: newestTime(remoteSelection?.agentId === agentId && remoteSelection.streamId === remoteId ? remoteSelection.history : []), unconfirmed: true, previews: submittedImages.map(item => ({ url: URL.createObjectURL(item.file), name: item.file.name })) };
           receipts.push(receipt);
         }
         acceptedMessages.set(receiptKey, receipts);
@@ -2187,10 +2202,27 @@ export async function mountWorkspace({ request, notice, markdown }) {
           for (const item of submittedImages) uploaded.push(await uploadDraftImage(item, chunk => peerRequest(agentId, 'messages', { action: 'media-chunk', streamId: remoteId, chunk })));
           attempt.attachments = uploaded;
         }
-        const delivery = await peerRequest(agentId, 'messages', { action: 'send', streamId: remoteId, id: attempt.id, text, ...(attempt.attachments?.length ? { attachments: attempt.attachments } : {}), ...(canControlTurn(submittedFeatures) && submittedMode ? { mode: submittedMode } : {}), ...(submittedFeatures.includes('run-control-v1') || submittedFeatures.includes('generation-control-v1') ? { controlRef: submittedControlRef } : {}) });
+        const deliveryRequest = peerRequest(agentId, 'messages', { action: 'send', streamId: remoteId, id: attempt.id, text, ...(attempt.attachments?.length ? { attachments: attempt.attachments } : {}), ...(canControlTurn(submittedFeatures) && attempt.mode ? { mode: attempt.mode } : {}), ...(submittedFeatures.includes('run-control-v1') || submittedFeatures.includes('generation-control-v1') ? { controlRef: submittedControlRef } : {}) });
+        let delivery;
+        try {
+          if (detachedIdle) {
+            idleInFlight.add(attempt.id);
+            // Observe rejection immediately while a newly created stream is opened.
+            deliveryRequest.catch(() => {});
+            if (!remoteSelection && projectId === submittedProject && navigationRevision === submittedNavigation) {
+              try {
+                const snapshot = await peerRequest(agentId, 'streams', { action: 'list' });
+                if (navigationRevision === submittedNavigation) { peerState = mergeSnapshot(agentSnapshots.get(agentId) ?? peerState, snapshot); agentSnapshots.set(agentId, peerState); await reopenAfterSend(agentId, remoteId); }
+              } catch { /* The submission is still in flight; navigation may be retried separately. */ }
+            }
+            sending = false; ownsSendLock = false; renderTargets();
+          }
+          delivery = await deliveryRequest;
+        } finally { if (detachedIdle) idleInFlight.delete(attempt.id); }
         if (delivery?.refused) {
           // PI did not take it: nothing was sent, the text stays in the field, sending again is safe.
-          if (receipt) { const kept = acceptedMessages.get(receiptKey)?.filter(item => item !== receipt) ?? []; acceptedMessages.set(receiptKey, kept); }
+          if (receipt && !detachedIdle) { const kept = acceptedMessages.get(receiptKey)?.filter(item => item !== receipt) ?? []; acceptedMessages.set(receiptKey, kept); }
+          if (detachedIdle && receipt) { receipt.refused = true; if (remoteSelection?.agentId === agentId && remoteSelection.streamId === remoteId) { remoteSelection.signature = undefined; void showRemote(remoteSelection, true).catch(() => {}); } }
           attempts.delete(key); sessionStorage.setItem('workspace.pending', JSON.stringify([...attempts]));
           throw Error(SEND_REFUSALS[delivery.refused] ?? SEND_REFUSALS.rejected);
         }
@@ -2204,21 +2236,22 @@ export async function mountWorkspace({ request, notice, markdown }) {
             .then(result => { if (errorBox.textContent !== waiting) return; notice(result === 'back' ? '' : 'Reload unbestätigt.'); if (result === 'back' && remoteSelection?.agentId === agentId && remoteSelection.streamId === remoteId) { remoteSelection.signature = undefined; void showRemote(remoteSelection, true).catch(() => {}); } });
         }
         else if (receipt) receipt.unconfirmed = false;
+        if (detachedIdle && remoteSelection?.agentId === agentId && remoteSelection.streamId === remoteId) { remoteSelection.signature = undefined; void showRemote(remoteSelection, true).catch(() => {}); }
         attempts.delete(key);
         // The folder choice belongs to this submission until it is delivered: a retry after a failed or
         // unconfirmed first message stays the SAME attempt (same creation key, same chat, same folder).
-        if (folderChoice?.agentId === agentId) { folderChoice = undefined; renderFolder(); }
-        clearSentDraft(submittedDraft, typed);
+        if (!detachedIdle && folderChoice?.agentId === agentId) { folderChoice = undefined; renderFolder(); }
+        const draftUntouched = !detachedIdle || (submissionRevision === submittedRevision && draftRevision === submittedDraftRevision);
+        if (draftUntouched) clearSentDraft(submittedDraft, typed);
         for (const item of submittedImages) mediaDrafts.remove(submittedDraft, item.id); renderAttachments();
-        if (projectId === submittedProject && navigationRevision === submittedNavigation && input.value.trim() === typed) { input.value = ''; if (reply === submittedReply) { reply = undefined; renderReply(); } }
-        // Clear only the submitted draft before applying native command input,
-        // including a prefill that happens to equal the submitted command.
-        if (delivery?.prefill && activeDraftKey === submittedDraft) { input.value ||= delivery.prefill; storeDraft(); }
+        if (draftUntouched && projectId === submittedProject && navigationRevision === submittedNavigation && input.value.trim() === typed) { input.value = ''; if (reply === submittedReply) { reply = undefined; renderReply(); } }
+        // Clear only the submitted draft before applying native command input.
+        if (draftUntouched && delivery?.prefill && activeDraftKey === submittedDraft) { input.value ||= delivery.prefill; storeDraft(); }
         if (projectId === submittedProject && navigationRevision === submittedNavigation) {
           const snapshot = await peerRequest(agentId, 'streams', { action: 'list' });
           if (navigationRevision === submittedNavigation) { peerState = mergeSnapshot(agentSnapshots.get(agentId) ?? peerState, snapshot); agentSnapshots.set(agentId, peerState); await reopenAfterSend(agentId, remoteId); }
         }
-      } finally { sessionStorage.setItem('workspace.pending', JSON.stringify([...attempts])); send.disabled = creatingModelChat || !!remoteSelection?.modelPending || remoteSelection?.stale === true || remoteSelection?.conversation?.readOnly === true; }
+      } finally { sessionStorage.setItem('workspace.pending', JSON.stringify([...attempts])); if (ownsSendLock) send.disabled = creatingModelChat || !!remoteSelection?.modelPending || remoteSelection?.stale === true || remoteSelection?.conversation?.readOnly === true; }
       return;
     }
     const typed = input.value.trim(), text = withReply(typed, submittedReply), submittedProject = projectId, submittedNavigation = navigationRevision;
@@ -2231,13 +2264,13 @@ export async function mountWorkspace({ request, notice, markdown }) {
       id = stream.id;
       // The new stream's first attempt carries the same image selection; otherwise
       // a first send with images would be rejected as a changed draft.
-      if (!attempts.has(id)) attempts.set(id, { id: crypto.randomUUID(), text, imageDraftIdentity });
+      if (!attempts.has(id)) attempts.set(id, { id: crypto.randomUUID(), text, imageDraftIdentity, mode: submittedMode });
       attempts.delete(key); sessionStorage.setItem('workspace.pending', JSON.stringify([...attempts]));
       if (navigationRevision === submittedNavigation) { streamId = id; await refresh(); }
     }
     let attempt = attempts.get(id);
     // Same text and images: replay the unconfirmed attempt (same id, the agent deduplicates). Anything else is a new submission.
-    if (!attempt || attempt.text !== text || (attempt.imageDraftIdentity ?? '') !== imageDraftIdentity) attempt = { id: crypto.randomUUID(), text, imageDraftIdentity };
+    if (!attempt || attempt.text !== text || (attempt.imageDraftIdentity ?? '') !== imageDraftIdentity || attempt.mode !== submittedMode) attempt = { id: crypto.randomUUID(), text, imageDraftIdentity, mode: submittedMode };
     attempts.set(id, attempt); sessionStorage.setItem('workspace.pending', JSON.stringify([...attempts])); send.disabled = true;
     if (mediaDrafts.list(submittedDraft).length && !attempt.attachments) {
       const uploaded = [];
@@ -2248,7 +2281,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
       if (projectId === submittedProject && navigationRevision === submittedNavigation) { if (input.value.trim() === typed) { input.value = ''; if (reply === submittedReply) { reply = undefined; renderReply(); } } await refresh(); await selectStream(id); }
     }
     finally { sessionStorage.setItem('workspace.pending', JSON.stringify([...attempts])); send.disabled = creatingModelChat || !!remoteSelection?.modelPending || remoteSelection?.stale === true || remoteSelection?.conversation?.readOnly === true; }
-    } finally { sending = false; renderTargets(); /* renderTargets -> syncDraft redraws the attachments, unlocking them */ }
+    } finally { if (ownsSendLock) { sending = false; renderTargets(); /* renderTargets -> syncDraft redraws the attachments, unlocking them */ } }
   })(); };
   input.onkeydown = event => { if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); composer.requestSubmit(); } };
   window.addEventListener('beforeunload', () => events?.close());

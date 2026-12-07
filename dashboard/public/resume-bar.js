@@ -17,6 +17,7 @@ export const SEND_REFUSALS = {
   busy: 'PI is working and did not take the message. Choose "Steer" or "Follow up", or wait until it is idle.',
   'slash-command': 'PI commands (starting with /) have to be typed in the terminal.',
   'invalid-mode': 'PI did not understand the delivery mode. Choose another one.',
+  'idle-unsupported': 'Hermes cannot safely send when idle. Nothing was sent; choose another delivery mode.',
   rejected: 'PI did not take the message. Nothing was sent - try again.',
 };
 export function createResumeBar({ resume }) {

@@ -62,6 +62,23 @@ export async function startRelayClient({ stateFile, endpoint, adapterOrigin, Web
   return JSON.parse(Buffer.concat(chunks).toString('utf8'));
  };
  const bindings = chatBindings(stateFile + '.chats.json');
+ // Closing, archiving or removing a chat on the dashboard also ends its PI process on this host (the conversation stays on disk and can be
+ // added again). A chat in the middle of a turn is not cut off: it is asked again until the turn is over. Chats the dashboard never chose
+ // (no binding) are never touched.
+ let sweeping = false, sweepTimer;
+ const closeUnwanted = async () => {
+  if (sweeping || stopped) return; sweeping = true;
+  try {
+   const selected = await bindings.list();
+   const result = await request('/api/pi/sessions');
+   for (const session of Array.isArray(result?.sessions) ? result.sessions : []) {
+    if (session.owner !== 'rpc' || !['closed', 'archived', 'deleted'].includes(selected[session.id]?.status) || !/^[A-Za-z0-9_-]{1,128}$/.test(session.id)) continue;
+    try { await request(`/api/pi/sessions/${session.id}/close`, {}); } catch { /* busy or unreachable: the next sweep asks again */ }
+   }
+  } catch { /* the adapter may be restarting */ } finally { sweeping = false; }
+ };
+ const scheduleSweep = () => { if (stopped) return; sweepTimer = setTimeout(() => { void closeUnwanted().finally(scheduleSweep); }, 30000); sweepTimer.unref?.(); };
+ const firstSweep = setTimeout(() => { void closeUnwanted().finally(scheduleSweep); }, 3000); firstSweep.unref?.();
  const submissions = new Map();
  const eventAbort = new AbortController(); let eventRevision = 0, eventTimer, eventRetry, eventRetryDone;
  const invalidate = () => {
@@ -246,7 +263,9 @@ export async function startRelayClient({ stateFile, endpoint, adapterOrigin, Web
     if (input.operation === 'set') {
       const result = await request('/api/pi/sessions');
       if (!result.sessions.some(session => session.id === input.sessionId)) throw Error('Unknown PI session');
-      await bindings.set(input.sessionId, input.status); return { updated: true };
+      await bindings.set(input.sessionId, input.status);
+      if (input.status !== 'active') void closeUnwanted();
+      return { updated: true };
     }
     throw Error('Invalid chat binding operation');
   }
@@ -396,5 +415,5 @@ export async function startRelayClient({ stateFile, endpoint, adapterOrigin, Web
   });
  };
  connect();
- return { async stop() { stopped = true; await mcpTools.stop(); eventAbort.abort(); clearTimeout(eventRetry); eventRetryDone?.(); clearTimeout(eventTimer); clearTimeout(timer); clearTimeout(heartbeat); socket?.terminate(); await Promise.allSettled([...inFlight, events]); } };
+ return { async stop() { stopped = true; clearTimeout(firstSweep); clearTimeout(sweepTimer); await mcpTools.stop(); eventAbort.abort(); clearTimeout(eventRetry); eventRetryDone?.(); clearTimeout(eventTimer); clearTimeout(timer); clearTimeout(heartbeat); socket?.terminate(); await Promise.allSettled([...inFlight, events]); } };
 }

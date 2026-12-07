@@ -20,7 +20,7 @@ class Gateway extends EventEmitter {
   if (method === 'session.transcript') return { rows: [{ row_id: 1, role: 'user', content: 'Work' }, { row_id: 2, role: 'tool', content: 'Hidden from chat' }, { row_id: 3, role: 'assistant', content: [{ type: 'text', text: 'Result' }] }], next_cursor: null };
   if (method === 'subagent.list') return { subagents: [{ subagent_id: 'child', goal: 'Test it', model: 'worker-model', status: 'running', last_tool: 'terminal' }] };
   if (method === 'session.control.read') return { control: { goal: { title: 'Implement request' } } };
-  if (method === 'prompt.submit') return { admission_id: 'admission', ref: { session_id: params.session_id, profile_id: 'profile' }, status: 'queued' };
+  if (method === 'prompt.submit') return { status: params.queued ? 'queued' : 'streaming' };
   if (method === 'session.steer') return { status: 'queued' };
   return {};
  }
@@ -46,6 +46,37 @@ test('explicit Hermes slash commands execute natively, show output and never bec
  assert.equal(gateway.calls.some(row => ['prompt.submit', 'session.steer'].includes(row.method)), false);
 });
 
+test('Hermes explicitly rejects idle admission without submitting, whether busy or idle', async t => {
+ const { service, gateway } = await fixture(t);
+ const ask = input => service.dispatch('messages', input, randomUUID());
+ await ask({ action: 'sessions', operation: 'set', sessionId: 'session', status: 'active' });
+ for (const running of [true, false]) {
+  gateway.snapshot.running = running;
+  const send = { action: 'send', streamId: 'session', id: randomUUID(), text: 'When idle', mode: 'idle' };
+  for (let attempt = 0; attempt < 2; attempt++) assert.deepEqual(await ask(send), { refused: 'idle-unsupported' });
+  assert.deepEqual(await ask({ action: 'submission-status', streamId: 'session', id: send.id }), { status: 'unknown' });
+ }
+ assert.equal(gateway.calls.filter(c => c.method === 'prompt.submit' || c.method === 'session.steer').length, 0);
+ const earlier = { action: 'send', streamId: 'session', id: randomUUID(), text: 'Previous follow-up', mode: 'followUp' };
+ await ask(earlier);
+ await assert.rejects(ask({ ...earlier, mode: 'idle' }), /prior submission requires reconciliation/);
+ assert.equal(gateway.calls.filter(c => c.method === 'prompt.submit').length, 1);
+});
+test('uncertain prompt submit is not replayed and confirmed status is reusable', async t => {
+ const { service, gateway } = await fixture(t);
+ const ask = input => service.dispatch('messages', input, randomUUID());
+ await ask({ action: 'sessions', operation: 'set', sessionId: 'session', status: 'active' });
+ const send = { action: 'send', streamId: 'session', id: randomUUID(), text: 'Once', mode: 'followUp' };
+ const original = gateway.request.bind(gateway);
+ gateway.request = async (method, params) => {
+  if (method === 'prompt.submit') { gateway.calls.push({ method, params }); throw Error('lost ACK'); }
+  return original(method, params);
+ };
+ await assert.rejects(ask(send), /lost ACK/);
+ await assert.rejects(ask(send), /outcome unknown/);
+ assert.equal(gateway.calls.filter(c => c.method === 'prompt.submit').length, 1);
+ assert.equal((await ask({ action: 'submission-status', streamId: 'session', id: send.id })).status, 'unknown');
+});
 test('canonical reactions are connector metadata, shared history refused, and wake uses ordinary admission only', async t => {
  const {service,gateway,root}=await fixture(t);const ask=(cap,input)=>service.dispatch(cap,input,randomUUID());
  await ask('messages',{action:'sessions',operation:'set',sessionId:'session',status:'active'});

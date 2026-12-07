@@ -142,3 +142,27 @@ test('a long-finished session does not come back through an old choice made for 
     assert.deepEqual(streams.map(item => item.id).sort(), ['disk_chosen', 'disk_recent', 'disk_released'], 'a chat released by the gateway keeps its dashboard choice however old its file is');
   } finally { await h.close(); }
 });
+
+test('closing, archiving or removing a chat on the dashboard also closes its PI process; active and unbound chats are never touched', async () => {
+  const h = await harness((req, res) => {
+    if (req.url === '/api/pi/sessions') return res.end(JSON.stringify({ sessions: ['act', 'cls', 'arc', 'del', 'unb'].map(id => ({ id, owner: 'rpc', name: id })).concat([{ id: 'disk_x', owner: 'disk', name: 'saved' }, { id: 'tui', owner: 'tui', name: 't' }]) }));
+    res.end(JSON.stringify({ closed: true }));
+  }, { act: { status: 'active' }, cls: { status: 'closed' }, arc: { status: 'archived' }, del: { status: 'deleted' }, disk_x: { status: 'archived' }, tui: { status: 'archived' } });
+  try {
+    for (let i = 0; i < 40 && h.seen.filter(item => item[1].endsWith('/close')).length < 3; i++) await new Promise(resolve => setTimeout(resolve, 100));
+    const closed = h.seen.filter(item => item[0] === 'POST' && item[1].endsWith('/close')).map(item => item[1].split('/')[4]).sort();
+    assert.deepEqual(closed, ['arc', 'cls', 'del'], 'only RPC chats the dashboard closed, archived or removed');
+  } finally { await h.close(); }
+});
+
+test('choosing Close / Archive in the dashboard closes the PI process at once, not only at the next sweep', async () => {
+  const h = await harness((req, res) => {
+    if (req.url === '/api/pi/sessions') return res.end(JSON.stringify({ sessions: [{ id: 'one', owner: 'rpc', name: 'one' }] }));
+    res.end(JSON.stringify({ closed: true }));
+  }, { one: { status: 'active' } });
+  try {
+    await h.ask('messages', { action: 'pi-chats', operation: 'set', sessionId: 'one', status: 'archived' });
+    for (let i = 0; i < 30 && !h.seen.some(item => item[1].endsWith('/one/close')); i++) await new Promise(resolve => setTimeout(resolve, 50));
+    assert.ok(h.seen.some(item => item[0] === 'POST' && item[1] === '/api/pi/sessions/one/close'), 'the process is closed right after archiving');
+  } finally { await h.close(); }
+});

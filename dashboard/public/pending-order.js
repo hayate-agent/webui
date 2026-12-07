@@ -6,7 +6,7 @@ import { timeOf } from './history-window.js';
  * the list, so a browser clock that runs behind must not push the message above output that is already there). */
 export const receiptOrder = receipt => Math.max(Number.isFinite(receipt?.sentAt) ? receipt.sentAt : 0, Number.isFinite(receipt?.floor) ? receipt.floor + 1 : 0);
 
-export const receiptNote = receipt => receipt.unconfirmed ? 'Zustellung unbestätigt · wird nicht automatisch erneut gesendet'
+export const receiptNote = receipt => receipt.refused ? 'Zustellung abgelehnt · nicht gesendet' : receipt.unconfirmed ? 'Zustellung unbestätigt · wird nicht automatisch erneut gesendet'
   : receipt.mode === 'followUp' ? 'Follow-up eingereiht · wartet auf PI' : receipt.mode === 'steer' ? 'Steuerung angenommen · wirkt nach dem laufenden Schritt' : 'Angenommen · wartet auf PI-Verlauf';
 
 /** The receipts as list entries (never persisted, never sent anywhere): they carry `pendingReceipt` so the row renderer draws them. */

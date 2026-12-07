@@ -7,7 +7,7 @@ import { createReactions } from './reactions.mjs';
 import { executeSlash, isSlashCommand } from './slash-command.mjs';
 import { noMcpTools } from './mcp-config.mjs';
 
-export const FEATURES = ['working-directory-v1', 'turn-control-v1', 'generation-control-v1', 'standalone-chats', 'reactions-v1', 'idempotent-stream-create', 'session-bindings-v1', 'dialog-answer-v1', 'work-list-v1', 'work-step-v1'];
+export const FEATURES = ['idle-delivery-unsupported-v1', 'working-directory-v1', 'turn-control-v1', 'generation-control-v1', 'standalone-chats', 'reactions-v1', 'idempotent-stream-create', 'session-bindings-v1', 'dialog-answer-v1', 'work-list-v1', 'work-step-v1'];
 const deny = () => { throw Error('Hermes request refused'); };
 const bounded = value => { if (Buffer.byteLength(JSON.stringify(value)) > 220000) throw Error('Hermes response exceeds relay budget'); return value; };
 export const contains = (root, candidate) => { const relative = path.relative(root, candidate); return relative === '' || !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep); };
@@ -92,7 +92,7 @@ export async function createHermesService({ gateway, directory, roots, sharedSes
    await reactionReady(id);
    return journal.run(key, { action: 'reaction-wake', id, text }, async () => {
     const receipt = await request('prompt.submit', { session_id: id, text, submission_id: key, queued: false });
-    if (receipt.ref?.session_id !== id) deny();
+    if (receipt.status !== 'streaming') throw Error('Hermes wake outcome requires reconciliation');
     return { accepted: true };
    });
   }),
@@ -176,9 +176,14 @@ export async function createHermesService({ gateway, directory, roots, sharedSes
    return { status: intent.action === 'send' && intent.id === id && entry.result?.accepted ? 'accepted' : 'unknown' };
   }
   if (input.action === 'send') return sendExclusive(id, async () => {
-   if (!UUID.test(input.id ?? '') || typeof input.text !== 'string' || !input.text.trim() || input.text.length > 32000 || input.attachments?.length || input.mode && !['steer', 'followUp'].includes(input.mode)) deny();
-   await attach(id); const snapshot = projection.get(id).snapshot;
+   if (!UUID.test(input.id ?? '') || typeof input.text !== 'string' || !input.text.trim() || input.text.length > 32000 || input.attachments?.length || input.mode && !['steer', 'followUp', 'idle'].includes(input.mode)) deny();
    const prior = await journal.lookup(input.id);
+   // Hermes prompt.submit has no atomic idle-only admission; a snapshot check would race another turn.
+   if (input.mode === 'idle') {
+    if (prior) throw Error('Hermes prior submission requires reconciliation');
+    return { refused: 'idle-unsupported' };
+   }
+   await attach(id); const snapshot = projection.get(id).snapshot;
    const slash = isSlashCommand(input.text);
    const steer = !slash && input.mode === 'steer';
    const intent = { action: 'send', id, text: input.text, mode: input.mode ?? null, ...(steer ? { controlRef: input.controlRef } : {}) };
@@ -199,9 +204,9 @@ export async function createHermesService({ gateway, directory, roots, sharedSes
     const params = steer ? { session_id: id, text: input.text, execution_generation: input.controlRef } : { session_id: id, text: input.text, submission_id: input.id, queued: input.mode === 'followUp' };
     const receipt = await request(steer ? 'session.steer' : 'prompt.submit', params);
     if (steer && receipt.status !== 'queued') throw Error('Hermes steer was not confirmed');
-    if (!steer && receipt.ref?.session_id !== id) throw Error('Hermes admission session mismatch');
+    if (!steer && !(input.mode === 'followUp' ? ['streaming', 'queued'] : ['streaming', 'queued', 'steered', 'redirected']).includes(receipt.status)) throw Error('Hermes submit outcome requires reconciliation');
     return { accepted: true, ...(receipt.admission_id ? { admissionId: receipt.admission_id } : {}) };
-   }, { retryPending: !steer && !slash });
+   });
   });
   if (input.action === 'stop') {
    await attach(id); const snapshot = projection.get(id).snapshot;

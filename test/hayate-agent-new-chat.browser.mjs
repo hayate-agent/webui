@@ -7,7 +7,7 @@ import { createDashboard } from '../server/server.mjs';
 //  - Akira-like agent: working-directory-v1 + turn-control-v1 (a Hayate agent, no PI marker): folder choice, steer/follow-up, stop all work
 //    through the neutral requests (`streams/directories`, `messages/stop`), never through /api/pi/*.
 //  - Randy-like agent: an older Hayate agent that announces neither (and the old, wrong `pi-live-v1`): no dialog, no controls, nothing hangs.
-const calls = [], choices = new Map(); let failCreates = 0, failSends = 0, failDefaults = 1, failDirectories = 1;
+const calls = [], choices = new Map(); let failCreates = 0, failSends = 0, failDefaults = 1, failDirectories = 1, releaseIdle; let idleResponse = { accepted: true };
 let defaultModel = { model: 'a/one', thinking: 'low' };
 let holdDefaults = false, releaseDefaults, defaultsStarted;
 const defaultsWaiting = new Promise(resolve => { defaultsStarted = resolve; });
@@ -39,6 +39,7 @@ const backend = createServer(async (req, res) => {
   if (capability === 'messages' && input.action === 'models') return out({ models: [], current: choices.get(`${agent}:${input.streamId}`) ?? { model: 'a/one', thinking: 'low' } });
   if (capability === 'streams' && input.action === 'create') { if (failCreates > 0) { failCreates--; res.writeHead(502); return res.end('{"error":"transient"}'); } return out({ id: 'r1', title: input.title, projectId: null }); }
   if (capability === 'streams') return out({ streams: calls.some(c => c.agent === agent && c.action === 'create') ? [{ id: 'r1', title: 'Hallo', projectId: null }] : [], features });
+  if (input.action === 'send' && input.text.startsWith('Pending idle')) { const response = idleResponse; await new Promise(resolve => { releaseIdle = resolve; }); if (response.error) { res.writeHead(502); return out(response); } return out(response); }
   if (input.action === 'send' && failSends > 0) { failSends--; res.writeHead(502); return res.end('{"error":"transient"}'); }
   if (input.action === 'send' || input.action === 'stop') return out({ accepted: true, stopped: true });
   if (input.action === 'read') return out({ id: 'r1', title: 'Hallo', busy: true, messages: [{ id: 'm1', role: 'user', text: 'Hallo', at: 1 }] });
@@ -137,6 +138,76 @@ try {
  assert.equal(calls.find(c => c.agent === 'akira' && c.action === 'send' && c.text === 'Noch was')?.mode, 'steer', 'the delivery mode is sent');
  await delivered(page);
  assert.ok(!calls.some(c => String(c.route ?? '').startsWith('/api/pi/')), 'nothing is requested from /api/pi/*');
+
+ // A pending idle send must not prevent a later steer in the same conversation.
+ await page.getByRole('combobox', { name: 'PI delivery mode' }).click();
+ await page.getByRole('option', { name: 'Send when idle' }).click();
+ await page.getByLabel('Next project step').fill('Pending idle');
+ await page.getByRole('button', { name: 'Send ↑', exact: true }).click();
+ for (let i = 0; i < 80 && !releaseIdle; i++) await new Promise(resolve => setTimeout(resolve, 100));
+ assert.ok(releaseIdle, 'idle request reached the agent');
+ try {
+  await page.waitForFunction(() => !document.querySelector('.bui-composer button[type=submit]')?.disabled, null, { timeout: 3000 });
+  await page.getByRole('button', { name: 'Send ↑', exact: true }).click();
+  await page.getByText('This idle message is still awaiting a response; it was not resent.').last().waitFor({ timeout: 8000 });
+  assert.equal(calls.filter(c => c.text === 'Pending idle').length, 1, 'in-flight duplicate is not replayed');
+  await page.getByRole('combobox', { name: 'PI delivery mode' }).click();
+  await page.getByRole('option', { name: 'Steer current work' }).click();
+  await page.getByLabel('Next project step').fill('Later steer');
+  await page.getByRole('button', { name: 'Send ↑', exact: true }).click();
+  for (let i = 0; i < 40 && !calls.some(c => c.action === 'send' && c.text === 'Later steer'); i++) await new Promise(resolve => setTimeout(resolve, 100));
+  const idle = calls.find(c => c.action === 'send' && c.text === 'Pending idle');
+  const steer = calls.find(c => c.action === 'send' && c.text === 'Later steer');
+  assert.equal(steer?.mode, 'steer'); assert.notEqual(steer?.id, idle.id);
+  await page.getByLabel('Next project step').fill('Keep this draft');
+ } finally { releaseIdle(); }
+ await page.waitForFunction(() => JSON.parse(sessionStorage.getItem('workspace.pending') ?? '[]').length === 0, null, { timeout: 8000 });
+ assert.equal(await page.getByLabel('Next project step').inputValue(), 'Keep this draft', 'late idle response must not erase a newer draft');
+ await page.getByRole('combobox', { name: 'PI delivery mode' }).click();
+ await page.getByRole('option', { name: 'Send when idle' }).click();
+ await page.getByLabel('Next project step').fill('Pending idle refused');
+ idleResponse = { refused: 'rejected' }; releaseIdle = undefined;
+ await page.getByRole('button', { name: 'Send ↑', exact: true }).click();
+ for (let i = 0; i < 80 && !releaseIdle; i++) await new Promise(resolve => setTimeout(resolve, 100));
+ assert.ok(releaseIdle);
+ await page.getByRole('combobox', { name: 'PI delivery mode' }).click();
+ await page.getByRole('option', { name: 'Follow up' }).click();
+ await page.getByLabel('Next project step').fill('Later followup');
+ await page.getByRole('button', { name: 'Send ↑', exact: true }).click();
+ for (let i = 0; i < 40 && !calls.some(c => c.action === 'send' && c.text === 'Later followup'); i++) await new Promise(resolve => setTimeout(resolve, 100));
+ assert.equal(calls.find(c => c.text === 'Later followup')?.mode, 'followUp');
+ releaseIdle();
+ await page.getByText('Zustellung abgelehnt · nicht gesendet').waitFor({ timeout: 8000 });
+ await delivered(page);
+ // A lost response keeps the exact idle identity for a later explicit retry, even after another send.
+ await page.getByRole('combobox', { name: 'PI delivery mode' }).click();
+ await page.getByRole('option', { name: 'Send when idle' }).click();
+ await page.getByLabel('Next project step').fill('Pending idle unknown');
+ idleResponse = { error: 'connection lost' }; releaseIdle = undefined;
+ await page.getByRole('button', { name: 'Send ↑', exact: true }).click();
+ for (let i = 0; i < 80 && !releaseIdle; i++) await new Promise(resolve => setTimeout(resolve, 100));
+ assert.ok(releaseIdle); const unknownId = calls.find(c => c.text === 'Pending idle unknown').id;
+ await page.getByRole('combobox', { name: 'PI delivery mode' }).click();
+ await page.getByRole('option', { name: 'Steer current work' }).click();
+ await page.getByLabel('Next project step').fill('After unknown');
+ await page.getByRole('button', { name: 'Send ↑', exact: true }).click();
+ for (let i = 0; i < 40 && !calls.some(c => c.text === 'After unknown'); i++) await new Promise(resolve => setTimeout(resolve, 100));
+ assert.ok(calls.some(c => c.text === 'After unknown'));
+ // A backend call and the already-persisted idle attempt do not mean either
+ // browser submission has settled. Wait for the steer before releasing idle,
+ // then wait for the failure notice before interacting with the mode selector.
+ await page.waitForFunction(() => document.querySelector('.bui-composer textarea')?.value === '', null, { timeout: 8000 });
+ releaseIdle();
+ await page.getByRole('alert').filter({ hasText: /connection lost|operation failed|acceptance unknown/i }).waitFor({ timeout: 8000 });
+ await page.waitForFunction(id => JSON.parse(sessionStorage.getItem('workspace.pending') ?? '[]').some(([, a]) => a.id === id), unknownId);
+ await page.getByRole('combobox', { name: 'PI delivery mode' }).click();
+ await page.getByRole('option', { name: 'Send when idle' }).click();
+ await page.getByLabel('Next project step').fill('Pending idle unknown');
+ idleResponse = { accepted: true }; releaseIdle = undefined;
+ await page.getByRole('button', { name: 'Send ↑', exact: true }).click();
+ for (let i = 0; i < 80 && !releaseIdle; i++) await new Promise(resolve => setTimeout(resolve, 100));
+ assert.ok(releaseIdle); assert.deepEqual(calls.filter(c => c.text === 'Pending idle unknown').map(c => c.id), [unknownId, unknownId]);
+ releaseIdle(); await delivered(page);
 
  // 2) The folder is optional: sending WITHOUT a choice opens no dialog and sends no cwd (the agent uses its own cwd).
  calls.length = 0;

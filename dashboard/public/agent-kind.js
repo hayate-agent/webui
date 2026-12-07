@@ -16,6 +16,15 @@ export const canChooseDirectory = features => has(features, 'working-directory-v
 /** The agent can create a folder inside a folder it lists (`directory-create-v1`; older PI gateways: POST /api/pi/dirs is not there). */
 export const canCreateDirectory = features => has(features, 'directory-create-v1');
 export const canControlTurn = features => has(features, 'turn-control-v1') || has(features, 'run-control-v1') || legacyPi(features);
+// An explicit negative capability preserves compatibility with older agents; it does not assert atomic idle support.
+export const deliveryModeOptions = features => [
+  { value: 'steer', label: 'Steer current work' },
+  { value: 'followUp', label: 'Follow up' },
+  { value: 'idle', label: 'Send when idle', disabled: has(features, 'idle-delivery-unsupported-v1') },
+];
+export const rejectUnsupportedIdle = (features, mode) => {
+  if (mode === 'idle' && has(features, 'idle-delivery-unsupported-v1')) throw Error('This agent cannot safely send when idle. Nothing was sent; choose another delivery mode.');
+};
 
 // Session selection and question answers are neutral; old PI hosts retain their routes.
 export const canBindSessions = features => has(features, 'session-bindings-v1') || has(features, 'pi-chat-bindings');
@@ -26,7 +35,7 @@ export const dialogAnswerRequest = (features, streamId, question, answer) => has
 
 /** Capture delivery once before asynchronous upload/create/reconciliation; never re-read selection at send. */
 export const captureDeliveryIntent = (features, mode, conversation) => Object.freeze({
-  mode: has(features, 'session-bindings-v1') && !conversation?.busy ? '' : mode,
+  mode,
   ...(has(features, 'run-control-v1') || has(features, 'generation-control-v1') ? { controlRef: conversation?.controlRef } : {}),
 });
 

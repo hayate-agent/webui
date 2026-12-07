@@ -113,7 +113,13 @@ test('service refuses hostile origin and outside cwd; creates native worker thro
   const reload = await post('/api/pi/sessions/new-session/prompt', { text: '/reload' });
   assert.equal(reload.status, 200);
   assert.deepEqual(await reload.json(), { accepted: true, operation: 'reload', completion: 'completed' });
-  assert.equal((await post('/api/pi/sessions/new-session/prompt', { text: 'hello', mode: 'steer' })).status, 200);
+  for (const mode of ['steer', 'followUp', 'idle']) {
+   const response = await post('/api/pi/sessions/new-session/prompt', { text: 'hello', mode });
+   assert.equal(response.status, 200);
+   const result = await response.json();
+   assert.equal(result.data.streamingBehavior, mode);
+  }
+  assert.equal((await post('/api/pi/sessions/new-session/prompt', { text: 'hello', mode: 'invalid' })).status, 400);
   assert.equal((await post('/api/pi/sessions/new-session/release', {})).status, 409);
   await writeFile(path.join(directory, 'session.jsonl'), '{"type":"session"}\n');
   const renamed = await post('/api/pi/sessions/new-session/rename', { name: 'Named browser session' });
@@ -463,4 +469,32 @@ test('the chat that rested longest is released first (own use clock), and a fork
   assert.equal(created[0].closedByRelease, undefined, 'the fork source was not released by the concurrent request');
   slowFork = false; await fork;
  } finally { await service.stop(); if (previous === undefined) delete process.env.PI_WEBUI_MAX_WORKERS; else process.env.PI_WEBUI_MAX_WORKERS = previous; await rm(directory, { recursive: true, force: true }); }
+});
+
+test('close ends the PI process of a chat (also one without any message), refuses a running turn and is harmless for a chat that is already gone', async () => {
+ const directory = await mkdtemp(path.join(os.tmpdir(), 'pi-service-close-'));
+ let spawned = 0; const created = [];
+ class Fake extends EventEmitter {
+  constructor() { super(); this.id = `w-${++spawned}`; this.cwd = directory; this.busy = false; created.push(this); }
+  async ready() { return { sessionId: this.id }; } async snapshot() { return { entries: [], leafId: null, busy: false }; }
+  command(type) { return type === 'get_state' ? { model: { provider: 'p', id: 'm' }, thinkingLevel: 'high', isStreaming: this.busy } : { models: [{ provider: 'p', id: 'm', reasoning: true }] }; }
+  async close() { this.closedByClose = true; this.emit('exit'); }
+ }
+ const service = await createPiService({ directory: await mkdtemp(path.join(os.tmpdir(), 'pi-service-close-d-')), roots: [directory], makeRpc: () => new Fake() });
+ const origin = `http://127.0.0.1:${service.server.address().port}`;
+ const post = route => fetch(origin + route, { method: 'POST', headers: { origin, 'content-type': 'application/json', 'x-hayate-webui': '1' }, body: JSON.stringify({ cwd: directory }) });
+ const ids = async () => (await (await fetch(origin + '/api/pi/sessions')).json()).sessions.filter(session => session.owner === 'rpc').map(session => session.id);
+ try {
+  assert.equal((await post('/api/pi/sessions')).status, 201); assert.equal((await post('/api/pi/sessions')).status, 201);
+  assert.deepEqual((await ids()).sort(), ['w-1', 'w-2']);
+  created[1].busy = true;
+  const busy = await post('/api/pi/sessions/w-2/close'); assert.equal(busy.status, 409); assert.equal((await busy.json()).code, 'busy');
+  assert.equal(created[1].closedByClose, undefined, 'a running turn is never cut off');
+  const done = await post('/api/pi/sessions/w-1/close'); assert.equal(done.status, 200);
+  assert.equal(created[0].closedByClose, true, 'the process is ended, although the chat never had a message');
+  assert.deepEqual(await ids(), ['w-2'], 'and it is gone from the list');
+  const again = await post('/api/pi/sessions/w-1/close'); assert.equal(again.status, 200, 'closing a chat that is already gone is fine');
+  created[1].busy = false; assert.equal((await post('/api/pi/sessions/w-2/close')).status, 200);
+  assert.deepEqual(await ids(), []);
+ } finally { await service.stop(); await rm(directory, { recursive: true, force: true }); }
 });

@@ -28,7 +28,7 @@ export async function createOwnerServer(directory) {
         if (!owner) {
           if (record.type !== 'register' || typeof record.sessionId !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(record.sessionId) || typeof record.cwd !== 'string' || !path.isAbsolute(record.cwd) || owners.has(record.sessionId)) return disconnect('invalid-or-duplicate-registration');
           clearTimeout(timeout);
-          owner = { id: record.sessionId, cwd: record.cwd, name: typeof record.name === 'string' ? record.name.slice(0, 300) : 'PI session', features: Array.isArray(record.features) ? ['reload-v1', 'history-page-v1', 'image-prompt-v1', 'history-images-v1', 'history-outline-v1', 'session-model-v1', 'bounded-events-v1'].filter(feature => record.features.includes(feature)) : [], pending: new Map(), peer };
+          owner = { id: record.sessionId, cwd: record.cwd, name: typeof record.name === 'string' ? record.name.slice(0, 300) : 'PI session', features: Array.isArray(record.features) ? ['reload-v1', 'history-page-v1', 'image-prompt-v1', 'history-images-v1', 'history-outline-v1', 'session-model-v1', 'bounded-events-v1', 'idle-prompt-v1', 'prompt-outcome-v1'].filter(feature => record.features.includes(feature)) : [], pending: new Map(), peer };
           owners.set(owner.id, owner);
           peer.write(JSON.stringify({ type: 'registered' }) + '\n'); events.emit('change');
         } else if (record.type === 'response' && typeof record.id === 'string') {
@@ -36,6 +36,7 @@ export async function createOwnerServer(directory) {
           if (!request) return;
           clearTimeout(request.timer); owner.pending.delete(record.id);
           if (record.success === true) request.resolve(record.data);
+          else if (request.command === 'prompt' && (record.success !== false || record.reason === 'unknown' || !owner.features.includes('prompt-outcome-v1'))) request.reject(Error('PI prompt outcome unknown; do not automatically retry'));
           else request.reject(Object.assign(Error('PI owner rejected command'), ['busy', 'slash-command', 'invalid-mode'].includes(record.reason) ? { reason: record.reason } : {}));
         } else if (record.type === 'event' && record.event && typeof record.event.type === 'string') {
           events.emit('event', { sessionId: owner.id, event: displayEvent(record.event) });
@@ -100,8 +101,11 @@ export async function createOwnerServer(directory) {
       if (owner.pending.size >= 32 || owner.peer.writableLength > 1024 * 1024) return Promise.reject(Error('PI owner busy'));
       const id = randomUUID();
       const result = new Promise((resolve, reject) => {
-        const timer = setTimeout(() => { owner.pending.delete(id); reject(Error('PI command timed out; outcome unknown; do not automatically retry')); }, timeoutMs);
-        owner.pending.set(id, { resolve, reject, timer });
+        // An idle prompt can legitimately remain queued longer than any command
+        // deadline. Keep its response mapping until delivery or disconnection;
+        // timing out here would leave a prompt that can still execute later.
+        const timer = command === 'prompt' && data.mode === 'idle' ? undefined : setTimeout(() => { owner.pending.delete(id); reject(Error('PI command timed out; outcome unknown; do not automatically retry')); }, timeoutMs);
+        owner.pending.set(id, { resolve, reject, timer, command });
         owner.peer.write(JSON.stringify({ type: 'command', id, command, data }) + '\n');
       });
       if (command === 'snapshot') {

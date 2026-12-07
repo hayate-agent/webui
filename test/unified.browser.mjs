@@ -244,7 +244,11 @@ try {
   await page.getByLabel('Next project step').fill('Remote fork only');
   await page.locator('input[type=file]').setInputFiles({ name: 'pixel.png', mimeType: 'image/png', buffer: validPng });
   await page.locator('.ui-attachment').getByRole('img', { name: 'pixel.png' }).waitFor();
+  // Observe the actual send, not a transient notice or optimistic message: an
+  // exception before media upload used to leave this image draft unsent.
+  const imageDelivery = page.waitForResponse(response => response.url().endsWith('/api/workspace/agents/che/request') && response.request().postDataJSON()?.input?.action === 'send', { timeout: 10000 });
   await page.getByRole('button', { name: 'Send ↑', exact: true }).click();
+  assert.equal((await imageDelivery).status(), 200);
   await page.waitForFunction(() => [...document.querySelectorAll('.workspace-content article')].some(e => e.textContent.includes('Remote fork only')));
   assert.equal(peer.streams[0].messages.length, 1);
   await page.waitForFunction(() => !document.querySelector('.workspace-composer button[type=submit]')?.disabled);

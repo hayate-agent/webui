@@ -7,7 +7,7 @@ import { createRunEventProjection } from './run-events.mjs';
 import { createReactions } from './reactions.mjs';
 
 // Legacy runs have exact run-scoped steer/stop and approval but NO canonical follow-up/clarify.
-export const RUN_FEATURES = ['standalone-chats', 'idempotent-stream-create', 'rename-streams', 'reactions-v1', 'session-bindings-v1', 'dialog-answer-v1', 'run-control-v1', 'work-list-v1', 'work-step-v1'];
+export const RUN_FEATURES = ['idle-delivery-unsupported-v1', 'standalone-chats', 'idempotent-stream-create', 'rename-streams', 'reactions-v1', 'session-bindings-v1', 'dialog-answer-v1', 'run-control-v1', 'work-list-v1', 'work-step-v1'];
 const terminal = status => ['completed', 'failed', 'cancelled', 'interrupted', 'unknown', 'abandoned'].includes(status);
 const runID = id => /^run_[a-f0-9]{32}$/.test(id ?? '');
 const refuse = () => { throw Error('Native run operation unavailable; no work resubmitted'); };
