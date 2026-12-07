@@ -3,6 +3,8 @@
 //                         chosen one (`cwd` on create). Choosing is optional: without a choice the agent uses its own default.
 //   directory-create-v1   {capability:'streams', action:'make-directory', path, name} creates the folder `name` inside the listed folder `path`
 //                         -> { directory } (the new folder) or { error: 'exists' | 'not-allowed' | 'invalid-name' }.
+//   chat-directory-change-v1 {capability:'streams', action:'change-directory', streamId, cwd} moves an EXISTING chat to another listed
+//                         folder -> { cwd, directories }; the agent refuses it while the chat has running or queued work.
 //   turn-control-v1       a message may carry a delivery mode (steer / followUp) and a running turn can be stopped
 //                         ({capability:'messages', action:'stop', streamId}).
 // Each agent translates these for its own harness (the PI gateway to PI's routes, a Hayate agent to its slash commands).
@@ -15,6 +17,9 @@ const legacyPi = features => has(features, 'pi-host-v1') || has(features, 'pi-li
 export const canChooseDirectory = features => has(features, 'working-directory-v1') || legacyPi(features);
 /** The agent can create a folder inside a folder it lists (`directory-create-v1`; older PI gateways: POST /api/pi/dirs is not there). */
 export const canCreateDirectory = features => has(features, 'directory-create-v1');
+/** The agent can move an existing chat to another folder; tools and review then run there. */
+export const canChangeChatDirectory = features => has(features, 'chat-directory-change-v1') && has(features, 'working-directory-v1');
+export const changeDirectoryRequest = (streamId, cwd) => ['streams', { action: 'change-directory', streamId, cwd }];
 export const canControlTurn = features => has(features, 'turn-control-v1') || has(features, 'run-control-v1') || legacyPi(features);
 // An explicit negative capability preserves compatibility with older agents; it does not assert atomic idle support.
 export const deliveryModeOptions = features => [

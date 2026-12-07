@@ -64,6 +64,8 @@ export async function createPiService({ directory, roots, port = 0, executable =
   // Every PI chat is a live process (~270 MB). The limit is generous and can be changed per machine; reaching it is reported by name, never as a generic conflict.
   const MAX_WORKERS = Math.max(1, Number.parseInt(process.env.PI_WEBUI_MAX_WORKERS ?? '', 10) || 24);
   let pendingCreations = 0, stopping = false;
+  // Chats the operator closed while a reload of them was under way: the reload must not bring them back to life.
+  const closedDuringReload = new Set();
   // At the limit a NEW chat must not be refused while idle chats hold processes: the one that has rested longest is released like
   // "release" does (only when idle and persisted; its history stays on disk and it resumes on demand). Busy chats are never touched,
   // and a pinned chat (the source of a fork in progress) is never released. The slot is RESERVED here, in the same synchronous step as the capacity
@@ -489,7 +491,8 @@ export async function createPiService({ directory, roots, port = 0, executable =
       if (!match) return json(404, { error: 'Unknown PI route' });
       const [, id, action = 'snapshot'] = match, worker = workers.get(id);
       lastUse.set(id, Date.now());
-      if (req.method === 'POST' && reloading.has(id)) return json(409, { error: 'PI reload is in progress', code: 'not-delivered', reason: 'busy' });
+      // (Close is not held back by a reload: closing the chat is exactly what ends a stuck one.)
+      if (req.method === 'POST' && reloading.has(id) && action !== 'close') return json(409, { error: 'PI reload is in progress', code: 'not-delivered', reason: 'busy' });
       if (req.method === 'POST' && action === 'media') {
         if (!worker && !owners.list().some(owner => owner.id === id && owner.features.includes('image-prompt-v1'))) return json(409, { error: 'Reload this PI connector to enable image messages' });
         const result = media.chunk(id, body);
@@ -765,21 +768,25 @@ export async function createPiService({ directory, roots, port = 0, executable =
         return json(200, { renamed: true, name });
       }
       // The dashboard closed / archived / removed this chat: its PI process ends. Nothing is lost: a persisted conversation stays on disk
-      // (resumable on demand), a chat that never got a single message has nothing to keep. A running turn is never cut off: the answer is
-      // `busy` and the caller asks again once the turn is over.
+      // (resumable on demand), a chat that never got a single message has nothing to keep. Close means close: a running turn is aborted
+      // and PI ends, there is no busy refusal.
       if (req.method === 'POST' && action === 'close') {
         if (!worker) return json(200, { closed: true, alreadyClosed: true });
-        if (worker.releasing) return json(409, { error: 'Session release already in progress', code: 'busy' });
-        worker.releasing = true;
+        // Only another CLOSE is turned away. A release or idle eviction that is under way (and may be stuck) does not stand in the way of the
+        // operator's close: it is superseded, its own polite close is upgraded by the abort.
+        if (worker.operatorClosing) return json(409, { error: 'Session close already in progress', code: 'busy' });
+        worker.operatorClosing = true; worker.releasing = true;
         try {
-          const state = await worker.command('get_state');
-          if (state.isStreaming || state.isCompacting || state.pendingMessageCount || worker.busy) return json(409, { error: 'Session busy', code: 'busy' });
-          await worker.close();
+          // Close means close: abort whatever runs and end PI. No busy refusal.
+          if (reloading.has(id)) closedDuringReload.add(id);
+          // The conversation file for the 'just released' marker comes from the worker itself: asking an unresponsive PI must not delay the abort.
+          const state = { sessionFile: worker.sessionFile };
+          await worker.close({ abort: true });
           if (workers.get(id) === worker) workers.delete(id);
           if (typeof state.sessionFile === 'string') releasedAt.set(worker.id, Date.now());
           broadcast({ type: 'sessions', sessions: list() });
           return json(200, { closed: true });
-        } finally { worker.releasing = false; }
+        } finally { worker.releasing = false; worker.operatorClosing = false; }
       }
       if (req.method === 'POST' && action === 'release') {
         if (!worker) return json(409, { error: 'Only adapter-owned RPC sessions can be released' });
@@ -844,6 +851,7 @@ export async function createPiService({ directory, roots, port = 0, executable =
               if (!saved.isFile() || saved.size === 0) throw Error('PI has no saved session to reload');
               await worker.close();
               if (stopping) throw Error('PI adapter shutting down');
+              if (closedDuringReload.delete(id)) return json(409, { error: 'The chat was closed during the reload', code: 'closed' });
               const replacement = makeRpc({ cwd: worker.cwd, executable, resume: state.sessionFile, nativeId: id });
               workers.set(id, replacement); children.add(replacement);
               replacement.on('event', event => { replacement.initialSnapshot = undefined; recordEvent({ sessionId: id, event }); broadcast({ sessionId: id, event }); });
@@ -853,7 +861,7 @@ export async function createPiService({ directory, roots, port = 0, executable =
               if (replacement.id !== id) throw Error('PI reload session identity mismatch');
             }
             return json(200, { accepted: true, operation: 'reload', completion: 'completed' });
-          } finally { reloading.delete(id); }
+          } finally { reloading.delete(id); closedDuringReload.delete(id); }
         }
         if (!owners.list().find(owner => owner.id === id)?.features?.includes('reload-v1')) return json(409, { error: 'Connected PI uses an older connector; reload once in its terminal or start a new native session to enable WebUI reload' });
         return json(200, await owners.command(id, 'reload'));

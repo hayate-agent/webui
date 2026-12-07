@@ -63,7 +63,7 @@ export async function startRelayClient({ stateFile, endpoint, adapterOrigin, Web
  };
  const bindings = chatBindings(stateFile + '.chats.json');
  // Closing, archiving or removing a chat on the dashboard also ends its PI process on this host (the conversation stays on disk and can be
- // added again). A chat in the middle of a turn is not cut off: it is asked again until the turn is over. Chats the dashboard never chose
+ // added again). What the chat is doing is aborted. Chats the dashboard never chose
  // (no binding) are never touched.
  let sweeping = false, sweepTimer;
  const closeUnwanted = async () => {
@@ -73,7 +73,7 @@ export async function startRelayClient({ stateFile, endpoint, adapterOrigin, Web
    const result = await request('/api/pi/sessions');
    for (const session of Array.isArray(result?.sessions) ? result.sessions : []) {
     if (session.owner !== 'rpc' || !['closed', 'archived', 'deleted'].includes(selected[session.id]?.status) || !/^[A-Za-z0-9_-]{1,128}$/.test(session.id)) continue;
-    try { await request(`/api/pi/sessions/${session.id}/close`, {}); } catch { /* busy or unreachable: the next sweep asks again */ }
+    try { await request(`/api/pi/sessions/${session.id}/close`, {}); } catch { /* unreachable: the next sweep asks again */ }
    }
   } catch { /* the adapter may be restarting */ } finally { sweeping = false; }
  };

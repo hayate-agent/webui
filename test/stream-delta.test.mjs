@@ -13,6 +13,23 @@ test('maintenance status reaches the browser once without a fake chat message or
  assert.deepEqual(state.view.messages, []);
 });
 
+test('durable commentary and unrelated progress preserve text streamed after message.end', () => {
+ const log = createEventLog();
+ const state = createStreamState({ fetchChanges: async () => ({ events: [] }), reload: async () => {} });
+ state.reset('s', { messages: [], stream: log.head('s') });
+ const push = (kind, data) => state.receive(log.append('s', kind, data));
+ push('text.delta', { delta: 'Older commentary' });
+ push('message.end', { role: 'assistant' });
+ push('text.delta', { delta: 'Newer live output' });
+ push('entry.appended', { message: { id: 'a1', role: 'assistant', text: 'Older commentary', progress: true }, preserveLive: true });
+ push('entry.appended', { message: { id: 'p1', role: 'assistant', text: 'Worker progress', progress: true } });
+ push('entry.appended', { message: { id: 'n1', role: 'assistant', text: 'Command reply', notice: true } });
+ assert.equal(state.view.activity.text, 'Newer live output');
+ assert.equal(state.view.messages.length, 3);
+ push('entry.appended', { message: { id: 'a2', role: 'assistant', text: 'Final answer' } });
+ assert.equal(state.view.activity.text, '', 'the actual final answer still consumes its preview');
+});
+
 const manualTimers = () => { const pending = new Set(); return { setTimeout(fn) { const t = { fn }; pending.add(t); return t; }, clearTimeout(t) { pending.delete(t); }, run() { for (const t of [...pending]) { pending.delete(t); t.fn(); } } }; };
 
 test('event log assigns contiguous per-session seq, bounds retention and repairs or resets gaps', () => {

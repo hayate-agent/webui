@@ -186,21 +186,39 @@ export class RpcOwner extends EventEmitter {
     this.emit('event', { type: 'dialog_answered', id });
     return { submitted: true };
   }
-  close() {
+  close({ abort = false } = {}) {
     if (this.exited) return Promise.resolve();
-    if (this.closePromise) return this.closePromise;
+    // A polite close that is already under way (a reload, a release) does not give the operator's close less force: it is upgraded.
+    if (this.closePromise) { if (abort && !this.aborting) this.escalate(); return this.closePromise; }
     this.closing = true;
     this.rejectIdle('PI closing before queued prompt was sent');
-    // Channel failure does not imply process exit. Never release ownership on
-    // timeout or kill a potentially persisting worker behind the user's back.
+    // Stop whatever is running, then end PI: stdin first (PI exits by itself), SIGTERM and SIGKILL on the child process this owner itself
+    // holds if it does not (a handle, never a pid lookup). Only a persistent failure to exit keeps ownership.
+    if (abort && !this.child.stdin.destroyed && !this.child.stdin.writableEnded) { try { this.child.stdin.write(JSON.stringify({ type: 'abort' }) + '\n'); } catch { /* PI is going away anyway */ } }
     if (!this.child.stdin.destroyed && !this.child.stdin.writableEnded) this.child.stdin.end();
     this.closePromise = new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.closePromise = undefined;
-        reject(Error('PI shutdown timed out; owner retained until process exit'));
-      }, this.shutdownTimeoutMs);
-      this.exitPromise.then(() => { clearTimeout(timer); resolve(); });
+      this.rejectClose = reject; this.armCloseDeadline(abort ? 16000 : this.shutdownTimeoutMs);
+      this.exitPromise.then(() => { clearTimeout(this.closeTimer); this.clearEscalation(); resolve(); });
     });
+    if (abort) this.escalate();
     return this.closePromise;
   }
+  armCloseDeadline(ms) {
+    clearTimeout(this.closeTimer);
+    this.closeTimer = setTimeout(() => {
+      this.closePromise = undefined; this.aborting = false; this.clearEscalation();
+      this.rejectClose?.(Error('PI shutdown timed out; owner retained until process exit'));
+    }, ms);
+  }
+  // abort + SIGTERM after a short grace period, SIGKILL shortly after. Idempotent. A polite close that is already under way gets the
+  // deadline it needs for the escalation to run.
+  escalate() {
+    if (this.aborting || this.exited) return;
+    this.aborting = true;
+    if (!this.child.stdin.destroyed && !this.child.stdin.writableEnded) { try { this.child.stdin.write(JSON.stringify({ type: 'abort' }) + '\n'); } catch { /* going away */ } }
+    const grace = Math.min(this.shutdownTimeoutMs, 3000);
+    this.escalation = [setTimeout(() => { try { this.child.kill('SIGTERM'); } catch { /* gone */ } }, grace), setTimeout(() => { try { this.child.kill('SIGKILL'); } catch { /* gone */ } }, grace + 3000)];
+    this.armCloseDeadline(grace + 13000);
+  }
+  clearEscalation() { for (const t of this.escalation ?? []) clearTimeout(t); this.escalation = undefined; }
 }

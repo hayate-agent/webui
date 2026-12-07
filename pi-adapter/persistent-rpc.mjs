@@ -140,7 +140,37 @@ export class PersistentRpc extends EventEmitter {
  async snapshot() { const state = await this.command('get_state'); const entries = await this.command('get_entries'); return { ...entries, busy: this.busy, sessionFile: state.sessionFile, dialogs: [...this.dialogs.values()] }; }
  respondToDialog(id, answer) { return this.request('dialog', undefined, { dialog: id, answer }); }
  detach() { this.detached = true; clearTimeout(this.retry); this.peer?.destroy(); }
- async close() {
+ // The operator closed the chat: its own short connection to the broker, with no hello (which asks PI for its state and hangs when PI is
+ // unresponsive), no dependence on the shared attachment and no share of its request queue. The broker ends PI and closes the connection
+ // only after the process has exited (or says native-exit).
+ async abortClose() {
+  const endpoint = path.join(this.directory, `.r${this.key}`);
+  await privateFile(endpoint, true);
+  await new Promise((resolve, reject) => {
+   const peer = net.createConnection(endpoint); peer.setEncoding('utf8'); let done = false, exited = false, retried = false;
+   const finish = error => { if (done) return; done = true; clearTimeout(timer); peer.destroy(); error ? reject(error) : resolve(); };
+   const timer = setTimeout(() => finish(Error('PI broker shutdown timed out; owner retained')), 35000);
+   const send = (type, id, data) => peer.write(JSON.stringify({ type, id, data }) + '\n');
+   peer.on('error', () => finish(Error('PI broker unavailable; native exit unverified; owner retained')));
+   peer.on('data', lineReader({ maxBytes: 1024 * 1024, onInvalid: () => {}, onRecord: record => {
+    if (record.type === 'native-exit') { exited = true; finish(); }
+    else if (record.type === 'response' && record.id === 'abort-close' && !record.success) {
+     // A broker from before this version does not know `abort` on close and refuses while PI is busy. Every version knows the `abort`
+     // command: stop the turn that way, give PI a moment to settle, and ask once more.
+     if (retried) return finish(Error('PI broker rejected close'));
+     retried = true;
+     setTimeout(() => { if (!done) send('close', 'abort-close', { abort: true }); }, 2000).unref?.();
+    }
+   } }));
+   // The broker closes the connection after the process has exited; a close without that is not proof of exit.
+   peer.on('close', () => finish(exited ? undefined : Error('PI broker channel lost; native exit unverified; owner retained')));
+   // `abort` right away as well (every broker knows it): a broker from before this version refuses close while the turn runs.
+   peer.on('connect', () => { send('abort', 'abort-turn'); send('close', 'abort-close', { abort: true }); });
+  });
+  this.nativeExited = true; this.closed = true; this.detached = true; clearTimeout(this.retry); this.peer?.destroy(); this.emit('exit');
+ }
+ async close({ abort = false } = {}) {
+  if (abort) return this.abortClose();
   await this.attached;
   if (this.closed) {
    if (this.nativeExited) return;
