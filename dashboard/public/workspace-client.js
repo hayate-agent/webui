@@ -2,7 +2,7 @@ import { openActionMenu } from './ui/menu.jsx';
 import { lifecyclePresentation, setText } from './agent-header.js';
 import { openWorkspaceDialog } from './ui/dialog.jsx';
 import { pickDirectory } from './dir-picker.js';
-import { canChooseDirectory, canControlTurn, canCreateDirectory, directoryRequest, makeDirectoryRequest, stopRequest, canBindSessions, sessionBindingRequest, dialogAnswerRequest, captureDeliveryIntent, deliveryModeOptions, rejectUnsupportedIdle } from './agent-kind.js';
+import { canChooseDirectory, canChangeChatDirectory, changeDirectoryRequest, canControlTurn, canCreateDirectory, directoryRequest, makeDirectoryRequest, stopRequest, canBindSessions, sessionBindingRequest, dialogAnswerRequest, captureDeliveryIntent, deliveryModeOptions, rejectUnsupportedIdle } from './agent-kind.js';
 import { createComposer } from './ui/composer.jsx';
 import { createMediaDrafts, uploadImageChunks } from './media-drafts.js';
 import { choiceToSend, modelOutcome, readBackOutcome, handoverMessage, awaitStartup, sidebarState } from '/startup-request.js';
@@ -223,6 +223,19 @@ export async function mountWorkspace({ request, notice, markdown }) {
   const lifecycleLabel = node('span', '', 'agent-lifecycle'); lifecycleLabel.hidden = true;
   agentMeta.append(connectionStatus, chatContext, lifecycleLabel);
   headingIdentity.append(headingText, agentMeta, meterSlot);
+  // Repaint the header meter but keep the same chat's model button element, so an open picker stays anchored.
+  function showMeter(nextMeter, key) {
+    const anchor = meterSlot.querySelector('[data-model-picker]');
+    const nextAnchor = nextMeter?.querySelector('[data-model-picker]');
+    if (nextAnchor) nextAnchor.dataset.modelPickerKey = key;
+    if (anchor && nextAnchor && anchor.dataset.modelPickerKey === key) {
+      anchor.textContent = nextAnchor.textContent;
+      const meter = anchor.parentElement;
+      while (meter.firstElementChild !== anchor) meter.firstElementChild.remove();
+      while (nextMeter.firstElementChild !== nextAnchor) meter.insertBefore(nextMeter.firstElementChild, anchor);
+      while (anchor.nextElementSibling) anchor.nextElementSibling.remove();
+    } else meterSlot.replaceChildren(...(nextMeter ? [nextMeter] : []));
+  }
   function connection(connected, detail = '') {
     connectionStatus.hidden = false;
     connectionStatus.dataset.state = connected ? 'connected' : 'disconnected';
@@ -303,7 +316,29 @@ export async function mountWorkspace({ request, notice, markdown }) {
   const folderDefaults = new Map(); // agent id -> pending or reported default; never infer it from roots
   const folderRetryDelay = new Map();
   const newChatModels = new Map(); // agent id -> live initial catalogue and local draft choice
+  // In an open chat the same button shows that chat's folder and moves the chat there (`chat-directory-change-v1`):
+  // the agent refuses while work runs; afterwards tools, review and the conversation continue in the new folder.
+  const openChatFolder = () => {
+    if (!remoteSelection) return;
+    const agent = agentRoster.find(item => item.id === remoteSelection.agentId);
+    if (!agent || !canChangeChatDirectory(agent.features)) return;
+    const stream = agentSnapshots.get(agent.id)?.streams?.find(item => item.id === remoteSelection.streamId);
+    if (!stream || stream.projectId != null) return;
+    return { agent, stream };
+  };
+  const changeChatFolder = async ({ agent, stream }) => {
+    const cwd = await pickDirectory(path => peerRequest(agent.id, ...directoryRequest(agent.features, path)), { title: 'Chat-Ordner wechseln', start: stream.cwd || undefined, ...(canCreateDirectory(agent.features) ? { create: (path, name) => peerRequest(agent.id, ...makeDirectoryRequest(path, name)) } : {}) });
+    if (!cwd || cwd === stream.cwd) return;
+    try {
+      const changed = await peerRequest(agent.id, ...changeDirectoryRequest(stream.id, cwd));
+      if (typeof changed?.cwd === 'string') { stream.cwd = changed.cwd; stream.directories = changed.directories; }
+      notice('');
+    } catch (error) { notice(`Ordnerwechsel abgelehnt: ${error?.message ?? error}`); }
+    renderFolder();
+  };
   const folder = button('📁', async () => {
+    const open = openChatFolder();
+    if (open) return changeChatFolder(open);
     const agentId = browsingAgent, agent = agentRoster.find(item => item.id === agentId);
     if (!agent || !canChooseDirectory(agent.features)) return;
     const cwd = await pickDirectory(path => peerRequest(agentId, ...directoryRequest(agent.features, path)), canCreateDirectory(agent.features) ? { create: (path, name) => peerRequest(agentId, ...makeDirectoryRequest(path, name)) } : {});
@@ -323,6 +358,16 @@ export async function mountWorkspace({ request, notice, markdown }) {
   // (the chosen one, or an agent's only shared project) runs in that project's folder, never in a chosen one.
   const newChatDestination = () => projectId ?? (peerState?.projects?.length === 1 ? peerState.projects[0].id : null);
   function renderFolder() {
+    const open = openChatFolder();
+    if (open) {
+      folder.hidden = false;
+      folder.textContent = open.stream.cwd ? `📁 ${open.stream.cwd}` : '📁 Arbeitsverzeichnis des Agenten';
+      folder.title = `Ordner dieses Chats${open.stream.cwd ? `: ${open.stream.cwd}` : ''} (wechseln)`;
+      folder.setAttribute('aria-label', 'Change chat folder');
+      folder.dataset.chosen = 'true'; folder.dataset.scope = 'chat';
+      return;
+    }
+    delete folder.dataset.scope; folder.setAttribute('aria-label', 'Choose working directory (optional)');
     const agent = !remoteSelection && browsingAgent ? agentRoster.find(item => item.id === browsingAgent) : undefined;
     folder.hidden = !agent || !canChooseDirectory(agent.features) || !!newChatDestination();
     if (folderChoice && folderChoice.agentId !== browsingAgent) folderChoice = undefined;
@@ -585,6 +630,9 @@ export async function mountWorkspace({ request, notice, markdown }) {
   }
   async function refresh() { state = await request('/api/workspace/state'); if (unifiedLocal && !remoteSelection && !browsingAgent) { browsingAgent = ownAgentId; peerState = agentSnapshots.get(ownAgentId); } render(); }
   async function change(kind, id, patch) { await request(`/api/workspace/${kind}/${id}`, patch); await refresh(); }
+  // Archive / remove of a chat ENDS it: whatever the agent is doing in it is stopped first, no refusal and no waiting. A stop that fails (nothing
+  // running, an agent without turn control) never keeps the chat from being archived or removed.
+  async function stopBeforeLeaving(agentId, id) { try { if (controls.canStop(agentId)) await controls.stop(agentId, id); } catch { /* nothing to stop */ } }
   let eventsRetry, eventsDelay = 1000, interruptedTimer; const INTERRUPTED_AFTER_MS = 10000;
   function beginEvents() {
     events?.close(); clearTimeout(eventsRetry);
@@ -681,6 +729,46 @@ export async function mountWorkspace({ request, notice, markdown }) {
     void draw();
     const timer = setInterval(() => { if (!content.open) clearInterval(timer); else if (!document.hidden) void draw(); }, 5000);
   }
+  function mcpOAuthDialog(agentId, name) {
+    const sendOAuth = input => request(`/api/workspace/agents/${encodeURIComponent(agentId ?? 'local')}/request`, { capability: 'messages', input: { action: 'mcp-oauth', ...input } });
+    const content = openWorkspaceDialog(`MCP sign-in · ${name}`, root => {
+      root.classList.add('mcp-oauth-dialog');
+      const message = node('p', 'Loading MCP servers…'), list = node('div', undefined, 'mcp-oauth-content'); root.append(message, list);
+      void sendOAuth({ operation: 'list' }).then(({ servers }) => {
+        message.textContent = servers.length ? 'Select an MCP server to sign in.' : 'No OAuth-enabled MCP servers configured.';
+        for (const server of servers) list.append(button(`Sign in · ${server.name}`, async () => {
+          try {
+            message.textContent = 'Starting sign-in…';
+            const started = await sendOAuth({ operation: 'start', server: server.name });
+            list.replaceChildren();
+            let state = started;
+            while (state.status === 'starting' && content.open) { await new Promise(resolve => setTimeout(resolve, 500)); state = await sendOAuth({ operation: 'status', id: started.id }); }
+            if (state.status === 'complete') { message.textContent = 'Signed in.'; return; }
+            if (state.status !== 'waiting' || !state.url) { message.textContent = 'Sign-in failed. Please try again.'; return; }
+            const link = node('a', 'Open authorization page'); link.href = state.url; link.target = '_blank'; link.rel = 'noopener noreferrer';
+            const label = node('label', 'Redirect URL');
+            const input = node('input'); input.type = 'url'; input.placeholder = 'Paste the complete redirect URL'; input.autocomplete = 'off'; label.append(input);
+            message.textContent = 'Open the authorization page, approve access, then paste the full redirected URL below.';
+            const submit = button('Complete sign-in', async () => {
+              try { await sendOAuth({ operation: 'submit', id: started.id, redirectUrl: input.value }); input.value = ''; message.textContent = 'Completing sign-in…';
+                const check = async () => {
+                  try {
+                    const result = await sendOAuth({ operation: 'status', id: started.id });
+                    if (['starting', 'waiting', 'pending'].includes(result.status)) { if (content.open) setTimeout(() => { if (content.open) void check(); }, 1000); return; }
+                    message.textContent = result.status === 'complete' ? 'Signed in successfully.' : 'Sign-in failed. Close this dialog and try again.';
+                    if (result.status === 'complete') list.replaceChildren();
+                  } catch (error) { message.textContent = `Could not check sign-in status: ${error.message}`; }
+                };
+                await check();
+              } catch (error) { message.textContent = error.message; }
+            });
+            list.append(link, label, submit);
+          } catch (error) { message.textContent = error.message; }
+        }));
+      }).catch(error => { message.textContent = error.message; });
+    });
+    return content;
+  }
   function renderAgentTree(source, agentId, name) {
     const fragment = node('section', undefined, 'workspace-agent-group'); fragment.dataset.agentId = agentId ?? 'local';
     const choose = () => { agentPicker.value = agentId ?? 'local'; agentPicker.onchange(); };
@@ -693,6 +781,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
       ...(agentId ? [['Refresh chats', () => showAgentStreams(agentId)]] : []),
       ...(agentId && agentRoster.find(item => item.id === agentId)?.features?.includes('project-create-v1') ? [['New project…', () => remoteProjectDialog(agentId)]] : []),
       ...(agentId && agentRoster.find(item => item.id === agentId)?.features?.includes('stream-lifecycle-v1') ? [['Archived / removed chats…', () => restoreRemoteChats(agentId, source)]] : []),
+      ...((agentId ?? 'local') === 'local' && !unifiedLocal ? capabilities['local-mcp-oauth-v1'] === 1 : source.features?.includes('mcp-oauth-v1')) ? [['MCP sign-in…', () => mcpOAuthDialog(agentId ?? 'local', name)]] : [],
       ['New chat', () => newAgentChat(agentId ?? 'local')],
       ['Hide agent from sidebar', () => setAgentHidden(agentId ?? 'local', true)],
     ])); more.setAttribute('aria-label', `${canBindSessions(source.features) ? 'Actions' : 'Settings'} for agent ${name}`);
@@ -889,19 +978,25 @@ export async function mountWorkspace({ request, notice, markdown }) {
         try {
           const result = await startupRequest(agentId, { action: 'new-chat-models', projectId: destination, ...(cwd ? { cwd } : {}) });
           if (newChatModels.get(draftKey) !== draft || draft.selected) return;
-          draft.models = result.models ?? []; draft.current = result.current ?? {};
+          const models = result.models ?? [], current = result.current ?? {};
+          // Unchanged defaults must not repaint: a repaint would replace the open picker's anchor.
+          if (JSON.stringify([models, current]) === JSON.stringify([draft.models, draft.current])) return;
+          draft.models = models; draft.current = current;
           if (browsingAgent === agentId && !remoteSelection && !streamId && !management) renderDashboard();
         } catch { /* Keep the last known defaults; retry on the next interval. */ }
         finally { draft.refreshing = false; }
       };
-      const label = draft.loading ? 'Loading model and effort…' : draft.error ? 'Retry loading model and effort' : `${draft.current.model ?? 'Default model'}${draft.current.thinking ? ` · ${draft.current.thinking}` : ''}`;
-      const choose = button(label, () => {
+      const labelOf = () => draft.loading ? 'Loading model and effort…' : draft.error ? 'Retry loading model and effort' : `${draft.current.model ?? 'Default model'}${draft.current.thinking ? ` · ${draft.current.thinking}` : ''}`;
+      // One button per draft: repaints move it instead of replacing it, so an open picker keeps its anchor
+      // and a choice is shown on the button that is actually on screen.
+      const choose = draft.button ??= button(labelOf(), () => {
         if (draft.error) { draft.refresh = true; renderDashboard(); return; }
         return openModelPicker(choose, {
         load: async () => ({ models: draft.models, current: draft.current }),
-        apply: async choice => { draft.current = { ...draft.current, ...choice }; draft.selected = true; choose.textContent = `${draft.current.model ?? 'Default model'}${draft.current.thinking ? ` · ${draft.current.thinking}` : ''}`; return { current: draft.current }; },
+        apply: async choice => { draft.current = { ...draft.current, ...choice }; draft.selected = true; draft.pendingChoice = { ...draft.current }; choose.textContent = choose.title = labelOf(); return { current: draft.current }; },
       });
       });
+      choose.textContent = choose.title = labelOf();
       choose.disabled = draft.loading;
       choose.setAttribute('aria-label', draft.error ? 'Retry loading model and effort' : 'Choose model and effort');
       welcome.append(choose);
@@ -945,9 +1040,9 @@ export async function mountWorkspace({ request, notice, markdown }) {
     const pickLocal = !stream.readOnly && controls.canPickModel('local') ? button => openModelPicker(button, {
       load: () => controls.models('local', stream.id),
       apply: choice => controls.chooseModel('local', stream.id, choice),
-      onChanged: result => { if (streamId !== stream.id || !result?.current) return; const usage = { ...(stream.usage ?? {}), model: result.current.model, thinkingLevel: result.current.thinking }; stream.usage = usage; meterSlot.replaceChildren(renderContextMeter(usage, pickLocal)); },
+      onChanged: result => { if (streamId !== stream.id || !result?.current) return; const usage = { ...(stream.usage ?? {}), model: result.current.model, thinkingLevel: result.current.thinking }; stream.usage = usage; showMeter(renderContextMeter(usage, pickLocal), `local:${stream.id}`); },
     }) : undefined;
-    meterSlot.replaceChildren(...(stream.usage || pickLocal ? [renderContextMeter(stream.usage, pickLocal)] : []));
+    showMeter(stream.usage || pickLocal ? renderContextMeter(stream.usage, pickLocal) : undefined, `local:${stream.id}`);
     const previousScrollTop = body.scrollTop;
     const nearBottom = body.scrollHeight - body.scrollTop - body.clientHeight < 70;
     const fragment = document.createDocumentFragment();
@@ -1170,15 +1265,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
     }) : undefined;
     const nextMeter = conversation.usage || pickModel ? renderContextMeter(conversation.usage, pickModel) : undefined;
     // Keep the actual anchor connected while streaming updates repaint the header.
-    const anchor = meterSlot.querySelector('[data-model-picker]');
-    const nextAnchor = nextMeter?.querySelector('[data-model-picker]');
-    if (nextAnchor) nextAnchor.dataset.modelPickerKey = cacheKey;
-    if (anchor && nextAnchor && anchor.dataset.modelPickerKey === cacheKey) {
-      anchor.textContent = nextAnchor.textContent;
-      const meter = anchor.parentElement;
-      while (meter.firstElementChild !== anchor) meter.firstElementChild.remove();
-      while (nextMeter.firstElementChild !== nextAnchor) meter.insertBefore(nextMeter.firstElementChild, anchor);
-    } else meterSlot.replaceChildren(...(nextMeter ? [nextMeter] : []));
+    showMeter(nextMeter, cacheKey);
     // Agent identity stays fixed; work/busy state belongs to the composer and work view.
     // Never overwrite it from polling or stream renders.
 
@@ -1677,8 +1764,8 @@ export async function mountWorkspace({ request, notice, markdown }) {
       ['Move to project…', () => popup(event, state.projects.filter(p => !p.deleted && !p.archived && p.importSource !== 'webui').map(p => [p.title, () => change('streams', stream.id, { projectId: p.id })]))],
       ['Remove from project', () => change('streams', stream.id, { projectId: null })],
       ['Convert to project', async () => { const p = await request(`/api/workspace/streams/${stream.id}/convert`, {}); await refresh(); await selectProject(p.id); }],
-      ['Archive', () => change('streams', stream.id, { archived: true })],
-      ['Delete (recoverable)', async () => { if (await confirmAction({ title: 'Delete chat', message: 'Hide this chat without deleting history or cancelling work?', confirmLabel: 'Delete', destructive: true })) await change('streams', stream.id, { deleted: true }); }],
+      ['Archive', async () => { await stopBeforeLeaving('local', stream.id); await change('streams', stream.id, { archived: true }); }],
+      ['Delete (recoverable)', async () => { if (await confirmAction({ title: 'Delete chat', message: 'Stop whatever this chat is doing and hide it? History is kept.', confirmLabel: 'Delete', destructive: true })) { await stopBeforeLeaving('local', stream.id); await change('streams', stream.id, { deleted: true }); } }],
       ...pinItems(stream, undefined),
       ['Hide chat from sidebar', () => setAgentHidden(hideKey('chat', undefined, stream.id), true)],
     ]);
@@ -1829,11 +1916,12 @@ export async function mountWorkspace({ request, notice, markdown }) {
       if (stream.projectId && agent.features.includes('standalone-chats')) items.push(['Remove from project', () => move(null)]);
       if (agent.features.includes('project-create-v1')) items.push(['Move to new project…', () => remoteProjectDialog(agentId, created => move(created.id))]);
     }
-    // Hayate agents: archive / remove are flags on the agent (history stays, work keeps running); restore lives in the agent menu.
+    // Hayate agents: archive / remove stop the chat's running turn first, then set the flag on the agent (history stays); restore lives in the agent menu.
     if (agent?.features?.includes('stream-lifecycle-v1')) for (const [label, flags, question] of [
       ['Archive chat', { archived: true }, undefined],
-      ['Remove chat (recoverable)', { deleted: true }, 'Remove this chat from the list? History is kept on the agent and work is not cancelled.']]) items.push([label, async () => {
+      ['Remove chat (recoverable)', { deleted: true }, 'Stop whatever this chat is doing and remove it from the list? History is kept on the agent.']]) items.push([label, async () => {
       if (question && !await confirmAction({ title: label, message: question, confirmLabel: 'Remove', destructive: true })) return;
+      await stopBeforeLeaving(agentId, stream.id);
       await peerRequest(agentId, 'streams', { action: 'lifecycle', streamId: stream.id, ...flags });
       if (remoteSelection?.agentId === agentId && remoteSelection.streamId === stream.id) { clearRemote(); streamId = undefined; }
       await showAgentStreams(agentId);

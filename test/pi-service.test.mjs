@@ -471,14 +471,14 @@ test('the chat that rested longest is released first (own use clock), and a fork
  } finally { await service.stop(); if (previous === undefined) delete process.env.PI_WEBUI_MAX_WORKERS; else process.env.PI_WEBUI_MAX_WORKERS = previous; await rm(directory, { recursive: true, force: true }); }
 });
 
-test('close ends the PI process of a chat (also one without any message), refuses a running turn and is harmless for a chat that is already gone', async () => {
+test('close ends the PI process of a chat (also one without any message), also in the middle of a turn, and is harmless for a chat that is already gone', async () => {
  const directory = await mkdtemp(path.join(os.tmpdir(), 'pi-service-close-'));
  let spawned = 0; const created = [];
  class Fake extends EventEmitter {
   constructor() { super(); this.id = `w-${++spawned}`; this.cwd = directory; this.busy = false; created.push(this); }
   async ready() { return { sessionId: this.id }; } async snapshot() { return { entries: [], leafId: null, busy: false }; }
   command(type) { return type === 'get_state' ? { model: { provider: 'p', id: 'm' }, thinkingLevel: 'high', isStreaming: this.busy } : { models: [{ provider: 'p', id: 'm', reasoning: true }] }; }
-  async close() { this.closedByClose = true; this.emit('exit'); }
+  async close(options) { this.closedByClose = true; this.closeOptions = options; this.emit('exit'); }
  }
  const service = await createPiService({ directory: await mkdtemp(path.join(os.tmpdir(), 'pi-service-close-d-')), roots: [directory], makeRpc: () => new Fake() });
  const origin = `http://127.0.0.1:${service.server.address().port}`;
@@ -488,13 +488,91 @@ test('close ends the PI process of a chat (also one without any message), refuse
   assert.equal((await post('/api/pi/sessions')).status, 201); assert.equal((await post('/api/pi/sessions')).status, 201);
   assert.deepEqual((await ids()).sort(), ['w-1', 'w-2']);
   created[1].busy = true;
-  const busy = await post('/api/pi/sessions/w-2/close'); assert.equal(busy.status, 409); assert.equal((await busy.json()).code, 'busy');
-  assert.equal(created[1].closedByClose, undefined, 'a running turn is never cut off');
+  const running = await post('/api/pi/sessions/w-2/close'); assert.equal(running.status, 200, 'close means close: also a running turn is ended');
+  assert.equal(created[1].closedByClose, true); assert.equal(created[1].closeOptions?.abort, true, 'and it is aborted, not asked politely');
   const done = await post('/api/pi/sessions/w-1/close'); assert.equal(done.status, 200);
   assert.equal(created[0].closedByClose, true, 'the process is ended, although the chat never had a message');
-  assert.deepEqual(await ids(), ['w-2'], 'and it is gone from the list');
+  assert.deepEqual(await ids(), [], 'both are gone from the list');
   const again = await post('/api/pi/sessions/w-1/close'); assert.equal(again.status, 200, 'closing a chat that is already gone is fine');
-  created[1].busy = false; assert.equal((await post('/api/pi/sessions/w-2/close')).status, 200);
-  assert.deepEqual(await ids(), []);
  } finally { await service.stop(); await rm(directory, { recursive: true, force: true }); }
+});
+
+test('close also ends a chat whose reload is stuck, while other requests for it are still refused during the reload', async () => {
+ const directory = await mkdtemp(path.join(os.tmpdir(), 'pi-service-reload-close-'));
+ let release; const stuck = new Promise(resolve => { release = resolve; });
+ class Fake extends EventEmitter {
+  constructor() { super(); this.id = 'w-1'; this.cwd = directory; this.closedByClose = false; }
+  async ready() { return { sessionId: this.id }; } async snapshot() { return { entries: [], leafId: null, busy: false }; }
+  async command(type) { if (type === 'get_commands') { await stuck; return { commands: [] }; } return type === 'get_state' ? { model: { provider: 'p', id: 'm' }, thinkingLevel: 'high' } : { models: [] }; }
+  async close() { this.closedByClose = true; this.emit('exit'); }
+ }
+ let worker;
+ const service = await createPiService({ directory: await mkdtemp(path.join(os.tmpdir(), 'pi-service-reload-close-d-')), roots: [directory], makeRpc: () => (worker = new Fake()) });
+ const origin = `http://127.0.0.1:${service.server.address().port}`;
+ const post = (route, body = { cwd: directory }) => fetch(origin + route, { method: 'POST', headers: { origin, 'content-type': 'application/json', 'x-hayate-webui': '1' }, body: JSON.stringify(body) });
+ try {
+  assert.equal((await post('/api/pi/sessions')).status, 201);
+  const reload = post('/api/pi/sessions/w-1/prompt', { text: '/reload' }).catch(() => undefined); // never finishes: get_commands hangs
+  await new Promise(resolve => setTimeout(resolve, 300));
+  assert.equal((await post('/api/pi/sessions/w-1/prompt', { text: 'hello' })).status, 409, 'other requests wait for the reload');
+  assert.equal((await post('/api/pi/sessions/w-1/close')).status, 200, 'but close ends the chat anyway');
+  assert.equal(worker.closedByClose, true);
+  release(); await reload;
+ } finally { release(); await service.stop(); await rm(directory, { recursive: true, force: true }); }
+});
+
+test('a chat closed while an old-broker reload waits for the exit is not brought back by that reload', async () => {
+ const directory = await realpath(await mkdtemp(path.join(os.tmpdir(), 'pi-reload-race-')));
+ const file = path.join(directory, 'saved.jsonl'); await writeFile(file, '{"type":"session"}\n');
+ let created = 0, releaseExit, firstClose = true, closeSeen = false;
+ const exitGate = new Promise(resolve => { releaseExit = resolve; });
+ class Fake extends EventEmitter {
+  id = 'same-session'; cwd = directory;
+  constructor() { super(); created++; }
+  async ready() { return { sessionId: this.id }; }
+  async snapshot() { return { entries: [], leafId: null, busy: false }; }
+  async command(type) { if (type === 'get_commands') throw Error('old broker'); if (type === 'get_state') return { sessionFile: file }; return {}; }
+  async close(options) { if (options?.abort) closeSeen = true; if (firstClose) { firstClose = false; await exitGate; } this.emit('exit'); } // the reload waits for the exit; the operator's close joins it
+ }
+ const service = await createPiService({ directory, roots: [directory], sessionRoots: [directory], makeRpc: () => new Fake() });
+ const origin = `http://127.0.0.1:${service.server.address().port}`;
+ const post = (route, body = {}) => fetch(origin + route, { method: 'POST', headers: { origin, 'x-hayate-webui': '1', 'content-type': 'application/json' }, body: JSON.stringify(body) });
+ try {
+  await post('/api/pi/sessions', { cwd: directory });
+  const reload = post('/api/pi/sessions/same-session/prompt', { text: '/reload' });
+  await new Promise(resolve => setTimeout(resolve, 300)); // the reload is now waiting inside worker.close()
+  const closing = post('/api/pi/sessions/same-session/close');
+  // the close has reached the gateway and is waiting for the same exit (an unfinished fetch cannot be observed from here: wait for its effect)
+  for (let i = 0; i < 100 && !closeSeen; i++) await new Promise(resolve => setTimeout(resolve, 20));
+  releaseExit();
+  assert.equal((await closing).status, 200);
+  assert.equal((await reload).status, 409, 'the reload reports that the chat was closed');
+  assert.equal(created, 1, 'and no replacement PI was started');
+  const listed = (await (await fetch(origin + '/api/pi/sessions')).json()).sessions.filter(session => session.owner === 'rpc');
+  assert.deepEqual(listed, [], 'the chat is gone');
+ } finally { releaseExit(); await service.stop(); await rm(directory, { recursive: true, force: true }); }
+});
+
+test('close supersedes a release that is stuck (PI never answers get_state); a second close meanwhile is turned away', async () => {
+ const directory = await mkdtemp(path.join(os.tmpdir(), 'pi-release-stuck-'));
+ let unstick, closeCalls = 0, closedWithAbort = false;
+ const stuck = new Promise(resolve => { unstick = resolve; });
+ class Fake extends EventEmitter {
+  id = 'w-1'; cwd = directory;
+  async ready() { return { sessionId: this.id }; } async snapshot() { return { entries: [], leafId: null, busy: false }; }
+  async command(type) { if (type === 'get_state') { await stuck; return {}; } return {}; }
+  async close(options) { closeCalls++; if (options?.abort) closedWithAbort = true; this.emit('exit'); }
+ }
+ const service = await createPiService({ directory, roots: [directory], makeRpc: () => new Fake() });
+ const origin = `http://127.0.0.1:${service.server.address().port}`;
+ const post = (route, body = {}) => fetch(origin + route, { method: 'POST', headers: { origin, 'x-hayate-webui': '1', 'content-type': 'application/json' }, body: JSON.stringify(body) });
+ try {
+  await post('/api/pi/sessions', { cwd: directory });
+  const release = post('/api/pi/sessions/w-1/release').catch(() => undefined); // stuck on get_state, holds `releasing`
+  await new Promise(resolve => setTimeout(resolve, 300));
+  const close = await post('/api/pi/sessions/w-1/close');
+  assert.equal(close.status, 200, 'the release does not stand in the way of the close');
+  assert.equal(closedWithAbort, true);
+  unstick(); await release;
+ } finally { unstick(); await service.stop(); await rm(directory, { recursive: true, force: true }); }
 });

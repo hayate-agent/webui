@@ -44,7 +44,9 @@ export function createStreamState({ fetchChanges, reload, onUpdate = () => {}, o
     const index = view.messages.findIndex(item => item.id === message.id);
     if (index >= 0) view.messages[index] = message; else view.messages.push(message);
     if (view.messages.length > 256) view.messages.splice(0, view.messages.length - 256);
-    if (message.role === 'assistant') { view.activity.text = ''; view.activity.thinking = ''; }
+    // A commentary append follows message.end and an asynchronous durable write.
+    // New text may have streamed meanwhile; progress/notice entries do not own it.
+    if (message.role === 'assistant' && !data.preserveLive && !message.progress && !message.notice) { view.activity.text = ''; view.activity.thinking = ''; }
     break;
    }
    case 'usage.update': if (data.usage && typeof data.usage === 'object') view.usage = data.usage; break;

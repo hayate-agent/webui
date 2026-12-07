@@ -1,0 +1,11 @@
+name: hayate-session-query
+label: Operator-scoped Session Query
+version: 0.1.0
+description: Read-only historical SQL and FTS over proven same-operator Hermes sessions, without a persistent index.
+author: Hayate Agent
+license: Apache-2.0
+provides_tools:
+  - plugin_session_query
+provides_hooks:
+  - pre_llm_call
+  - subagent_start

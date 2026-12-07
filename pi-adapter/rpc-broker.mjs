@@ -43,6 +43,8 @@ export async function runBroker(directory, key, options) {
     let data;
     if (frame.type === 'hello') { const state = await owner.command('get_state'); data = { state, dialogs: [...owner.dialogs.values()], busy: owner.busy, pid: owner.child.pid }; }
     else if (frame.type === 'close') {
+     if (frame.data?.abort === true) { await owner.close({ abort: true }); return; } // the operator closed the chat: whatever runs is aborted
+     // Release / idle eviction: only an idle PI is ended; a prompt admitted since the caller's check is not cut off.
      const state = await owner.command('get_state');
      if (owner.busy || state.isStreaming || state.isCompacting || state.pendingMessageCount) throw Error('PI busy: release refused');
      await owner.close(); return;

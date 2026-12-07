@@ -32,6 +32,14 @@ body .ui-library-dialog{position:fixed;top:50%;left:50%;transform:translate(-50%
 .ui-dialog-content input[type=search]{width:100%;margin-bottom:12px}
 .ui-dialog-content form{display:grid;gap:16px}
 .ui-dialog-content label{display:grid;gap:5px}
+.mcp-oauth-dialog{display:grid;gap:18px;max-width:560px}
+.mcp-oauth-dialog p{margin:0;line-height:1.55}
+.mcp-oauth-content{display:grid;gap:16px;justify-items:start}
+.mcp-oauth-content label{width:100%;font-size:13px;font-weight:600;gap:8px}
+.mcp-oauth-content input{width:100%;font-weight:400}
+.mcp-oauth-content a{display:inline-flex;align-items:center;min-height:40px;padding:8px 14px;border:1px solid var(--line);border-radius:9px;text-decoration:none}
+.mcp-oauth-content a:hover{background:var(--user)}
+.mcp-oauth-content button{min-height:40px}
 .ui-dialog-content section.agent-card{margin:10px 0}
 body:has(.workspace-screen:not([hidden])){grid-template-columns:288px minmax(0,1fr)}
 body:has(.workspace-screen:not([hidden])) aside{padding:24px 14px 16px;gap:14px}

@@ -10,6 +10,10 @@ body .agent-header-meta .workspace-context{margin:0;min-width:0;overflow:hidden;
 .agent-lifecycle{min-width:0;overflow:hidden;text-overflow:ellipsis}
 body .chat-heading-identity h1{margin:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 body .chat-heading-identity .workspace-context{margin:5px 0 0;font-size:11px;color:var(--muted)}
+/* Both header rows share one baseline grid: same size, line height and no stray margins. */
+body .chat-heading-identity .agent-header-meta .workspace-context{margin:0}
+body .chat-heading-identity .agent-header-meta>*,body .chat-heading-identity [data-context-meter] *{line-height:20px}
+body .chat-heading-identity [data-context-meter]{min-height:20px;line-height:20px}
 .chat-heading-controls{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex:0 1 auto;min-width:0;max-width:100%;margin-left:auto}
 body .chat-heading-controls .agent-picker{width:150px;max-width:150px;flex:0 1 150px;min-width:0}
 body .chat-heading-controls select{width:100%;max-width:150px}
