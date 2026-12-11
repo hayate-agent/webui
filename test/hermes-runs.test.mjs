@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createRunsService, RUN_FEATURES } from '../hermes-adapter/runs-service.mjs';
+import { WEBUI_GUIDE } from '../hermes-adapter/openui.mjs';
 const native = JSON.parse(await readFile(new URL('./fixtures/hermes-kalliope-native-run.json', import.meta.url)));
 const flags = { runs_idempotency: { durable: true }, ...Object.fromEntries(['run_submission','run_status','run_events_sse','run_stop','run_steer','run_approval_response','session_resources'].map(k => [k,true])) };
 class API {
@@ -48,6 +49,7 @@ test('native-runs reactions persist, remove, wake once, and fence uncertain admi
  await react('🤔',{},key);await react('🤔');
  assert.equal(s.api.calls.filter(c=>c.route==='/v1/runs').length,1);
  assert.match(s.api.calls.find(c=>c.route==='/v1/runs').body.input,/Reaction 🤔 on your message: "The exact native answer"/);
+ assert.equal(s.api.calls.find(c=>c.route==='/v1/runs').body.instructions,WEBUI_GUIDE,'dashboard guide is the run instructions');
  await assert.rejects(react('😢'), 'busy reaction cannot start another run');
  assert.equal((await react('❤️')).woke,false,'ack allowed without touching current run');
  s.api.state='completed';s.api.fail=true;

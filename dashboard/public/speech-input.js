@@ -1,3 +1,4 @@
+import { sendsOnEnter } from './enter-to-send.js';
 // One recording belongs to one draft generation. No chat/model requests here.
 export async function speechRequest(...args) {
   return (await import('/speech-request.js')).speechRequest(...args);
@@ -88,7 +89,7 @@ export function installSpeechInput({ composer, input, send, button, status, key,
   composer.addEventListener('keydown', escape);
   const blockSend = event => { if (state !== 'idle') { event.preventDefault(); event.stopImmediatePropagation(); notice('Bitte Aufnahme am Mikrofon stoppen oder Transkription abwarten. Esc verwirft die Aufnahme.'); } };
   composer.addEventListener('submit', blockSend, true);
-  const blockEnter = event => { if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) blockSend(event); };
+  const blockEnter = event => { if (sendsOnEnter(event)) blockSend(event); };
   input.addEventListener('keydown', blockEnter, true);
   const hidden = () => { if (document.hidden) abort(); };
   document.addEventListener('visibilitychange', hidden);

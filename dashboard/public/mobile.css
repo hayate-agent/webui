@@ -30,5 +30,53 @@
   body #latest{bottom:calc(150px + env(safe-area-inset-bottom))}
   body main .hint{display:none}
   body main #composer{margin-bottom:max(8px,env(safe-area-inset-bottom))}
+  /* The drawer follows the finger (touch-gestures.js): no transition while dragging, the backdrop fades with it. */
+  html body aside{touch-action:pan-y pinch-zoom}
+  html body[data-nav-dragging][data-nav-dragging] aside{transform:translateX(var(--drawer-drag,-104%));visibility:visible;transition:none}
+  html body[data-nav-dragging]::after{content:"";position:fixed;inset:0;z-index:90;background:#0006;opacity:var(--drawer-progress,0);pointer-events:none}
+  html body[data-nav-open]{touch-action:pan-y pinch-zoom}
+  /* The whole chat screen leaves horizontal touch movement to the page (edge swipe), vertical scrolling and zoom stay native.
+     Horizontal scrollers inside (code, tables) are scroll containers of their own and keep panning sideways. */
+  html body main,html body .workspace-screen,body .workspace-content,body main #messages{touch-action:pan-y pinch-zoom}
+  /* Content first: a slimmer header and composer. The chat title stays, the composer is one growing line. */
+  body .workspace-screen>header,body main>header{padding:max(6px,env(safe-area-inset-top)) 0 6px;gap:6px}
+  body .workspace-screen>header h1,body main>header h1{font-size:17px;line-height:1.25}
+  body .ui-composer-host{padding-top:4px}
+  body .workspace-screen .bui-composer{padding:6px 6px 6px 10px!important;border-radius:22px!important;gap:4px}
+  body .bui-composer .ui-composer-toolbar{padding-top:0!important;border-top:0!important;gap:4px}
+  body .bui-composer .ui-send-label{display:none}
 }
-@media(prefers-reduced-motion:reduce){html body aside{transition:none!important}html body[data-nav-open]::after{animation:none}}
+/* Phone AND tablet: the transcript and the text field get the room. The caption ("Nachricht verfassen · PI · Hayate") repeats
+   what the header already says and the build version is diagnostic: both go away below 1181px (wide screens keep the
+   version footer). Keep the line whenever it contains the folder control or active speech status. */
+@media(max-width:1180px){
+  body .bui-composer-caption>span:not(.speech-recording-status){display:none}
+  body .bui-composer-caption:not(:has(.speech-recording-status:not([hidden]),.ui-folder-choice:not([hidden]))){display:none}
+  body .ui-app-footer{display:none}
+  body .bui-composer textarea{min-height:44px!important;max-height:min(40vh,240px);field-sizing:content;resize:none;overflow-y:auto}
+  body .workspace-screen .bui-composer{padding-top:8px;padding-bottom:8px}
+}
+/* Tablet (761–1180px): a slimmer header and composer chrome, the same content-first balance as on the phone. */
+@media(min-width:761px) and (max-width:1180px){
+  body .workspace-screen>header{padding-top:max(8px,env(safe-area-inset-top));padding-bottom:8px}
+  body .ui-composer-host{padding-top:6px!important;padding-bottom:max(8px,env(safe-area-inset-bottom))!important}
+  body .workspace-screen .bui-composer{padding:6px 8px 6px 10px!important;gap:4px;border-radius:20px!important}
+  body .bui-composer .ui-composer-toolbar{padding-top:0!important;margin-top:0!important;border-top:0!important;gap:6px}
+  body .bui-composer .ui-send-label{display:none}
+}
+/* Touch-only screens: Enter makes a new line (the send button sends, see enter-to-send.js), so the keyboard hint would be wrong;
+   targets are at least 44px. */
+@media(hover:none) and (pointer:coarse) and (not (any-pointer:fine)){
+  body .ui-composer-hint{display:none!important}
+  body .bui-composer .ui-composer-toolbar>button,body .bui-composer .ui-composer-actions>button,body .bui-composer .ui-composer-toolbar [role=combobox]{min-width:44px!important;min-height:44px!important}
+  body .workspace-content .message-action{width:40px!important;height:40px!important}
+  body .side-toggle{width:44px!important;height:44px!important}
+  body .workspace-content .ui-chat-message{touch-action:pan-y pinch-zoom;-webkit-touch-callout:none}
+  /* Swipe a message to the right to reply (touch-gestures.js). */
+  body .workspace-content .ui-chat-message{transition:transform .18s cubic-bezier(.32,.72,0,1)}
+  body .workspace-content .ui-chat-message[data-swiping]{transform:translateX(var(--swipe-x,0));transition:none}
+  body .workspace-content .ui-chat-message[data-swipe-armed]{box-shadow:-3px 0 0 var(--accent)}
+}
+@media(prefers-reduced-motion:reduce){html body aside{transition:none!important}html body[data-nav-open]::after{animation:none}body .workspace-content .ui-chat-message{transition:none!important}}
+/* Installed app (standalone): no browser chrome, so the header must clear the status bar / notch on every width. */
+@media(display-mode:standalone) and (min-width:761px){body .workspace-screen>header{padding-top:max(16px,env(safe-area-inset-top))}}

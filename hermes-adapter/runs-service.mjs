@@ -5,6 +5,7 @@ import { createProjection, message } from './projection.mjs';
 import { noMcpTools } from './mcp-config.mjs';
 import { createRunEventProjection } from './run-events.mjs';
 import { createReactions } from './reactions.mjs';
+import { WEBUI_GUIDE } from './openui.mjs';
 
 // Legacy runs have exact run-scoped steer/stop and approval but NO canonical follow-up/clarify.
 export const RUN_FEATURES = ['idle-delivery-unsupported-v1', 'standalone-chats', 'idempotent-stream-create', 'rename-streams', 'reactions-v1', 'session-bindings-v1', 'dialog-answer-v1', 'run-control-v1', 'work-list-v1', 'work-step-v1'];
@@ -180,7 +181,8 @@ export async function createRunsService({ api, directory, sharedSessions = [], n
       return { accepted: true };
      }
      await save(next => { next.sessions[id].uncertain = true; });
-     const receipt = await api.json('POST', '/v1/runs', { session_id: id, input: input.text }, { 'Idempotency-Key': key });
+     // `instructions` is the run's ephemeral system prompt: the WebUI dashboard guide, as the PI connector injects it.
+     const receipt = await api.json('POST', '/v1/runs', { session_id: id, input: input.text, instructions: WEBUI_GUIDE }, { 'Idempotency-Key': key });
      if (!runID(receipt.run_id)) refuse();
      await save(next => { Object.assign(next.sessions[id], { runId: receipt.run_id, status: receipt.status, uncertain: false }); });
      observers.get(id)?.abort.abort(); observers.delete(id);

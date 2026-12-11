@@ -48,22 +48,21 @@ try {
  assert.equal(await panel.locator('.work-card[data-work-id="turn"] .work-card-role').count(), 1, 'the turn carries the star');
  assert.equal(await panel.locator('.work-card[data-work-id="sub"] .work-card-role').count(), 0, 'a subagent does not');
  assert.equal(await panel.locator('.work-card:not([data-state="returned"]) .work-card-role').count(), 1, 'exactly one starred running card');
- // Finished runs show when they ended; running ones show no time.
- const cards = panel.locator('.work-card[data-state="returned"]'); assert.equal(await cards.count(), 3, 'three finished runs inline');
- const times = await cards.locator('time.work-card-time').allTextContents(); assert.equal(times.length, 3); assert.deepEqual(times.map(text => text.replace(/\D+/g, ':').replace(/^:|:$/g, '')), ['12:00', '11:30', '11:00'], 'the end time of each finished run (any locale format)');
+ const past = panel.locator('details').filter({ has: page.getByText('Past runs (10)', { exact: true }) });
+ const cards = past.locator('.work-card[data-state="returned"]');
+ assert.equal(await cards.first().isVisible(), false, 'past runs start collapsed');
+ await past.locator('summary').click();
+ await cards.first().waitFor({ state: 'visible' });
+ assert.equal(await cards.count(), 10, 'every finished run is reachable inline');
+ assert.deepEqual(await cards.evaluateAll(list => list.map(item => item.dataset.workId)), finished.map(run => run.id), 'newest first');
+ const times = await cards.locator('time.work-card-time').allTextContents();
+ assert.equal(times.length, 10);
+ assert.deepEqual(times.slice(0, 3).map(text => text.replace(/\D+/g, ':').replace(/^:|:$/g, '')), ['12:00', '11:30', '11:00']);
  assert.equal(await panel.locator('.work-card[data-state="active"] time').count(), 0, 'a running card has no end time');
- // +N older opens the overview with ALL finished runs (7 more than the 3 shown -> 10), newest first.
- const older = panel.locator('[data-work-older]'); assert.equal((await older.textContent()).trim(), '+7 older');
- await older.click();
- const dialog = page.getByRole('dialog'); await dialog.waitFor({ state: 'visible', timeout: 4000 });
- const items = dialog.locator('.work-history-item'); assert.equal(await items.count(), 10, 'every finished run is reachable');
- assert.deepEqual(await items.evaluateAll(list => list.map(item => item.dataset.workId)), finished.map(run => run.id), 'newest first');
- assert.match(await items.nth(0).locator('.work-history-meta').textContent(), /^12:00.* · finished · /);
- assert.match(await items.nth(9).locator('.work-history-meta').textContent(), /\d\d:\d\d/);
- // A click opens that run's details.
- await items.nth(8).click();
- const detail = page.getByRole('dialog'); await detail.getByText('Finished 8').first().waitFor({ timeout: 4000 });
- assert.equal(await page.locator('.work-history-item').count(), 0, 'the overview closed');
+ await cards.nth(8).locator('.work-card-head').click();
+ const detail = panel.locator('.work-panel-inline');
+ await detail.getByText('Finished 8').first().waitFor({ timeout: 4000 });
+ assert.equal(await page.getByRole('dialog').count(), 0, 'details stay inline');
  assert.deepEqual(errors, []); console.log('Agents overview: end times, older runs overview, one star');
 } catch (error) { console.error(error); process.exitCode = 1; }
 finally { await browser.close(); await dashboard.stop(); backend.closeAllConnections?.(); backend.close(); process.exit(process.exitCode ?? 0); }

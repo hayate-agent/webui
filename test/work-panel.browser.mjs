@@ -8,12 +8,14 @@ import { createDashboard } from '../server/server.mjs';
 const mode = process.argv.includes('--legacy') ? 'legacy' : process.argv.includes('--nostep') ? 'nostep' : 'work';
 const records = { s1: [
   { id: 'r1', source: 'main', state: 'active', goal: 'Fix the keyboard overlap', updatedAt: 3, hiddenTasks: 0, tasks: [{ id: 'a', label: 'Reproduce on 673px', state: 'completed' }, { id: 'b', label: 'Write the fix', state: 'running', model: 'homelab/gpt-6.1-sol', reasoning: 'high' }, { id: 'c', label: 'Ship', state: 'pending' }] },
-  { id: 'long', source: 'subagent', state: 'active', goal: 'Investigate why every saved session of the whole workstation shows a locked composer after it was reopened from the dashboard and what the adapter must check before it may start a second process for it', updatedAt: 2.5, hiddenTasks: 0, tasks: [{ id: 'l', label: 'Read the adapter, the relay, the browser client and every test that touches the resume path before changing anything at all', state: 'failed' }] },
+  { id: 'long', source: 'worker', model: 'dispatcher/worker-model', reasoning: 'off', state: 'active', goal: 'Investigate why every saved session of the whole workstation shows a locked composer after it was reopened from the dashboard and what the adapter must check before it may start a second process for it', updatedAt: 2.5, hiddenTasks: 0, tasks: [{ id: 'l', label: 'Read the adapter, the relay, the browser client and every test that touches the resume path before changing anything at all', state: 'failed' }] },
   { id: 'many', source: 'main', state: 'active', goal: 'Nine steps', updatedAt: 2.2, hiddenTasks: 2, model: 'homelab/claude-sonnet-5-5', reasoning: 'high', tasks: Array.from({ length: 9 }, (_, i) => ({ id: 'm' + i, label: 'Step number ' + (i + 1), state: i < 7 ? 'completed' : i === 7 ? 'running' : 'pending' })) },
   { id: 'r2', source: 'subagent', state: 'returned', updatedAt: 2, hiddenTasks: 0, tasks: [{ id: 'x', label: 'Read the logs', state: 'completed' }] },
   ...Array.from({ length: 5 }, (_, i) => ({ id: 'old' + i, source: 'router', state: 'returned', updatedAt: 1, hiddenTasks: 0, tasks: [{ id: 'o', label: 'Old run ' + i, state: 'completed' }] })),
 ], s2: [] };
 const stepAsks = [];
+const cron = { name: 'Report', enabled: true, running: false, schedule: '0 * * * *', occurrences: [{ id: 'previous', state: 'completed', at: 1000 }] };
+const sentCommands = [];
 let workCalls = 0, delaySlow = false, held = 0;
 const backend = createServer(async (req, res) => {
  res.setHeader('content-type', 'application/json'); const out = value => res.end(JSON.stringify(value));
@@ -28,8 +30,15 @@ const backend = createServer(async (req, res) => {
   const { capability, input } = JSON.parse(raw);
   if (capability === 'projects') return out({ projects: [], features: [] });
   if (capability === 'activity') return out({ streams: [] });
-  if (capability === 'streams') return out({ streams: [{ id: 's1', title: 'Busy chat', projectId: null }, { id: 's2', title: 'Quiet chat', projectId: null }], features: mode === 'legacy' ? [] : mode === 'nostep' ? ['work-list-v1'] : ['work-list-v1', 'work-step-v1'] });
+  if (capability === 'streams') return out({ streams: [{ id: 's1', title: 'Busy chat', projectId: null }, { id: 's2', title: 'Quiet chat', projectId: null }], features: mode === 'legacy' ? [] : mode === 'nostep' ? ['work-list-v1'] : ['work-list-v1', 'work-step-v1', 'background-jobs-v1', 'cron-list-v1'] });
   if (input.action === 'work') { workCalls++; if (mode === 'legacy') { res.statusCode = 403; return out({ error: 'not supported' }); } if (input.streamId === 's1' && delaySlow) { held++; await new Promise(r => setTimeout(r, 1500)); } return out({ records: records[input.streamId] ?? [], total: (records[input.streamId] ?? []).length }); }
+  if (input.action === 'schedule') return out({ jobs: input.streamId === 's1' ? [cron] : [] });
+  if (input.action === 'send') {
+    sentCommands.push([input.streamId, input.text]);
+    if (input.text === '/cron pause Report') setTimeout(() => { cron.enabled = false; }, 250);
+    if (input.text === '/jobs pause active-job') setTimeout(() => { records.s1.find(record => record.id === 'active-job').jobState = 'paused'; }, 250);
+    return out({ accepted: true });
+  }
   if (input.action === 'work-step') { stepAsks.push(input); if (input.callId === 'gone') { res.statusCode = 404; return out({ error: 'Step not found' }); } return out({ id: input.callId, label: 'x', state: 'completed', input: 'npm test -- --reporter=dot', output: '<b>12 passed</b>\nline two', truncated: input.callId === 'cut' }); }
   if (input.action === 'read') return out({ id: input.streamId, title: 'chat', busy: false, messages: [{ id: 'm1', role: 'user', text: 'hello', timestamp: 1000 }], before: null, historyTruncated: false });
   return out({});
@@ -46,13 +55,15 @@ try {
  const page = await browser.newPage({ viewport: { width: 1280, height: 820 } }); const errors = []; page.on('pageerror', error => errors.push(error.message));
  await page.goto(origin);
  const panel = page.locator('.work-panel');
+ const inline = panel.locator('.work-panel-inline').first();
+ const closeInline = async () => { await inline.getByRole('button', { name: 'Back', exact: true }).click(); await inline.waitFor({ state: 'hidden' }); };
  if (mode === 'nostep') {
   // An agent that lists work but does not announce `work-step-v1` is never asked for a step, and offers no "Show output".
   records.s1.unshift({ id: 'tools', source: 'turn', state: 'active', goal: 'The turn', updatedAt: 9, hiddenTasks: 0, tasks: [{ id: 'call1', label: 'bash: npm test', state: 'completed' }] });
   await page.getByRole('button', { name: 'Busy chat', exact: true }).first().click();
   await page.locator('.work-card[data-work-id="tools"]').waitFor({ timeout: 9000 });
   await page.locator('.work-card[data-work-id="tools"]').click();
-  const detail = page.getByRole('dialog'); await detail.waitFor({ state: 'visible', timeout: 4000 });
+  const detail = inline; await detail.waitFor({ state: 'visible', timeout: 4000 });
   assert.equal(await detail.locator('.work-detail-step').count(), 1, 'the step is listed');
   assert.equal(await detail.locator('.work-detail-step-open').count(), 0, 'but cannot be opened');
   assert.equal(stepAsks.length, 0, 'and nothing was asked');
@@ -66,22 +77,20 @@ try {
   assert.equal(await panel.isHidden(), true, 'and no panel is shown');
   assert.deepEqual(errors, []); console.log('legacy ok'); process.exitCode = 0;
  } else {
-  // A chat without work: no panel at all.
+  // A supported idle chat still shows Main.
   await page.getByRole('button', { name: 'Quiet chat', exact: true }).first().click();
   await page.locator('.workspace-content').first().waitFor(); await page.waitForTimeout(400);
-  assert.equal(await panel.isHidden(), true, 'no work, no panel');
+  await panel.getByText('No active chat turn').waitFor({ timeout: 8000 });
   // A chat with work: the panel appears to the RIGHT of the chat, active run first.
   await page.getByRole('button', { name: 'Busy chat', exact: true }).first().click();
   await panel.waitFor({ state: 'visible', timeout: 8000 });
+  const accordion = label => panel.locator('details.work-panel-accordion').filter({ has: page.locator('summary').filter({ hasText: label }) });
+  await accordion('Past runs').getByText('Past runs (6)', { exact: true }).waitFor({ timeout: 8000 });
+  assert.deepEqual(await panel.locator('.work-panel-body .work-panel-heading').allTextContents(), ['Main thread', 'Dispatcher & worker runs', 'Past runs (6)', 'Open jobs (0)']);
+  for (const label of ['Past runs', 'Open jobs']) assert.equal(await accordion(label).evaluate(node => node.open), false);
+  await accordion('Past runs').locator('summary').click();
   records.s1.unshift({ id: 'unresolved-order', source: 'order', state: 'active', goal: 'Unresolved order', updatedAt: 12, hiddenTasks: 0, tasks: [], unresolvedActions: [{ turnId: 'turn-one', id: 'action-one', name: 'write-file', state: 'unknown' }] });
-  await page.waitForSelector('.work-card[data-work-id="unresolved-order"]', { timeout: 10000 });
-  await page.locator('.work-card[data-work-id="unresolved-order"]').click();
-  const unresolvedDetail = page.getByRole('dialog');
-  await unresolvedDetail.getByText('Unknown · write-file').waitFor();
-  assert.equal(await unresolvedDetail.getByText('No steps recorded').count(), 1);
-  await page.keyboard.press('Escape');
-  records.s1.shift();
-  await page.waitForSelector('.work-card[data-work-id="unresolved-order"]', { state: 'detached', timeout: 10000 });
+  // Keep the legacy payload in the fixture during the rest of the test; it must never become a card.
   const geometry = () => page.evaluate(() => { const r = selector => { const box = document.querySelector(selector).getBoundingClientRect(); return { left: box.left, right: box.right, top: box.top, bottom: box.bottom, height: box.height }; }; return { panel: r('.work-panel'), chat: r('.workspace-chat-column') }; });
   if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT });
   let box = await geometry();
@@ -90,9 +99,13 @@ try {
   assert.equal(await page.locator('.work-card').first().getAttribute('data-state'), 'active', 'the running run is first');
   // The main thread stands out and comes first; the subagent ('long', listed by the agent BEFORE 'many') follows it.
   assert.deepEqual(await page.locator('.work-card[data-state="active"]').evaluateAll(cards => cards.map(card => card.dataset.workId)), ['r1', 'many', 'long'], 'main runs first, the subagent after them');
-  assert.deepEqual(await page.locator('.work-card-role').evaluateAll(tags => tags.map(tag => tag.closest('.work-card').dataset.workId)), ['r1', 'many', 'old0', 'old1'], 'exactly the main-thread cards carry the star (finished ones too; the 3 newest finished runs are shown, r2 is a subagent)');
+  assert.deepEqual(await page.locator('.work-card-role').evaluateAll(tags => tags.map(tag => tag.closest('.work-card').dataset.workId)), ['r1', 'many'], 'only Main carries the star, never Dispatcher or Worker');
   assert.equal(await page.locator('.work-card[data-work-id="r1"] .work-card-role').getAttribute('aria-label'), 'Main thread', 'the star is named for screen readers');
-  assert.equal(await page.locator('.work-card[data-work-id="long"] .work-card-role').count(), 0, 'a subagent has no star');
+  const worker = page.locator('.work-card[data-work-id="long"]');
+  assert.equal(await worker.locator('.work-card-role').count(), 0, 'a Dispatcher worker is not Main');
+  assert.equal(await worker.locator('.work-card-model').textContent(), 'worker-model · off');
+  assert.equal(await worker.locator('.work-card-model').getAttribute('title'), 'Worker · dispatcher/worker-model · off');
+  assert.match(await worker.locator('.work-card-goal').textContent(), /^Worker · /);
   const edge = await page.evaluate(() => ['r1', 'long'].map(id => { const style = getComputedStyle(document.querySelector(`.work-card[data-work-id="${id}"]`)); return [parseFloat(style.borderLeftWidth), style.backgroundColor]; }));
   assert.equal(edge[0][0], 3, 'the main card has an accent bar'); assert.equal(edge[1][0], 1, 'a subagent card keeps the plain border'); assert.notEqual(edge[0][1], edge[1][1], 'and a different background');
   assert.equal(await page.locator('.work-card').first().locator('.work-card-goal').textContent(), 'Fix the keyboard overlap');
@@ -127,7 +140,31 @@ try {
   assert.deepEqual(await many.locator('.work-task-label').allTextContents(), ['Step number 3', 'Step number 4', 'Step number 5', 'Step number 6', 'Step number 7', 'Step number 8'], 'six steps, the running one (8) included');
   assert.equal((await many.locator('.work-task-more-button').textContent()).trim(), '+5 more · show all', 'three hidden by the panel + two the agent did not send');
   assert.equal(await page.locator('.work-task').evaluateAll(rows => Math.max(...rows.map(n => n.getBoundingClientRect().height / parseFloat(getComputedStyle(n).lineHeight)))) <= 1.05, true, 'a step is one line');
-  assert.equal((await page.locator('.work-panel-count').textContent()).trim(), 'Steps: 2 running · 8/13 done');
+  const toolCount = page.locator('.work-panel-count');
+  assert.equal((await toolCount.textContent()).trim(), 'Tool calls: 2 running · 8/13 done');
+  // The same poll returns both legacy Orders and a real Job. Only the Job is rendered.
+  records.s1.unshift({ id: 'active-order', kind: 'order', source: 'order', state: 'open', orderId: 'active-order', actions: ['stop'], goal: 'Legacy Order with a plan', updatedAt: 12, hiddenTasks: 0, tasks: [] }, { id: 'active-job', kind: 'order', source: 'order', state: 'active', orderId: 'active-job', backgroundJob: true, goal: 'Background Job with a plan', updatedAt: 12, hiddenTasks: 0, tasks: [{ id: 'plan', label: 'Stored plan item', state: 'running' }] });
+  const activeOrder = page.locator('.work-card[data-work-id="active-job"]');
+  await accordion('Open jobs').locator('summary').filter({ hasText: '(1)' }).waitFor({ timeout: 9000 });
+  await accordion('Open jobs').locator('summary').click();
+  await activeOrder.waitFor({ timeout: 9000 });
+  assert.equal(await panel.getByText(/open orders|recently closed orders/i).count(), 0);
+  assert.equal(await panel.locator('[data-work-id="active-order"], [data-work-id="unresolved-order"]').count(), 0);
+  assert.equal(await activeOrder.locator('.work-task > svg.work-icon').getAttribute('data-icon'), 'dot');
+  assert.equal((await toolCount.textContent()).trim(), 'Tool calls: 2 running · 8/13 done', 'plan items do not change the live tool count');
+  await activeOrder.click();
+  const orderDetail = inline;
+  await orderDetail.getByText('plan item in progress', { exact: true }).waitFor({ timeout: 4000 });
+  assert.equal(await orderDetail.locator('.work-detail-step > svg.work-icon').getAttribute('data-icon'), 'dot');
+  assert.equal(await page.getByRole('dialog').count(), 0);
+  assert.equal(await panel.getByRole('button', { name: 'Jobs', exact: true }).getAttribute('aria-pressed'), 'true');
+  await orderDetail.getByRole('button', { name: 'Pause', exact: true }).click();
+  await orderDetail.getByText('Job paused.', { exact: true }).waitFor({ timeout: 9000 });
+  assert.deepEqual(sentCommands.at(-1), ['s1', '/jobs pause active-job']);
+  await closeInline();
+  await panel.getByRole('button', { name: 'Agents', exact: true }).click();
+  records.s1.splice(0, 3);
+  await activeOrder.waitFor({ state: 'detached', timeout: 9000 });
   // A finished run (no step running, nothing waiting) shows how it ENDED: its newest steps, not its first ones.
   records.s1.unshift({ id: 'fin', source: 'turn', state: 'returned', goal: 'Finished with many calls', updatedAt: 9, hiddenTasks: 0, tasks: Array.from({ length: 10 }, (_, i) => ({ id: 'f' + i, label: 'Call ' + (i + 1), state: 'completed' })) });
   await page.locator('.work-card[data-work-id="fin"]').waitFor({ timeout: 9000 });
@@ -136,15 +173,15 @@ try {
   await page.locator('.work-card[data-work-id="fin"]').waitFor({ state: 'detached', timeout: 9000 });   // the next poll no longer lists it
   // "+5 more · show all" opens the detail with EVERY step of that run (not only the six of the column).
   await many.locator('.work-task-more-button').click();
-  const everything = page.getByRole('dialog'); await everything.waitFor({ state: 'visible', timeout: 4000 });
+  const everything = inline; await everything.waitFor({ state: 'visible', timeout: 4000 });
   assert.equal(await everything.locator('.work-detail-step').count(), 9, 'all nine steps are in the detail');
   assert.match(await everything.locator('.work-detail-head').textContent(), /claude-sonnet-5-5 · high/, 'the detail names the model too');
-  await page.keyboard.press('Escape'); await everything.waitFor({ state: 'detached', timeout: 3000 });
+  await closeInline();
   // The detail of the agent's own turn opens a step: what it was asked and what it ANSWERED (the chat no longer shows tool output).
   records.s1.unshift({ id: 'tools', source: 'turn', state: 'active', goal: 'The turn', updatedAt: 9, hiddenTasks: 0, tasks: [{ id: 'call1', label: 'bash: npm test', state: 'completed' }, { id: 'cut', label: 'bash: long', state: 'completed' }, { id: 'gone', label: 'bash: old', state: 'completed' }] });
   await page.locator('.work-card[data-work-id="tools"]').waitFor({ timeout: 9000 });
   await page.locator('.work-card[data-work-id="tools"]').click();
-  const turn = page.getByRole('dialog'); await turn.waitFor({ state: 'visible', timeout: 4000 });
+  const turn = inline; await turn.waitFor({ state: 'visible', timeout: 4000 });
   assert.equal(await turn.locator('.work-detail-step-open').count(), 3, 'every step of the turn can be opened');
   await turn.locator('.work-detail-step-open').first().click();
   await turn.locator('.work-detail-output-text').first().waitFor({ timeout: 4000 });
@@ -159,23 +196,21 @@ try {
   await turn.locator('.work-detail-step-open').nth(2).click(); await turn.getByText('The agent no longer has this step.').waitFor({ timeout: 4000 });
   await turn.locator('.work-detail-step-open').first().click();
   assert.equal(await turn.locator('.work-detail-step-open').first().getAttribute('aria-expanded'), 'false', 'a second click closes it');
-  await page.keyboard.press('Escape'); await turn.waitFor({ state: 'detached', timeout: 3000 });
+  await closeInline();
   records.s1.shift();
   await page.locator('.work-card[data-work-id="tools"]').waitFor({ state: 'detached', timeout: 9000 });
-  // Finished runs: only the newest three are listed, the rest is counted.
-  assert.equal(await page.locator('.work-card[data-state="returned"]').count(), 3, 'three finished runs are shown');
-  assert.match(await page.locator('.work-panel-more').textContent(), /\+3 older/);
+  assert.equal(await accordion('Past runs').locator('.work-card[data-state="returned"]').count(), 6, 'all retained finished runs are in the accordion');
   // A click on a run opens its DETAIL: the full goal, every step in full with state and model - what the narrow column cuts off.
   await page.locator('.work-card[data-work-id="long"]').click();
-  const dialog = page.getByRole('dialog');
+  const dialog = inline;
   await dialog.waitFor({ state: 'visible', timeout: 4000 });
-  const full = await dialog.evaluate(node => ({ goal: node.querySelector('.work-detail-goal')?.textContent, steps: [...node.querySelectorAll('.work-detail-step')].map(step => ({ label: step.querySelector('.work-detail-step-label').textContent, meta: step.querySelector('.work-detail-step-meta').textContent, state: step.dataset.state, icon: step.querySelector('svg.work-icon')?.dataset.icon })), state: node.querySelector('.work-detail')?.dataset.state, truncated: [...node.querySelectorAll('.work-detail-goal, .work-detail-step-label')].some(n => n.scrollWidth > n.clientWidth + 1 || n.getBoundingClientRect().height < 18) }));
+  const full = await dialog.evaluate(node => ({ goal: node.querySelector('.work-detail-goal')?.textContent, steps: [...node.querySelectorAll('.work-detail-step')].map(step => ({ label: step.querySelector('.work-detail-step-label').textContent, meta: step.querySelector('.work-detail-step-meta').textContent, state: step.dataset.state, icon: step.querySelector('svg.work-icon')?.dataset.icon })), state: node.matches('.work-detail') ? node.dataset.state : node.querySelector('.work-detail')?.dataset.state, truncated: [...node.querySelectorAll('.work-detail-goal, .work-detail-step-label')].some(n => n.scrollWidth > n.clientWidth + 1 || n.getBoundingClientRect().height < 18) }));
   assert.ok(full.goal.endsWith('a second process for it'), `the detail shows the goal in FULL: ${full.goal}`);
   assert.deepEqual(full.steps.map(step => [step.label.endsWith('before changing anything at all'), step.meta, step.state, step.icon]), [[true, 'failed', 'failed', 'cross']], `every step in full with state ${JSON.stringify(full.steps)}`);
   assert.equal(full.state, 'active');
   if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT.replace('.png', '-detail.png') });
   // The model of a step is readable there (not only in a tooltip).
-  await page.keyboard.press('Escape'); await dialog.waitFor({ state: 'detached', timeout: 3000 });
+  await closeInline();
   await page.locator('.work-card[data-work-id="r1"] .work-card-head').focus(); await page.keyboard.press('Enter');   // the keyboard opens it too
   await dialog.waitFor({ state: 'visible' });
   assert.match(await dialog.locator('.work-detail-step[data-state="running"] .work-detail-step-meta').textContent(), /running · gpt-6\.1-sol · high/, 'the model is shown in the detail');
@@ -187,14 +222,20 @@ try {
   const keep = records.s1.splice(0, 1)[0];
   await dialog.locator('.work-detail-gone').waitFor({ timeout: 9000 });
   records.s1.unshift(keep); records.s1[0].tasks.pop();
-  await page.keyboard.press('Escape'); await dialog.waitFor({ state: 'detached', timeout: 3000 });
-  // The backdrop closes it; and a detail whose chat is left (another chat opened underneath) is closed by the panel itself.
-  await page.locator('.work-card[data-work-id="r1"]').click(); await dialog.waitFor({ state: 'visible' });
-  await page.evaluate(() => document.querySelector('.ui-dialog-backdrop')?.click()); await dialog.waitFor({ state: 'detached', timeout: 3000 });
+  await closeInline();
+  assert.equal(await page.getByRole('dialog').count(), 0);
   await page.locator('.work-card[data-work-id="r1"]').click(); await dialog.waitFor({ state: 'visible' });
   await page.evaluate(() => document.getElementById('new').click());           // leaves the chat WITHOUT touching the dialog
-  await dialog.waitFor({ state: 'detached', timeout: 3000 });
+  await dialog.waitFor({ state: 'hidden', timeout: 3000 });
   await page.getByRole('button', { name: 'Busy chat', exact: true }).first().click(); await panel.waitFor({ state: 'visible', timeout: 8000 });
+  await panel.getByRole('button', { name: 'Crons', exact: true }).click();
+  await panel.getByRole('button', { name: 'Report', exact: true }).click();
+  await panel.getByRole('button', { name: 'Pause', exact: true }).click();
+  await panel.getByText('Schedule paused.', { exact: true }).waitFor({ timeout: 9000 });
+  assert.deepEqual(sentCommands.at(-1), ['s1', '/cron pause Report']);
+  assert.equal(await panel.getByText(/Report · completed/).isVisible(), true);
+  assert.equal(await page.getByRole('dialog').count(), 0);
+  await panel.getByRole('button', { name: 'Agents', exact: true }).click();
   // The panel can be folded; the chat gets the room back.
   await page.locator('.panel-dock').getByRole('button', { name: /^Hide the Agents panel/ }).click();
   assert.equal(await page.locator('.work-card').count(), 0); box = await geometry();
@@ -210,7 +251,7 @@ try {
   assert.ok(held > 0, 'a slow request for the busy chat is in flight');
   await page.getByRole('button', { name: 'Quiet chat', exact: true }).first().click();
   await page.waitForTimeout(2500);
-  assert.equal(await panel.isHidden(), true, 'the quiet chat shows no panel');
+  assert.equal(await panel.getByText('No active chat turn').isVisible(), true, 'the quiet chat shows idle Main');
   assert.equal(await page.locator('.work-task-label', { hasText: 'LATE ANSWER' }).count(), 0, 'a late answer of the previous chat is dropped');
   // No polling while the chat is closed (home).
   const before = workCalls; await page.waitForTimeout(5000); assert.ok(workCalls - before <= 2, `quiet chat polls rarely: ${workCalls - before}`);

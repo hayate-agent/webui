@@ -1,4 +1,5 @@
 import { createHermesMcpTools } from './mcp-config.mjs';
+import { withMcpServerControls } from './mcp-server.mjs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { readFile, open, unlink } from 'node:fs/promises';
@@ -103,6 +104,7 @@ export async function main(args = process.argv.slice(2), { signals = process } =
    service = await createHermesService({ gateway, ...config, mcpTools: createHermesMcpTools({ profile: config.profile }) });
    await gateway.start();
   }
+  service = withMcpServerControls(service, config);
   relay = await startHermesRelay({ endpoint: config.endpoint, stateFile, service });
  } catch (error) { releaseEarly(); await stop(); if (startup.signal.aborted) return { stop: async () => {} }; throw error; }
  releaseEarly();

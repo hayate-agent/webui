@@ -63,7 +63,7 @@ const sendNow = page => page.getByRole('button', { name: 'Send ↑', exact: true
 try {
  const page = await browser.newPage(); const errors = []; page.on('pageerror', error => errors.push(error.message));
  const dialog = page.getByRole('dialog', { name: 'Choose working directory' });
- const name = dialog.getByRole('textbox', { name: 'Name of the new folder' });
+ const name = dialog.getByRole('textbox', { name: 'New folder name' });
 
  await start(page, 'Akira Test', 'Hallo');
  await dialog.waitFor({ timeout: 8000 });
@@ -78,7 +78,7 @@ try {
  // A path is refused in the browser already, the agent is not asked.
  const before = calls.filter(c => c.action === 'make-directory').length;
  await name.fill('a/b'); await dialog.getByRole('button', { name: 'Create folder' }).click();
- await dialog.getByRole('alert').filter({ hasText: 'not possible' }).waitFor({ timeout: 5000 });
+ await dialog.getByRole('alert').filter({ hasText: 'Use a name without slashes or a leading dot.' }).waitFor({ timeout: 5000 });
  assert.equal(calls.filter(c => c.action === 'make-directory').length, before, 'a name with a slash never reaches the agent');
  // A new folder is created inside the shown one, opened, and used for the chat.
  await name.fill('Neuer Ordner'); await dialog.getByRole('button', { name: 'Create folder' }).click();

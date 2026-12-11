@@ -39,10 +39,18 @@ export const dialogAnswerRequest = (features, streamId, question, answer) => has
   : ['messages', { action: 'pi', route: `/api/pi/sessions/${streamId}/dialog`, body: { id: question.id, answer } }];
 
 /** Capture delivery once before asynchronous upload/create/reconciliation; never re-read selection at send. */
-export const captureDeliveryIntent = (features, mode, conversation) => Object.freeze({
-  mode,
-  ...(has(features, 'run-control-v1') || has(features, 'generation-control-v1') ? { controlRef: conversation?.controlRef } : {}),
-});
+export const captureDeliveryIntent = (features, mode, conversation) => {
+  const generationControl = has(features, 'generation-control-v1');
+  // Canonical Hermes can steer only a running generation. A fresh chat (or
+  // a confirmed idle one) needs normal prompt submission, not a steering RPC.
+  if (generationControl && mode === 'steer' && (!conversation || (conversation.busy === false && !conversation.busyUnknown))) {
+    return Object.freeze({ mode: 'followUp' });
+  }
+  return Object.freeze({
+    mode,
+    ...(has(features, 'run-control-v1') || generationControl ? { controlRef: conversation?.controlRef } : {}),
+  });
+};
 
 /** [capability, input] that lists folders (no path = the roots). */
 export function directoryRequest(features, path) {

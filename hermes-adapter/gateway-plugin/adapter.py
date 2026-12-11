@@ -78,6 +78,34 @@ def adapter_class():
                 # An interrupted native-session create must not poison unrelated chats.
                 return {'chats': [row for row in chats.values() if row.get('nativeId')]}
             chat = payload.get('chat_id')
+            if action == 'slash-commands':
+                if chat is not None and (not valid_uuid(chat) or not chats.get(chat, {}).get('nativeId')):
+                    raise ValueError('Unknown WebUI chat')
+                runner = getattr(self, 'gateway_runner', None)
+                if runner is None:
+                    return {'commands': []}
+                from gateway.slash_access import policy_for_runner_source
+                from hermes_cli.commands import COMMAND_REGISTRY, _is_gateway_available, _resolve_config_gates, _iter_plugin_command_entries
+                from agent.skill_commands import get_skill_commands
+                from agent.skill_utils import get_disabled_skill_names
+                policy = policy_for_runner_source(runner, self.source(chat or 'webui-catalog'))
+                gates = _resolve_config_gates()
+                entries = {}
+                for command in COMMAND_REGISTRY:
+                    if _is_gateway_available(command, gates) and policy.can_run(PRINCIPAL, command.name):
+                        for name in (command.name, *command.aliases):
+                            entries[name] = command.describe()
+                for name, description, _args in _iter_plugin_command_entries():
+                    if policy.can_run(PRINCIPAL, name):
+                        entries.setdefault(name, description)
+                skills = []
+                disabled_skills = get_disabled_skill_names(platform=self.platform.value)
+                for name, skill in get_skill_commands().items():
+                    if skill.get('name') not in disabled_skills:
+                        token = name.lstrip('/')
+                        if token not in entries:
+                            skills.append({'name': token, 'description': skill.get('description', ''), 'kind': 'skill'})
+                return {'commands': [{'name': name, 'description': description} for name, description in entries.items()] + skills}
             if not valid_uuid(chat):
                 raise ValueError('Stable connector chat UUID required')
             if action == 'create':
@@ -131,6 +159,10 @@ def adapter_class():
             self.waiters[operation] = waiter
             event = MessageEvent(text=payload['text'], message_type=MessageType.COMMAND if payload['text'].startswith('/') else MessageType.TEXT,
                                  source=self.source(chat), message_id=operation)
+            # The WebUI dashboard guide from the connector: the turn's ephemeral channel prompt, model-only and never stored.
+            guide = payload.get('guide')
+            if isinstance(guide, str) and guide.strip() and len(guide) <= 200000 and hasattr(event, 'channel_prompt'):
+                event.channel_prompt = guide
             try:
                 await self.handle_message(event)
                 # Busy bypass commands may reply inline without a processing-complete hook.

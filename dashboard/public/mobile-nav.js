@@ -2,6 +2,9 @@
 // panel, so the chat always owns the full screen. Desktop layout is untouched.
 // Idempotent: every header (legacy or workspace) gets exactly one toggle, and the
 // document-level listeners are installed once.
+// Touch: the drawer follows the finger (edge swipe opens it, a swipe to the left closes it, see
+// touch-gestures.js), and the system Back gesture / button closes an open drawer instead of leaving
+// the app (one history entry while it is open), as native navigation drawers do.
 import { navToggleClass } from './ui/button-class.js';
 
 const query = window.matchMedia('(max-width: 760px)');
@@ -9,13 +12,27 @@ const query = window.matchMedia('(max-width: 760px)');
 // expanding a project (summary chevron) and the per-item menus (⋮) keep it open.
 const closers = '#new, #chats button, .workspace-stream-row > button:first-child, .workspace-agent-heading, .workspace-agent-heading-row > button:nth-child(2), .workspace-tree summary > button:first-child, .workspace-activity-item';
 const toggles = new Set();
+const HISTORY_MARK = 'hayateDrawer';
 let installed = false;
 
 const isOpen = () => document.body.hasAttribute('data-nav-open');
+const ownsHistoryEntry = () => history.state?.[HISTORY_MARK] === true;
 function sync(open) {
+  const was = isOpen();
   document.body.toggleAttribute('data-nav-open', open);
   for (const toggle of toggles) toggle.setAttribute('aria-expanded', String(open));
+  if (open === was) return;
+  // Back closes the drawer: opening adds one entry, closing by any other means removes it again.
+  try {
+    if (open && query.matches && !ownsHistoryEntry()) history.pushState({ ...(history.state ?? {}), [HISTORY_MARK]: true }, '');
+    else if (!open && ownsHistoryEntry()) history.back();
+  } catch { /* history unavailable (sandboxed): the drawer still works without Back */ }
 }
+
+/** Opens or closes the drawer (no-op above the phone breakpoint). */
+export function setDrawerOpen(open) { if (!installed) return; sync(open === true && query.matches); }
+export const drawerOpen = isOpen;
+export const isDrawerLayout = () => query.matches;
 
 function install() {
   installed = true;
@@ -26,6 +43,7 @@ function install() {
     if (event.key !== 'Escape' || !isOpen()) return;
     sync(false); [...toggles].find(toggle => toggle.offsetParent)?.focus();
   });
+  window.addEventListener('popstate', () => { if (isOpen() && !ownsHistoryEntry()) { document.body.removeAttribute('data-nav-open'); for (const toggle of toggles) toggle.setAttribute('aria-expanded', 'false'); } });
   query.addEventListener('change', () => sync(false));
 }
 

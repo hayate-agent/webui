@@ -18,7 +18,10 @@ export function createComposer() {
       </div>
       <div ref={element => { refs.attachments = element; }} aria-label="Attached images" />
       <input type="file" accept="image/png,image/jpeg,image/webp" multiple hidden ref={element => { refs.files = element; }} />
-      <textarea ref={element => { refs.input = element; }} rows={3} aria-label="Next project step" placeholder="Message your agent…" />
+      <div className="slash-completion-anchor">
+        <ul id="workspace-slash-commands" className="slash-completion" role="listbox" aria-label="Slash commands" hidden ref={element => { refs.slashList = element; }} />
+        <textarea ref={element => { refs.input = element; }} rows={3} aria-label="Next project step" placeholder="Message your agent…" />
+      </div>
       <div className="ui-composer-toolbar">
         <label className="ui-delivery-label" ref={element => { refs.modeLabel = element; }}>
           <span className="sr-only">Delivery</span>
@@ -26,9 +29,11 @@ export function createComposer() {
         </label>
         <Button variant="outline" size="icon" type="button" ref={element => { refs.attach = element; }} aria-label="Attach images" title="Bild anhängen"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48" /></svg></Button>
         <span className="ui-composer-hint">Enter to send · Shift + Enter for a new line</span>
+        <div className="ui-composer-actions">
         <Button variant="outline" size="icon" type="button" ref={element => { refs.piStop = element; }} aria-label="Stop PI" title="PI stoppen"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2" /></svg></Button>
         <Button variant="outline" size="icon" type="button" hidden ref={element => { refs.speech = element; }} aria-label="Record speech" title="Sprache aufnehmen"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M8 22h8"/></svg></Button>
         <Button type="submit" ref={element => { refs.send = element; }} aria-label="Send ↑" title="Senden (Enter)"><span className="ui-send-label">Senden</span><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7" /></svg></Button>
+        </div>
       </div>
     </form>
     <footer className="ui-app-footer"><span data-webui-version="">WebUI version …</span></footer>

@@ -13,3 +13,16 @@ test('the title keeps the ticket number, drops markup and is short', () => {
   assert.equal(taskTitle('x'.repeat(200)).length, 72); assert.ok(taskTitle('x'.repeat(200)).endsWith('…'));
   assert.equal(taskTitle('***'), 'Task'); assert.equal(taskTitle(''), 'Task');
 });
+test('a dashboard task chat in the agent default folder sends no explicit folder, and a refusal is shown', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const client = await readFile(new URL('../dashboard/public/workspace-client.js', import.meta.url), 'utf8');
+  const start = client.slice(client.indexOf('async function startRemoteTaskChat'), client.indexOf('return true;', client.indexOf('async function startRemoteTaskChat')));
+  // The agent refuses an EXPLICIT folder outside its shared roots (403); its own working directory needs none.
+  assert.match(start, /sourceCwd !== await agentDefaultCwd\(agentId, features\)/);
+  assert.match(start, /!sourceProject/);
+  assert.match(start, /\.\.\.\(cwd \? \{ cwd \} : \{\}\)/);
+  // Decided once per attempt: an uncertain create is retried with the same payload.
+  assert.match(start, /if \(!\('cwd' in attempt\)\) attempt\.cwd = /);
+  const wrapper = client.slice(client.indexOf('async function startTaskChat'), client.indexOf('async function startRemoteTaskChat'));
+  assert.match(wrapper, /notice\(`The new chat could not be started: /);
+});

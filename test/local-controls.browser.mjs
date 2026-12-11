@@ -62,21 +62,17 @@ try {
  await composerStop.click(); await page.waitForTimeout(300);
  assert.ok(calls.some(call => call.startsWith('/api/workspace/streams/c1/stop')), `the composer Stop used the own route: ${calls}`);
  assert.equal(calls.some(call => call.includes('/messages')), false, 'Stop is never sent as a message');
- // Order control: stop work on the order card, confirm-free for stop.
- await stopWork.click(); await page.waitForTimeout(200);
- assert.ok(calls.some(call => call.startsWith('/api/workspace/streams/c1/orders/o-1') && call.includes('"op":"stop"')), `order stop: ${calls}`);
+ // A legacy order still in the API response cannot add a card or controls to the right pane.
+ assert.equal(await panel.locator('[data-work-id="order:o-1"]').count(), 0);
+ assert.equal(await stopWork.count(), 0);
  // Model picker in the chat header.
  await picker.waitFor({ state: 'visible', timeout: 4000 }); await picker.click();
  await page.getByRole('option', { name: /p\/slow/ }).click(); await page.waitForTimeout(300);
  assert.ok(calls.some(call => call.startsWith('/api/workspace/streams/c1/model') && call.includes('p/slow')), `model choice: ${calls}`);
  await page.keyboard.press('Escape');
- // Orders view of this agent.
+ // This backend advertises legacy order controls, not Jobs. It must not restore the Orders menu.
  await page.locator('.workspace-agent-header').getByRole('button', { name: /for agent/ }).first().click();
- await page.getByRole('menuitem', { name: /Orders/ }).click();
- const dialog = page.getByRole('dialog', { name: /Orders/ }); await dialog.waitFor({ state: 'visible', timeout: 4000 });
- await dialog.getByText('Watch the build').waitFor({ timeout: 4000 });
- await dialog.getByRole('button', { name: 'Close order', exact: true }).click();
- const confirm = page.getByRole('dialog', { name: 'Close order' }); await confirm.waitFor({ state: 'visible', timeout: 4000 }); await confirm.getByRole('button', { name: 'Close order', exact: true }).click(); await page.waitForTimeout(300);
- assert.ok(calls.some(call => call.startsWith('/api/workspace/streams/c1/orders/o-1') && call.includes('"op":"done"')), `order close: ${calls}`);
- assert.deepEqual(errors, []); console.log('Local controls: Stop, order control, Orders view and model picker on the own dashboard.');
+ assert.equal(await page.getByRole('menuitem', { name: 'Orders…', exact: true }).count(), 0);
+ assert.equal(await page.getByRole('menuitem', { name: 'Jobs…', exact: true }).count(), 0);
+ assert.deepEqual(errors, []); console.log('Local controls: Stop and model picker remain available without a legacy Orders menu or card.');
 } catch (error) { console.error(error); process.exitCode = 1; } finally { await browser.close(); await dashboard.stop?.(); backend.closeAllConnections?.(); backend.close(); process.exit(process.exitCode ?? 0); }

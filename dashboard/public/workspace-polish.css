@@ -16,6 +16,7 @@ body .ui-session-actions .ui-session-open{background:var(--accent);color:var(--b
 .ui-composer-host{width:100%;max-width:820px;align-self:center}
 body .ui-composer{width:100%;display:block}
 .ui-composer-toolbar{display:flex;align-items:center;gap:8px;margin-top:12px}
+.ui-composer-actions{display:flex;align-items:center;gap:inherit;margin-inline-start:auto;flex:none}
 .ui-composer-host{container-type:inline-size;container-name:composer}
 .ui-composer-hint{flex:1;min-width:0;font-size:11px;color:var(--muted);text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 /* The hint depends on the width of the composer itself (a dashboard or the Agents panel beside the chat narrows it), never on the window: one line or nothing. */
@@ -79,10 +80,17 @@ body .workspace-screen button:active,body .workspace-dialog button:active{transf
 @media(hover:hover) and (pointer:fine){body .workspace-stream-row>button:last-child{opacity:.5}body .workspace-stream-row:hover>button:last-child,body .workspace-stream-row:focus-within>button:last-child{opacity:1}}
 @media(max-width:760px){body:has(.workspace-screen:not([hidden])){grid-template-columns:1fr}body:has(.workspace-screen:not([hidden])) aside{padding:10px 16px;gap:8px}body .workspace-screen{padding:0 16px}body .workspace-screen h1{font-size:18px}body .workspace-screen>header{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px;padding:14px 0}body .workspace-screen>header>h1{grid-column:1;max-width:100%}body .workspace-screen>header>button{grid-column:2;grid-row:1}body .workspace-screen .agent-picker{grid-row:2}body .workspace-screen select{max-width:100%;width:100%}body .workspace-content{padding-top:20px}body .workspace-composer{margin-bottom:12px}body .workspace-dialog{padding:18px}}
 @media(prefers-reduced-motion:reduce){body .workspace-screen button:active,body .workspace-dialog button:active{transform:none}}
-.dir-picker-current{font-family:ui-monospace,monospace;word-break:break-all}
-.dir-picker-list{display:flex;flex-direction:column;gap:4px;max-height:50vh;overflow:auto;margin-top:12px}
-.dir-picker-row{text-align:left;justify-content:flex-start}
-.dir-picker-row[hidden]{display:none}
+.dir-picker-current{font-family:ui-monospace,monospace;overflow-wrap:anywhere}
+.dir-picker-list{display:flex;flex-direction:column;gap:4px;max-height:28dvh;overflow:auto;margin-block:8px}
+.dir-picker-list:empty,.dir-picker-status:empty{display:none}
+body .workspace-dialog .dir-picker-row{width:100%;height:auto;min-height:36px;text-align:left;justify-content:flex-start;white-space:normal;overflow-wrap:anywhere}
+.dir-picker-actions,.dir-picker-new{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.dir-picker-new[hidden]{display:none}
+.dir-picker-name{flex:1;min-width:0}
+.dir-picker-footer{justify-content:flex-end;border-top:1px solid var(--line);padding-top:12px;margin-top:12px}
+.dir-picker-recent,.dir-picker-settings{margin-block:12px}
+.dir-picker summary{cursor:pointer;font-weight:600;padding-block:6px}
+.dir-picker-use{background:var(--primary);color:var(--primary-foreground)}
 .my-messages-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:.25rem;max-height:60vh;overflow:auto}
 .my-messages-item{display:flex;gap:.5rem;align-items:stretch}
 .my-messages-open{flex:1;min-width:0;display:flex;align-items:baseline;text-align:left;justify-content:flex-start;gap:.75rem;white-space:normal;height:auto;min-height:2.5rem;padding-block:.4rem}

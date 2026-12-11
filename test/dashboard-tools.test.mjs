@@ -40,3 +40,22 @@ test('the audit line records what ran and what failed', async () => {
   await assert.rejects(failing.close_ticket({}), /agent down/);
   assert.deepEqual(log, [{ tool: 'close_ticket', kind: 'write', outcome: 'ok' }, { tool: 'close_ticket', kind: 'write', outcome: 'error' }]);
 });
+
+test('an agent-side mcp__ name reaches the one hashed dashboard tool it means (live: Minerva mail-reports)', async () => {
+  const calls = [];
+  const hashed = [{ name: 'mcph_b9cd5895d2992c3a_mail_reports_mail_reports_status', kind: 'read' }, { name: 'mcph_e9597436fbe75323_mail_reports_mail_reports_get', kind: 'read' }];
+  const provider = createToolProvider({ tools: hashed, call: async (name, args) => { calls.push([name, args]); return { ok: name }; } });
+  assert.deepEqual(await provider.mcp__mail_reports__mail_reports_status({}), { ok: 'mcph_b9cd5895d2992c3a_mail_reports_mail_reports_status' });
+  assert.deepEqual(calls, [['mcph_b9cd5895d2992c3a_mail_reports_mail_reports_status', {}]]);
+  assert.deepEqual(Object.keys(provider), hashed.map(tool => tool.name));
+  assert.equal(provider.mcp__mail_reports__unknown, undefined);
+  assert.equal(provider.list_tickets, undefined);
+});
+
+test('an ambiguous agent-side name resolves to nothing instead of guessing', async () => {
+  const { resolveToolAlias } = await import('../dashboard/public/dashboard-tools.js');
+  const names = ['mcph_0000000000000000_a_b_c', 'mcph_1111111111111111_a_b_c'];
+  assert.equal(resolveToolAlias(names, 'mcp__a_b__c'), undefined);
+  assert.equal(resolveToolAlias(['mcph_0000000000000000_a_b_c'], 'mcp__a_b__c'), 'mcph_0000000000000000_a_b_c');
+  assert.equal(resolveToolAlias(['mcph_0000000000000000_a_b_c'], 'a_b_c'), undefined);
+});

@@ -73,7 +73,8 @@ try {
   await page.goto(origin); await page.getByRole('combobox', { name: 'Active agent', exact: true }).waitFor();
   assert.equal(await page.locator('aside select').count(), 0);
   assert.equal(await page.getByRole('combobox', { name: 'Active agent', exact: true }).count(), 1);
-  assert.ok(await page.locator('[data-agent-id="local"]').isVisible());
+  // The picker can render before the asynchronous roster; wait for its local row.
+  await page.locator('[data-agent-id="local"]').waitFor({ state: 'visible' });
   // Sidebar action rows, project rows and their disclosure chevrons are shadcn Buttons.
   for (const name of ['＋ New project', 'Agents']) assert.match(await page.getByRole('button', { name, exact: true }).first().getAttribute('class'), /inline-flex.*rounded-md/, `${name} is a shadcn Button`);
   const chevrons = page.locator('.workspace-disclosure');

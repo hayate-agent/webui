@@ -38,7 +38,13 @@ export function createDashboardStage({ markdown, layout, onChange }) {
   const bar = document.createElement('div'); bar.className = 'dashboard-stage-bar';
   const title = document.createElement('strong'); title.className = 'dashboard-stage-title'; title.textContent = 'Dashboard';
   const button = (label, onclick) => { const item = document.createElement('button'); item.type = 'button'; item.className = stageButtonClass; item.textContent = label; item.onclick = onclick; return item; };
-  const previous = button('◀', () => step(-1)), next = button('▶', () => step(1)), latest = button('Latest', () => select(versions.length - 1)), toggle = button('Hide', () => setCollapsed(!isCollapsed()));
+  const previous = button('◀', () => step(-1)), next = button('▶', () => step(1)), latest = button('Latest', () => select(versions.length - 1));
+  const toggle = iconAction('dashboard', 'Collapse dashboard');
+  toggle.onclick = () => {
+    const collapse = !isCollapsed();
+    setCollapsed(collapse);
+    if (collapse) element.parentElement?.querySelector('[data-dock="dashboard"]')?.focus();
+  };
   // Maximise: the dashboard fills the screen except for a narrow frame; a click on the frame (or Escape) puts it back. Transient, never stored.
   const maximize = iconAction('maximize', 'Maximize dashboard', 'Show the dashboard over the whole screen. Click the frame around it, or press Escape, to go back.');
   maximize.dataset.stageMaximize = '';
@@ -92,7 +98,11 @@ export function createDashboardStage({ markdown, layout, onChange }) {
     element.classList.toggle('is-maximized', frame !== undefined);
     const label = frame ? 'Restore dashboard size' : 'Maximize dashboard';
     maximize.setAttribute('aria-label', label); maximize.setAttribute('aria-pressed', String(frame !== undefined)); maximize.replaceChildren(dockIcon(frame ? 'restore' : 'maximize'));
-    element.classList.toggle('is-collapsed', collapsed); content.hidden = collapsed; toggle.textContent = collapsed ? 'Show dashboard' : 'Hide';
+    element.classList.toggle('is-collapsed', collapsed); content.hidden = collapsed;
+    const toggleLabel = collapsed ? 'Expand dashboard' : 'Collapse dashboard';
+    toggle.setAttribute('aria-label', toggleLabel); toggle.title = toggleLabel;
+    previous.hidden = next.hidden = position.hidden = maximize.hidden = collapsed;
+    if (collapsed) latest.hidden = true;
     toggle.setAttribute('aria-expanded', String(!collapsed));
     if (collapsed) { content.replaceChildren(); shownSignature = undefined; return; }
     const signature = JSON.stringify([key, version.id, version.sources]);

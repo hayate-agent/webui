@@ -25,7 +25,11 @@ const backend = createServer(async (req, res) => {
     if (capability === 'projects') return out({ projects: [] });
     if (capability === 'activity') return out({ streams: [] });
     if (capability === 'streams' && input.action === 'create') { if (failCreate) { failCreate--; res.writeHead(502); return res.end('{"error":"transient"}'); } created = true; return out({ id: 's1', title: input.title, projectId: null }); }
-    if (capability === 'streams' && input.action === 'directories') return out(input.path ? { directory: input.path, parent: null, entries: [{ name: 'child', path: '/work/child' }] } : { roots: ['/work'], defaultCwd: '/work/base' });
+    if (capability === 'streams' && input.action === 'directories') {
+      if (!input.path) return out({ roots: ['/work'], defaultCwd: '/work/base' });
+      const atRoot = input.path === '/work';
+      return out({ directory: input.path, parent: atRoot ? null : '/work', entries: atRoot ? [{ name: 'child', path: '/work/child' }] : [] });
+    }
     if (capability === 'streams') return out({ streams: created ? [{ id: 's1', title: 'New chat', projectId: null }] : [], features: ['session-model-v1', 'idempotent-stream-create', 'standalone-chats', 'working-directory-v1'] });
     if (input.action === 'models') return out({ models: [{ ref: 'a/one', reasoning: ['low', 'high'] }, { ref: 'b/two', reasoning: ['low', 'high'] }], current });
     if (input.action === 'model') { if (input.model === 'b/two' || holdNextModel) { holdNextModel = false; if (input.model === 'b/two') modelStarted(); else nextModelStarted(); await new Promise(resolve => { releaseModel = resolve; }); } current = { model: input.model ?? current.model, thinking: input.thinking ?? current.thinking }; return out({ current }); }
@@ -65,9 +69,10 @@ try {
   assert.equal(calls.filter(c => c.action === 'create')[1]?.idempotencyKey, pending.idempotencyKey, 'unchanged retry reuses creation key');
   assert.equal(calls.filter(c => c.action === 'create')[1]?.cwd, '/work/child', 'unchanged retry uses displayed folder');
   await page.getByRole('button', { name: 'Choose working directory (optional)' }).click();
+  await folderDialog.getByRole('button', { name: '↑ Parent', exact: true }).click();
   await folderDialog.getByRole('button', { name: 'Use this folder' }).click();
   const folderButton = page.getByRole('button', { name: 'Choose working directory (optional)' });
-  await folderButton.filter({ hasText: '📁 /work' }).waitFor();
+  await folderButton.filter({ hasText: /^📁 \/work$/ }).waitFor();
   const displayedFolder = (await folderButton.textContent()).trim();
   assert.equal(displayedFolder, '📁 /work', 'display reflects the newly selected folder');
   await page.getByRole('button', { name: 'Choose model and effort' }).click();

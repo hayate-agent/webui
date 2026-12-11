@@ -14,12 +14,12 @@ test('new chat preview uses directory-specific ephemeral RPC and closes it', asy
  const launches = [], closed = [];
  class Fake extends EventEmitter {
   constructor(options) { super(); this.options = options; }
-  async command(type) { const id = path.basename(this.options.cwd); if (id === 'broken') throw Error('unsupported'); return type === 'get_state' ? { model: { provider: 'p', id }, thinkingLevel: id === 'a' ? 'low' : 'high' } : { models: [{ provider: 'p', id, reasoning: true }] }; }
+  async command(type) { const id = path.basename(this.options.cwd); if (id === 'broken') throw Error('unsupported'); if (type === 'get_commands') return { commands: [{ name: `skill:${id}`, description: id, source: 'skill', sourceInfo: { path: '/private/location' } }] }; return type === 'get_state' ? { model: { provider: 'p', id }, thinkingLevel: id === 'a' ? 'low' : 'high' } : { models: [{ provider: 'p', id, reasoning: true }] }; }
   async close() { closed.push(this.options.cwd); this.emit('exit'); }
  }
  const service = await createPiService({ directory, roots: [directory], sessionRoots: [directory], executable: '/custom/pi', makeRpc: options => { launches.push(options); return new Fake(options); } });
  const origin = `http://127.0.0.1:${service.server.address().port}`;
- const post = cwd => fetch(origin + '/api/pi/new-chat-models', { method: 'POST', headers: { origin, 'content-type': 'application/json', 'x-hayate-webui': '1' }, body: JSON.stringify({ cwd }) });
+ const post = (cwd, route = '/api/pi/new-chat-models') => fetch(origin + route, { method: 'POST', headers: { origin, 'content-type': 'application/json', 'x-hayate-webui': '1' }, body: JSON.stringify({ cwd }) });
  try {
   for (const [cwd, thinking] of [[a, 'low'], [b, 'high']]) {
    const response = await post(cwd); assert.equal(response.status, 200);
@@ -29,6 +29,10 @@ test('new chat preview uses directory-specific ephemeral RPC and closes it', asy
   assert.deepEqual(closed, [a, b]); assert.equal((await post(os.tmpdir())).status, 403); assert.equal(launches.length, 2);
   const broken = path.join(directory, 'broken'); await mkdir(broken);
   assert.notEqual((await post(broken)).status, 200); assert.equal(closed.at(-1), broken);
+  for (const cwd of [a, b]) {
+   const slash = await post(cwd, '/api/pi/slash-commands');
+   assert.deepEqual(await slash.json(), { commands: [{ name: `skill:${path.basename(cwd)}`, description: path.basename(cwd), kind: 'skill' }] });
+  }
  } finally { await service.stop(); await rm(directory, { recursive: true, force: true }); }
 });
 

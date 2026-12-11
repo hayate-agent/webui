@@ -9,11 +9,11 @@ import { randomUUID, randomBytes } from 'node:crypto';
 import { createEventLog } from '../pi-adapter/event-log.mjs';
 import { startHermesRelay } from '../hermes-adapter/relay.mjs';
 
-test('a disconnected connector process stays alive to reconnect, without replaying work', async t => {
+test('a disconnected connector with a legacy deadline reconnects without replaying work', async t => {
  const home = await mkdtemp(path.join(os.tmpdir(), 'hermes-reconnect-'));
  t.after(() => rm(home, { recursive: true, force: true }));
  const stateFile = path.join(home, 'enrollment.json');
- await writeFile(stateFile, JSON.stringify({ endpoint: 'https://relay.example', id: randomUUID(), token: randomBytes(32).toString('base64url'), expiresAt: Date.now() + 60000, capabilities: ['messages'] }), { mode: 0o600 });
+ await writeFile(stateFile, JSON.stringify({ endpoint: 'https://relay.example', id: randomUUID(), token: randomBytes(32).toString('base64url'), expiresAt: Date.now() - 60000, capabilities: ['messages'] }), { mode: 0o600 });
  const script = path.join(home, 'child.mjs');
  await writeFile(script, `
  import { EventEmitter } from 'node:events';

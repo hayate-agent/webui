@@ -72,12 +72,18 @@ try {
  await start(page, 'Akira Test');
  await page.getByRole('button', { name: 'Retry loading model and effort', exact: true }).click();
  const model = page.getByRole('button', { name: 'Choose model and effort', exact: true });
- await model.waitFor(); await page.getByText('a/one · low', { exact: true }).waitFor();
+ await model.waitFor(); await page.getByText('a/one · low', { exact: true }).and(page.locator(':not(#app-tooltip)')).waitFor();
  assert.equal(calls.some(c => c.action === 'create'), false, 'initial values do not create a chat');
+ const defaultsReadCount = () => calls.filter(c => c.action === 'new-chat-models').length;
+ const idleCount = defaultsReadCount();
  defaultModel = { model: 'b/two', thinking: 'high' };
- await page.getByText('b/two · high', { exact: true }).waitFor({ timeout: 8000 });
+ await page.waitForTimeout(5200); // crosses the former polling interval
+ assert.equal(defaultsReadCount(), idleCount, 'inactive composer does not poll static defaults');
+ await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+ await page.getByText('b/two · high', { exact: true }).and(page.locator(':not(#app-tooltip)')).waitFor({ timeout: 8000 });
  defaultModel = { model: 'a/one', thinking: 'low' };
- await page.getByText('a/one · low', { exact: true }).waitFor({ timeout: 8000 });
+ await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+ await page.getByText('a/one · low', { exact: true }).and(page.locator(':not(#app-tooltip)')).waitFor({ timeout: 8000 });
  // Revisit a folder without an explicit model selection: defaults must be fetched again.
  const chooseFolder = page.getByRole('button', { name: 'Choose working directory (optional)', exact: true });
  await chooseFolder.click();
@@ -85,23 +91,24 @@ try {
  await refreshDialog.getByRole('button', { name: 'sub/', exact: true }).click();
  await refreshDialog.getByRole('button', { name: 'Use this folder' }).click();
  await page.waitForFunction(() => document.querySelector('[aria-label="Choose working directory (optional)"]')?.textContent.includes('/work/sub'));
- await page.getByText('a/one · low', { exact: true }).waitFor();
+ await page.getByText('a/one · low', { exact: true }).and(page.locator(':not(#app-tooltip)')).waitFor();
  await chooseFolder.click();
+ await refreshDialog.getByRole('button', { name: '↑ Parent' }).click();
  await refreshDialog.getByRole('button', { name: 'Use this folder' }).click();
  await page.waitForFunction(() => document.querySelector('[aria-label="Choose working directory (optional)"]')?.textContent.includes('/work'));
- await page.getByText('a/one · low', { exact: true }).waitFor();
+ await page.getByText('a/one · low', { exact: true }).and(page.locator(':not(#app-tooltip)')).waitFor();
  const previousSubRequests = calls.filter(c => c.action === 'new-chat-models' && c.cwd === '/work/sub').length;
  await chooseFolder.click();
  await refreshDialog.getByRole('button', { name: 'sub/', exact: true }).click();
  await refreshDialog.getByRole('button', { name: 'Use this folder' }).click();
- await page.getByText('a/one · low', { exact: true }).waitFor();
+ await page.getByText('a/one · low', { exact: true }).and(page.locator(':not(#app-tooltip)')).waitFor();
  assert.ok(calls.filter(c => c.action === 'new-chat-models' && c.cwd === '/work/sub').length > previousSubRequests, 'revisiting a folder refreshes its defaults');
  holdDefaults = true;
- await defaultsWaiting;
  await model.click();
+ await defaultsWaiting;
  await page.getByRole('option', { name: /b\/two/ }).click();
  await page.keyboard.press('Escape');
- await page.getByText('b/two · low', { exact: true }).waitFor();
+ await page.getByText('b/two · low', { exact: true }).and(page.locator(':not(#app-tooltip)')).waitFor();
  releaseDefaults();
  await page.waitForTimeout(300);
  assert.equal(await model.textContent(), 'b/two · low', 'an in-flight refresh must not overwrite an explicit choice');
@@ -112,11 +119,11 @@ try {
  await page.getByRole('button', { name: 'Choose working directory (optional)', exact: true }).click();
  const dialog = page.getByRole('dialog', { name: 'Choose working directory' });
  await dialog.waitFor({ timeout: 8000 });
- await dialog.getByRole('button', { name: 'Use this folder' }).waitFor({ state: 'visible' });
- await dialog.getByRole('button', { name: 'sub/', exact: true }).click();
+ await dialog.getByRole('button', { name: '/work/sub', exact: true }).waitFor();
+ assert.equal(await dialog.locator('.dir-picker-current').first().textContent(), '/work/sub');
  await dialog.getByRole('button', { name: 'Use this folder' }).click();
  await page.waitForFunction(() => document.querySelector('[aria-label="Choose working directory (optional)"]')?.textContent.includes('/work/sub'));
- await page.getByText('b/two · low', { exact: true }).waitFor();
+ await page.getByText('b/two · low', { exact: true }).and(page.locator(':not(#app-tooltip)')).waitFor();
  await page.getByRole('button', { name: 'Send ↑', exact: true }).click();
  await page.getByText('Hallo').first().waitFor({ timeout: 8000 });
  const created = calls.find(c => c.agent === 'akira' && c.action === 'create');
@@ -221,6 +228,39 @@ try {
  assert.ok(!calls.some(c => c.agent === 'akira' && c.action === 'directories' && c.path), 'no directory contents are browsed without a choice');
  await delivered(page);
 
+ // A saved start folder persists, applies without opening the picker on Send, and can be reset.
+ calls.length = 0;
+ await start(page, 'Akira Test');
+ const folderButton = page.getByRole('button', { name: 'Choose working directory (optional)', exact: true });
+ await folderButton.click();
+ await dialog.getByRole('button', { name: 'sub/', exact: true }).click();
+ await dialog.getByText('Start folder for this agent', { exact: true }).click();
+ await dialog.getByRole('button', { name: 'Save as start folder', exact: true }).click();
+ await dialog.getByText('Start folder: /work/sub', { exact: true }).waitFor();
+ await page.keyboard.press('Escape');
+ await dialog.waitFor({ state: 'hidden' });
+ await page.reload();
+ await start(page, 'Akira Test');
+ await folderButton.filter({ hasText: '/work/sub' }).waitFor();
+ await page.getByLabel('Next project step').fill('Use saved start folder');
+ await page.getByRole('button', { name: 'Send ↑', exact: true }).click();
+ await delivered(page);
+ assert.equal(calls.find(c => c.agent === 'akira' && c.action === 'create')?.cwd, '/work/sub');
+ await start(page, 'Akira Test');
+ await folderButton.click();
+ const recentSub = dialog.getByRole('button', { name: '/work/sub', exact: true });
+ await recentSub.waitFor();
+ failDirectories = 1;
+ await recentSub.click();
+ await dialog.getByRole('alert').waitFor();
+ assert.equal(await dialog.getByRole('button', { name: 'Use this folder' }).isDisabled(), true);
+ await dialog.getByRole('button', { name: 'Try again' }).click();
+ await dialog.getByRole('button', { name: '↑ Parent' }).waitFor();
+ await dialog.getByText('Start folder for this agent', { exact: true }).click();
+ await dialog.getByRole('button', { name: 'Reset start folder', exact: true }).click();
+ await page.keyboard.press('Escape');
+ await folderButton.filter({ hasNotText: '/work/sub' }).waitFor();
+
  // 2a) Retry after a failed create with a DIFFERENT folder: the shown choice is sent, as a new submission
  //     (own creation key), never the earlier folder.
  calls.length = 0; failCreates = 1;
@@ -234,7 +274,9 @@ try {
  for (let i = 0; i < 40 && !calls.some(c => c.agent === 'akira' && c.action === 'create'); i++) await new Promise(resolve => setTimeout(resolve, 100));
  await page.waitForFunction(() => !document.querySelector('button[aria-label="Send ↑"], .ui-send')?.disabled, null, { timeout: 8000 }).catch(() => {});
  await page.getByRole('button', { name: 'Choose working directory (optional)', exact: true }).click();
- await dialog.getByRole('button', { name: 'Use this folder' }).waitFor({ state: 'visible' });
+ await dialog.getByRole('button', { name: '/work/sub', exact: true }).waitFor();
+ await dialog.locator('.dir-picker-current').filter({ hasText: '/work/sub' }).first().waitFor();
+ await dialog.getByRole('button', { name: '↑ Parent' }).click();
  await dialog.getByRole('button', { name: 'Use this folder' }).click();
  await page.getByRole('button', { name: 'Send ↑', exact: true }).click();
  for (let i = 0; i < 40 && calls.filter(c => c.agent === 'akira' && c.action === 'create').length < 2; i++) await new Promise(resolve => setTimeout(resolve, 100));
@@ -268,7 +310,7 @@ try {
  calls.length = 0; failCreates = 1;
  await start(page, 'Akira Test');
  await page.getByLabel('Next project step').fill('Hallo Reload');
- await page.getByText('a/one · low', { exact: true }).waitFor();
+ await page.getByText('a/one · low', { exact: true }).and(page.locator(':not(#app-tooltip)')).waitFor();
  await page.getByRole('button', { name: 'Choose model and effort', exact: true }).click();
  await page.getByRole('option', { name: /b\/two/ }).click();
  await page.keyboard.press('Escape');
@@ -281,7 +323,7 @@ try {
  await new Promise(resolve => setTimeout(resolve, 300));
  await start(page, 'Akira Test');   // full page load: in-memory choice is gone, sessionStorage keeps the attempt
  await page.waitForFunction(() => document.querySelector('.ui-folder-choice')?.textContent === '📁 /work/sub', null, { timeout: 8000 });
- await page.getByText('b/two · low', { exact: true }).waitFor({ timeout: 8000 });
+ await page.getByText('b/two · low', { exact: true }).and(page.locator(':not(#app-tooltip)')).waitFor({ timeout: 8000 });
  await page.getByLabel('Next project step').fill('Hallo Reload');
  await page.getByRole('button', { name: 'Send ↑', exact: true }).click();
  for (let i = 0; i < 40 && calls.filter(c => c.agent === 'akira' && c.action === 'create').length < 2; i++) await new Promise(resolve => setTimeout(resolve, 100));
@@ -300,7 +342,7 @@ try {
  for (let i = 0; i < 40 && !calls.some(c => c.agent === 'solo' && c.capability === 'projects'); i++) await new Promise(resolve => setTimeout(resolve, 100));
  await page.waitForFunction(() => document.querySelector('.ui-folder-choice')?.hidden === true, null, { timeout: 8000 });
  const projectModel = page.getByRole('button', { name: 'Choose model and effort', exact: true });
- await page.getByText('a/one · low', { exact: true }).waitFor({ timeout: 8000 });
+ await page.getByText('a/one · low', { exact: true }).and(page.locator(':not(#app-tooltip)')).waitFor({ timeout: 8000 });
  assert.ok(calls.some(c => c.agent === 'solo' && c.action === 'new-chat-models' && c.projectId === 'p1'));
  assert.equal(calls.some(c => c.agent === 'solo' && c.action === 'create'), false);
  await projectModel.click();

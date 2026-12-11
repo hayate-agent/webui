@@ -88,6 +88,8 @@ export function applyToPage(prefs, { fallbackTitle = 'Hayate · WebUI', serverMo
   if (mode === 'system') delete body.dataset.theme; else body.dataset.theme = mode;
   document.title = prefs.pageTitle || fallbackTitle;
   const name = document.getElementById('brand-name'); if (name) name.textContent = prefs.headerTitle || 'hayate';
+  // Name proposed when the page is added to the home screen (iOS reads this tag; Android reads the manifest, which the server names).
+  const appTitle = document.querySelector('meta[name="apple-mobile-web-app-title"]'); if (appTitle) appTitle.content = prefs.headerTitle || 'Hayate';
 }
 
 export const preferences = createPreferences({ fetch: (...args) => fetch(...args), storage: () => globalThis.localStorage });

@@ -38,7 +38,8 @@ const NEUTRAL_FEATURES = ['working-directory-v1', 'directory-create-v1', 'turn-c
 export async function startRelayClient({ stateFile, endpoint, adapterOrigin, WebSocketClass = WebSocket, reconnectMs = 2000, mcpTools = createMcpTools() }) {
  const state = JSON.parse(await readFile(stateFile, 'utf8'));
  const url = new URL(endpoint), adapter = new URL(adapterOrigin);
- if (url.protocol !== 'https:' || url.origin !== endpoint || state.endpoint !== endpoint || !UUID.test(state.id) || !/^[A-Za-z0-9_-]{43}$/.test(state.token) || !Number.isSafeInteger(state.expiresAt) || state.expiresAt <= Date.now() || !Array.isArray(state.capabilities) || state.capabilities.some(c => !capabilities.includes(c))) throw Error('Invalid or expired relay enrollment');
+ // The relay, not the legacy local deadline, decides whether the grant is valid.
+ if (url.protocol !== 'https:' || url.origin !== endpoint || state.endpoint !== endpoint || !UUID.test(state.id) || !/^[A-Za-z0-9_-]{43}$/.test(state.token) || !Number.isSafeInteger(state.expiresAt) || !Array.isArray(state.capabilities) || state.capabilities.some(c => !capabilities.includes(c))) throw Error('Invalid relay enrollment');
  if (adapter.protocol !== 'http:' || adapter.hostname !== '127.0.0.1' || adapter.pathname !== '/' || adapter.username || adapter.password || adapter.search || adapter.hash) throw Error('Local adapter origin required');
  await chmod(stateFile, 0o600);
  let socket, timer, heartbeat, stopped = false, blocked = false;
@@ -155,6 +156,14 @@ export async function startRelayClient({ stateFile, endpoint, adapterOrigin, Web
   if (frame.capability === 'projects' && (input.action === 'list' || input.action === 'resolve')) {
     const features = await draftFeatures();
     return input.action === 'list' ? { projects: [], features } : { projectId: null, features };
+  }
+  if (frame.capability === 'streams' && input.action === 'slash-commands') {
+    if (input.projectId != null || input.cwd !== undefined && typeof input.cwd !== 'string') throw Error('Invalid workspace');
+    if (input.streamId !== undefined) {
+      if (!/^[A-Za-z0-9_-]{1,128}$/.test(input.streamId)) throw Error('Invalid session');
+      return request(`/api/pi/sessions/${input.streamId}/slash-commands`);
+    }
+    return request('/api/pi/slash-commands', input.cwd === undefined ? {} : { cwd: input.cwd });
   }
   if (frame.capability === 'streams' && input.action === 'new-chat-models') {
     if (input.cwd !== undefined && typeof input.cwd !== 'string') throw Error('Invalid workspace');
@@ -360,7 +369,7 @@ export async function startRelayClient({ stateFile, endpoint, adapterOrigin, Web
   return request(route + (snapshot ? '?view=remote' : ''), input.body);
  };
  const connect = () => {
-  if (stopped || blocked || state.expiresAt <= Date.now()) return;
+  if (stopped || blocked) return;
   socket = new WebSocketClass(endpoint.replace(/^https:/, 'wss:') + '/api/agent-link/v1/connect', 'hayate.agent-link.v1', { headers: { Authorization: 'Bearer ' + state.token, 'X-Hayate-Agent-ID': state.id }, handshakeTimeout: 10000, maxPayload: 262144, perMessageDeflate: false, followRedirects: false });
   const current = socket;
   const alive = () => { clearTimeout(heartbeat); heartbeat = setTimeout(() => current.terminate(), 90000); };
@@ -373,7 +382,7 @@ export async function startRelayClient({ stateFile, endpoint, adapterOrigin, Web
    if (!binary && frame?.type === 'features' && Array.isArray(frame.features)) { if (frame.features.includes('stream-delta-v1')) streaming = current; return; }
    try { if (binary || !UUID.test(frame.id) || frame.type !== 'request' || !frame.input || typeof frame.input !== 'object' || seen.has(frame.id) || seenReads.has(frame.id)) throw Error(); }
    catch { current.close(1008, 'Invalid request'); return; }
-   const readOnly = ['list', 'read', 'resolve', 'submission-status', 'fork-eligibility', 'changes', 'image-read', 'outline', 'around', 'work', 'work-step', 'models', 'directories', 'new-chat-models'].includes(frame.input.action) || frame.input.action === 'create' && frame.input.async === true || frame.input.action === 'pi-chats' && ['list', 'preview'].includes(frame.input.operation) || frame.input.action === 'pi' && frame.input.body === undefined
+   const readOnly = ['list', 'read', 'resolve', 'submission-status', 'fork-eligibility', 'changes', 'image-read', 'outline', 'around', 'work', 'work-step', 'models', 'directories', 'new-chat-models', 'slash-commands'].includes(frame.input.action) || frame.input.action === 'create' && frame.input.async === true || frame.input.action === 'pi-chats' && ['list', 'preview'].includes(frame.input.operation) || frame.input.action === 'pi' && frame.input.body === undefined
     // Dashboards poll: listing tools and calling a read tool must not fill the (non-evicting) mutation ledger.
     || frame.input.action === 'dashboard-tools' && (frame.input.op === 'list' || frame.input.op === 'call' && (DASHBOARD_TOOLS.some(tool => tool.name === frame.input.tool && tool.kind === 'read') || frame.input.readOnly === true));
    if (readOnly) {

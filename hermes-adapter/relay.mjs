@@ -10,7 +10,7 @@ const readOnly = input => ['list', 'read', 'resolve', 'directories', 'changes', 
 export async function startHermesRelay({ endpoint, stateFile, service, WebSocketClass = WebSocket, reconnectMs = 2000 }) {
  const url = new URL(endpoint), state = await privateRead(stateFile);
  if (url.protocol !== 'https:' || url.origin !== endpoint || url.username || url.password || state.endpoint !== endpoint || !UUID.test(state.id ?? '')
-  || !/^[A-Za-z0-9_-]{43}$/.test(state.token ?? '') || !Number.isSafeInteger(state.expiresAt) || state.expiresAt <= Date.now()
+  || !/^[A-Za-z0-9_-]{43}$/.test(state.token ?? '') || !Number.isSafeInteger(state.expiresAt)
   || !Array.isArray(state.capabilities) || state.capabilities.some(c => !CAPABILITIES.includes(c))) throw Error('Invalid Hermes relay enrollment');
  let socket, retry, heartbeat, invalidation, stopped = false, streaming = false; const pending = new Set(), seen = new Set();
  const send = frame => { if (!stopped && socket?.readyState === 1 && socket.bufferedAmount < 500000) { socket.send(JSON.stringify(frame)); return true; } return false; };
@@ -20,7 +20,8 @@ export async function startHermesRelay({ endpoint, stateFile, service, WebSocket
  };
  const unsubscribe = service.log.subscribe(envelope => { if (!streaming || !send({ type: 'event', envelope })) invalidate(); });
  function connect() {
-  if (stopped || state.expiresAt <= Date.now()) return;
+  // Approved grants are controlled centrally; legacy deadlines are not local revocations.
+  if (stopped) return;
   const current = new WebSocketClass(endpoint.replace(/^https:/, 'wss:') + '/api/agent-link/v1/connect', 'hayate.agent-link.v1', {
    headers: { Authorization: 'Bearer ' + state.token, 'X-Hayate-Agent-ID': state.id, 'X-Hayate-Agent-Features': 'stream-delta-v1' },
    maxPayload: 262144, handshakeTimeout: 10000, perMessageDeflate: false, followRedirects: false,

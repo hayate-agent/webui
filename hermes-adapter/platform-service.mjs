@@ -2,6 +2,7 @@ import { connectorState, operationJournal, UUID, ID } from './state.mjs';
 import { createEventLog } from '../pi-adapter/event-log.mjs';
 import { message } from './projection.mjs';
 import { noMcpTools } from './mcp-config.mjs';
+import { WEBUI_GUIDE } from './openui.mjs';
 
 const ROUTE = '/api/platforms/hayate_webui/events';
 const FEATURES = ['standalone-chats', 'idempotent-stream-create', 'session-bindings-v1'];
@@ -57,6 +58,12 @@ export async function createPlatformService({ api, directory, nativeUrl, mcpTool
   if (stopped || !input || typeof input !== 'object' || Array.isArray(input)) deny();
   if (capability === 'projects' && ['list', 'resolve'].includes(input.action)) return input.action === 'list' ? { projects: [], features: FEATURES } : { projectId: null, features: FEATURES };
   if (capability === 'streams') {
+   if (input.action === 'slash-commands') {
+    if (input.projectId != null || input.cwd !== undefined) deny();
+    if (input.streamId !== undefined) await owned(input.streamId);
+    const result = await call({ action: 'slash-commands', ...(input.streamId === undefined ? {} : { chat_id: input.streamId }) });
+    return { commands: result.commands };
+   }
    if (input.action === 'list') return { streams: (await catalog()).filter(row => selected(row.id)).map(row => ({ id: row.id, title: row.title, projectId: null })), features: FEATURES };
    if (input.action === 'create') {
     if (!UUID.test(input.idempotencyKey ?? '') || input.projectId != null || input.cwd !== undefined) deny();
@@ -107,7 +114,7 @@ export async function createPlatformService({ api, directory, nativeUrl, mcpTool
    if (!UUID.test(input.id ?? '') || typeof input.text !== 'string' || !input.text.trim() || input.text.length > 32000 || input.attachments?.length || input.mode) deny();
    await owned(id);
    return journal.run(input.id, { action: 'plugin-send', id, text: input.text }, async () => {
-    const result = await call({ action: 'send', chat_id: id, operation_id: input.id, text: input.text });
+    const result = await call({ action: 'send', chat_id: id, operation_id: input.id, text: input.text, guide: WEBUI_GUIDE });
     if (result.chatId !== id || result.operationId !== input.id || !['completed', 'output-ready', 'pending', 'failed'].includes(result.status)) deny();
     if (!watched.has(id)) watched.set(id, null);
     log.append(id, 'history.reset', {});

@@ -60,6 +60,16 @@ overlay and plugins are needed, and what to do when a step fails.
   an agent's `browser-bridge` plugin. This is not a Chrome Web Store or signed
   Firefox/AMO release; the dashboard itself is not a browser extension.
 
+## Dashboard title and app installation
+
+1. In the dashboard, open **Workspace settings → Appearance → Dashboard identity**.
+2. Enter a **Dashboard title** and select **Save titles**. This changes the dashboard header and both `name` and `short_name` in the install manifest. **Browser tab title** is separate. Clear **Dashboard title** to restore the default app name `Hayate`.
+3. While signed in, reload the dashboard, then choose **Install** from the browser menu. On Brave for Android, the install dialog reads its name from the manifest and does not let you edit it. **Create shortcut** is a different action and can offer an editable label.
+
+The manifest uses the server-backed settings of the account signed in on this dashboard. If the manifest request has no valid session, or preferences are available only in the browser, it uses `Hayate`. The browser controls the label of an existing installation; a saved title does not guarantee that the old icon will be renamed.
+
+Install dashboards on different origins (for example different hostnames) separately. Renaming a dashboard does not change its app ID or create another app on the same origin.
+
 ## Speech input
 
 Open **Workspace settings → Spracheingabe / Speech input** to configure an

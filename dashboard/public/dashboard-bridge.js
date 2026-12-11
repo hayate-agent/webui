@@ -4,6 +4,8 @@
 //   { action: 'dashboard-tools', op: 'call', streamId, tool, args }  -> { result }
 // The agent marks what is read-only. Without the capability, or when the list fails, a dashboard has
 // NO tools (never "all tools"). The call always goes through the owner/session-bound request path.
+import { resolveToolAlias } from './dashboard-tools.js';
+
 const MAX_TOOLS = 64;
 
 export function cleanToolList(value) {
@@ -17,17 +19,24 @@ export function cleanToolList(value) {
   return out;
 }
 
-/** request: (capability, input) => Promise. Returns { tools, call } for the block; tools [] on any failure. */
+/** Returns { tools, call, discoveryFailed }. A failed list never grants tool access. */
 export async function connectDashboardTools({ request, agentId, streamId }) {
-  if (typeof request !== 'function' || !agentId || !streamId) return { tools: [], call: async () => { throw new Error('no agent'); } };
+  if (typeof request !== 'function' || !agentId || !streamId) return { tools: [], discoveryFailed: false, call: async () => { throw new Error('no agent'); } };
   let tools = [];
-  try { tools = cleanToolList(await request('messages', { action: 'dashboard-tools', op: 'list', streamId })); } catch { tools = []; }
-  const call = async (tool, args) => {
-    if (!tools.some(entry => entry.name === tool)) throw new Error(`Unknown dashboard tool ${tool}`);
+  let discoveryFailed = false;
+  try {
+    const response = await request('messages', { action: 'dashboard-tools', op: 'list', streamId });
+    if (Array.isArray(response?.tools)) tools = cleanToolList(response);
+    else discoveryFailed = true;
+  } catch { discoveryFailed = true; }
+  const call = async (requested, args) => {
+    // Apps (`useTool`) call by name directly; an agent-side `mcp__…` name reaches its one hashed dashboard tool.
+    const tool = tools.some(entry => entry.name === requested) ? requested : resolveToolAlias(tools.map(entry => entry.name), requested);
+    if (!tool) throw new Error(`Unknown dashboard tool ${requested}`);
     // `readOnly` lets the call travel the polling read path; the agent refuses it unless the tool is a declared read.
     const readOnly = tools.find(entry => entry.name === tool)?.kind === 'read';
     const response = await request('messages', { action: 'dashboard-tools', op: 'call', streamId, tool, args: args ?? {}, ...(readOnly ? { readOnly: true } : {}) });
     return response?.result;
   };
-  return { tools, call };
+  return { tools, call, discoveryFailed };
 }

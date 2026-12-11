@@ -23,17 +23,24 @@ export function openAppearance(notice = () => {}) {
       choices('Colour theme', PALETTES.map(p => ({ id: p.id, label: p.label, swatch: true })), () => preferences.value.theme, id => preferences.update({ theme: id })),
       choices('Light or dark', [{ id: 'system', label: 'System' }, { id: 'light', label: 'Light' }, { id: 'dark', label: 'Dark' }], () => preferences.value.mode, id => preferences.update({ mode: id })),
     ];
-    const names = section('Names'), form = document.createElement('form'); names.append(form);
+    const names = section('Dashboard identity'), form = document.createElement('form'); names.append(form);
     const field = (label, key, placeholder) => {
       const wrapper = document.createElement('label'); wrapper.textContent = label;
       const input = styleControl(document.createElement('input')); input.maxLength = MAX_TITLE; input.placeholder = placeholder; input.value = preferences.value[key]; input.name = key; wrapper.append(input); form.append(wrapper); return input;
     };
-    const page = field('Page title (browser tab)', 'pageTitle', 'Hayate · WebUI'), header = field('Name in the page header', 'headerTitle', 'hayate');
-    const save = document.createElement('button'); save.type = 'submit'; save.textContent = 'Save names'; form.append(save);
+    const header = field('Dashboard title', 'headerTitle', 'Hayate'), page = field('Browser tab title', 'pageTitle', 'Hayate · WebUI');
+    const installHint = document.createElement('p'); installHint.id = 'dashboard-install-hint'; installHint.className = 'hint';
+    installHint.textContent = 'The dashboard title is also the name shown when you install this dashboard as an app. Save, then reload this page before installing from the browser menu. An existing home-screen icon may keep its old name.';
+    header.setAttribute('aria-describedby', installHint.id); header.closest('label').after(installHint);
+    const save = document.createElement('button'); save.type = 'submit'; save.textContent = 'Save titles'; form.append(save);
+    const status = document.createElement('p'); status.className = 'hint'; status.setAttribute('role', 'status'); form.append(status);
     form.onsubmit = async event => {
-      event.preventDefault(); save.disabled = true;
-      try { await preferences.update({ pageTitle: page.value, headerTitle: header.value }); page.value = preferences.value.pageTitle; header.value = preferences.value.headerTitle; }
-      catch (error) { fail(error); } finally { save.disabled = false; }
+      event.preventDefault(); save.disabled = true; status.textContent = '';
+      try {
+        await preferences.update({ pageTitle: page.value, headerTitle: header.value });
+        page.value = preferences.value.pageTitle; header.value = preferences.value.headerTitle;
+        status.textContent = preferences.serverBacked ? 'Titles saved.' : 'Saved in this browser only. The installed app name needs server-backed settings.';
+      } catch (error) { fail(error); } finally { save.disabled = false; }
     };
     const hint = document.createElement('p'); hint.className = 'hint';
     hint.textContent = preferences.serverBacked ? 'Stored on the server for your account: every browser you sign in with shows the same.' : 'This server cannot store preferences yet; they apply to this browser only.';

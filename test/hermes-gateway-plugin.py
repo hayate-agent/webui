@@ -104,6 +104,14 @@ async def main():
     failed = await adapter.dispatch_http_event({'action': 'send', 'chat_id': chat, 'operation_id': str(uuid4()), 'text': '/version'})
     assert failed['status'] == 'failed', failed
     assert not adapter.waiters
+    seen = []
+    async def capture(event):
+        seen.append(event)
+        await adapter.on_processing_complete(event, ProcessingOutcome.SUCCESS)
+    adapter.handle_message = capture
+    await adapter.dispatch_http_event({'action': 'send', 'chat_id': chat, 'operation_id': str(uuid4()), 'text': 'Hello', 'guide': '<webui_openui>guide</webui_openui>'})
+    assert seen and seen[0].channel_prompt == '<webui_openui>guide</webui_openui>', 'dashboard guide is the ephemeral channel prompt'
+    assert seen[0].text == 'Hello'
     adapter.handle_message = original_handle
     print('PASS: real GatewayRunner /version via supported platform plugin, output, auth, durable replay fence')
     await adapter.disconnect()

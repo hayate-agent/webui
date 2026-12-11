@@ -6,6 +6,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createPlatformService } from '../hermes-adapter/platform-service.mjs';
 import { readConfig } from '../hermes-adapter/main.mjs';
+import { WEBUI_GUIDE } from '../hermes-adapter/openui.mjs';
 
 test('gateway-plugin mode is explicit, never adopts native-runs state or invents turn control', async t => {
  const directory = await mkdtemp(path.join(os.tmpdir(), 'platform-service-'));
@@ -42,6 +43,7 @@ test('gateway-plugin mode is explicit, never adopts native-runs state or invents
  await dispatch('messages', input);
  await service.stop(); service = await create(); await dispatch('messages', input);
  assert.equal(calls.filter(c => c.body?.action === 'send').length, 1, 'restart cannot replay native command');
+ assert.equal(calls.find(c => c.body?.action === 'send').body.guide, WEBUI_GUIDE);
  await assert.rejects(dispatch('messages', { ...input, text: '/stop' }));
  await assert.rejects(dispatch('messages', { ...input, id: randomUUID(), mode: 'steer' }));
  await assert.rejects(dispatch('messages', { ...input, streamId: randomUUID() }));

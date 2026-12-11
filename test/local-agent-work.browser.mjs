@@ -44,19 +44,22 @@ try {
   // An agent that lists work but does not announce the step route: the steps are listed, never openable, and nothing is asked.
   await page.getByRole('button', { name: 'Peter chat', exact: true }).first().click();
   await panel.waitFor({ state: 'visible', timeout: 8000 }); await panel.locator('.work-card').first().click();
-  const detail = page.getByRole('dialog'); await detail.waitFor({ state: 'visible', timeout: 4000 });
+  const detail = panel.locator('.work-panel-inline'); await detail.waitFor({ state: 'visible', timeout: 4000 });
   assert.equal(await detail.locator('.work-detail-step').count(), 1); assert.equal(await detail.locator('.work-detail-step-open').count(), 0, 'no output button');
   assert.equal(asked.filter(path => path.includes('work-step')).length, 0, 'no step request');
   console.log('Local agent work: step output only when the own dashboard announces it.'); process.exit(0);
  }
  await page.getByRole('button', { name: 'Quiet chat', exact: true }).first().click();
- await page.locator('.workspace-content').first().waitFor(); await page.waitForTimeout(500);
- assert.equal(await panel.isHidden(), true, 'a chat without work has no panel');
+ await panel.getByText('No active chat turn', { exact: true }).waitFor({ state: 'visible', timeout: 8000 });
+ assert.equal(await panel.locator('.work-panel-heading').first().textContent(), 'Main thread');
+ assert.equal(await panel.locator('.work-card').count(), 0, 'idle chat has no run cards');
  await page.getByRole('button', { name: 'Peter chat', exact: true }).first().click();
- await panel.waitFor({ state: 'visible', timeout: 8000 });
- assert.match(await panel.textContent(), /Run the tests/); assert.match(await panel.textContent(), /npm test/);
- await panel.locator('.work-card').first().click();
- const detail = page.getByRole('dialog'); await detail.waitFor({ state: 'visible', timeout: 4000 });
+ const card = panel.locator('.work-card').filter({ hasText: 'Run the tests' });
+ await card.waitFor({ state: 'visible', timeout: 8000 });
+ assert.match(await card.textContent(), /npm test/);
+ await card.click();
+ const detail = panel.locator('.work-panel-inline'); await detail.waitFor({ state: 'visible', timeout: 4000 });
+ assert.equal(await page.getByRole('dialog').count(), 0, 'opening details does not show a dialog');
  await detail.locator('.work-detail-step-open').first().click();
  await detail.getByText('12 passed').waitFor({ timeout: 4000 });
  assert.ok(asked.includes('/api/workspace/streams/c1/work-step?run=turn&call=b'), `the step was asked over the own route: ${asked}`);

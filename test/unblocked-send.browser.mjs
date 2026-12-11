@@ -18,7 +18,7 @@ const backend = createServer(async (req, res) => {
   if (req.url.startsWith('/api/workspace/events')) { res.writeHead(200, { 'Content-Type': 'text/event-stream' }); res.write(': ready\n\n'); return; }
   if (req.url === '/api/workspace/streams' && req.method === 'POST') { creations.push(JSON.parse(data)); if (failCreate) { failCreate = false; return json({ error: 'agent offline' }, 502); } return json({ ...stream, id: 'new1', title: 'neu' }); }
   const target = /^\/api\/workspace\/streams\/([^/]+)\/messages$/.exec(req.url);
-  if (target) { const body = JSON.parse(data); posts.push({ ...body, stream: target[1] }); if (target[1] !== 's1') return json({ accepted: true }); if (failNext) { failNext = false; return json({ error: 'agent offline' }, 502); } return json({ accepted: true }); }
+  if (target) { const body = JSON.parse(data); posts.push({ ...body, stream: target[1] }); if (target[1] !== 's1') return json({ accepted: true }); if (failNext) { failNext = false; res.writeHead(502, { 'Content-Type': 'text/html' }); return res.end('<html>Upstream unavailable</html>'); } return json({ accepted: true }); }
   res.writeHead(404); res.end('{}');
 });
 await new Promise(resolve => backend.listen(0, '127.0.0.1', resolve));
@@ -32,6 +32,7 @@ try {
   const submit = page.locator('.bui-composer button[type=submit]'), field = page.getByLabel('Next project step');
   await field.fill('erste'); await submit.click(); await page.waitForFunction(() => !document.querySelector('.bui-composer button[type=submit]').disabled);
   assert.equal(posts.length, 1, 'the first send reached the server and failed');
+  await page.locator('.workspace-error:visible').getByText('The gateway returned an invalid response (HTTP 502). The operation was not automatically retried.', { exact: true }).waitFor();
   assert.equal(await page.evaluate(() => JSON.parse(sessionStorage.getItem('workspace.pending')).length), 1, 'an unconfirmed attempt is stored');
   // A different message must go out, not be refused.
   await field.fill('zweite'); await submit.click(); await page.waitForFunction(() => document.querySelector('.bui-composer textarea').value === '', null, { timeout: 5000 });

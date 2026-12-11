@@ -49,10 +49,18 @@ try {
   assert.notEqual(await a.evaluate(() => getComputedStyle(document.body).backgroundColor), greenBg, 'the background really changed');
   assert.equal(await a.getByRole('button', { name: 'Blue', exact: true }).getAttribute('aria-pressed'), 'true');
   assert.equal(await a.getByRole('button', { name: 'Green', exact: true }).getAttribute('aria-pressed'), 'false');
-  await a.getByLabel('Page title (browser tab)').fill('Arbeit'); await a.getByLabel('Name in the page header').fill('karsten'); await a.getByRole('button', { name: 'Save names' }).click();
+  await a.getByLabel('Browser tab title').fill('Arbeit'); await a.getByLabel('Dashboard title').fill('karsten'); await a.getByRole('button', { name: 'Save titles' }).click();
   await a.waitForFunction(() => document.title === 'Arbeit' && document.getElementById('brand-name').textContent === 'karsten');
   assert.deepEqual({ theme: prefs.theme, pageTitle: prefs.pageTitle, headerTitle: prefs.headerTitle }, { theme: 'blue', pageTitle: 'Arbeit', headerTitle: 'karsten' });
   await a.keyboard.press('Escape');
+  await a.context().addCookies([{ name: 'fixture', value: 'session', url: origin }]);
+  await a.reload();
+  assert.equal(await a.locator('link[rel=manifest]').getAttribute('crossorigin'), 'use-credentials');
+  const cdp = await a.context().newCDPSession(a);
+  const { data } = await cdp.send('Page.getAppManifest');
+  const { name, short_name, id, start_url } = JSON.parse(data);
+  assert.deepEqual([name, short_name, id, start_url], ['karsten', 'karsten', '/', '/']);
+  await cdp.detach();
   // Machine B: a fresh profile (empty localStorage) sees the same without doing anything.
   const b = await (await browser.newContext({ viewport: { width: 1200, height: 900 } })).newPage();
   await b.goto(origin); await b.waitForSelector('.workspace-stream-row');
@@ -66,7 +74,7 @@ try {
   await a.reload(); await a.waitForSelector('#brand-name'); await a.waitForFunction(() => !document.body.textContent.includes('Chat eins'));
   // Clearing a title returns to the default.
   await a.getByRole('button', { name: 'Workspace settings' }).click(); await a.getByRole('menuitem', { name: 'Appearance' }).click();
-  await a.getByLabel('Page title (browser tab)').fill(''); await a.getByLabel('Name in the page header').fill(''); await a.getByRole('button', { name: 'Save names' }).click();
+  await a.getByLabel('Browser tab title').fill(''); await a.getByLabel('Dashboard title').fill(''); await a.getByRole('button', { name: 'Save titles' }).click();
   await a.waitForFunction(() => document.title === 'Hayate · WebUI' && document.getElementById('brand-name').textContent === 'hayate');
   // A palette change made after the titles is stored as well.
   await a.getByRole('button', { name: 'Red', exact: true }).click(); await a.waitForFunction(() => document.body.dataset.palette === 'red'); assert.equal(prefs.theme, 'red');

@@ -16,7 +16,11 @@ class Gateway extends EventEmitter {
  contract = { capabilities: ['session-transcript-v1'], session_create: { sources: ['tui'], parameters: ['request_id', 'source', 'cwd'] } };
  async request(method, params) {
   this.calls.push({ method, params });
-  if (method === 'session.list') return { sessions: [{ session_id: 'native', title: 'Hermes native session', running: true }] };
+  if (method === 'session.list') return { sessions: [
+   { session_id: 'native', title: 'Hermes native session', running: true },
+   { session_id: 'blank', title: '', running: false },
+   { session_id: 'whitespace', title: ' \t ', running: false },
+  ] };
   if (method === 'session.resume') return { session_id: 'native', running: true, execution_generation: 9, replay_epoch: 'native-e', last_sequence: 0, pending: [], prompts: [{ kind: 'approval', prompt_id: 'approval', execution_generation: 9, choices: ['once', 'deny'], command: 'Confirm test operation' }], info: { title: 'Hermes native session', model: 'main-model' }, todo_state: { todos: [{ id: 'todo', content: 'Implement Hermes integration', status: 'in_progress' }] } };
   if (method === 'session.transcript') return { rows: [{ row_id: 1, role: 'user', content: 'Implement it' }, { row_id: 2, role: 'assistant', content: 'I am working on it.' }], next_cursor: null };
   if (method === 'subagent.list') return { subagents: [{ subagent_id: 'worker1', status: 'running', goal: 'Inspect the protocol', model: 'worker-model' }, { subagent_id: 'worker2', status: 'running', goal: 'Verify tests', model: 'test-model' }] };
@@ -27,7 +31,10 @@ class Gateway extends EventEmitter {
  async stop() { this.ready = false; }
 }
 const gateway = new Gateway();
-const service = await createHermesService({ gateway, directory: path.join(home, 'state'), roots: [root], sharedSessions: ['native'] });
+const service = await createHermesService({ gateway, directory: path.join(home, 'state'), roots: [root], sharedSessions: ['native', 'blank', 'whitespace'] });
+for (const sessionId of ['blank', 'whitespace']) {
+ await service.dispatch('messages', { action: 'sessions', operation: 'set', sessionId, status: 'active' });
+}
 const backend = createServer(async (req, res) => {
  res.setHeader('content-type', 'application/json'); const out = value => res.end(JSON.stringify(value));
  if (req.url === '/api/auth') return out({ required: false, authenticated: true });
@@ -59,6 +66,11 @@ try {
  const picker = page.getByRole('dialog'); await picker.getByLabel('Search sessions').waitFor();
  assert.equal(await picker.getByRole('button', { name: 'Rename session' }).count(), 0);
  await picker.getByRole('button', { name: 'Open as chat' }).click();
+ const sidebarRows = page.locator('.workspace-agent-group[data-agent-id="hermes"] .workspace-stream-row');
+ await sidebarRows.filter({ has: page.getByRole('button', { name: 'Hermes native session', exact: true }) }).waitFor();
+ assert.deepEqual(await sidebarRows.evaluateAll(rows => rows.map(row => row.dataset.streamId)), ['native']);
+ const { sessions } = await service.dispatch('messages', { action: 'sessions', operation: 'list' });
+ assert.deepEqual(sessions.filter(row => row.id !== 'native').map(row => [row.id, row.chatStatus]), [['blank', 'active'], ['whitespace', 'active']], 'sidebar filtering does not unbind idle sessions');
  await page.locator('.work-panel').waitFor({ state: 'visible' });
  await page.locator('.work-card[data-work-id="worker2"]').waitFor();
  assert.equal(await page.locator('.work-card[data-work-id="main"] .work-task-label').textContent(), 'Implement Hermes integration');
