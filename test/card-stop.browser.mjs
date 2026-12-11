@@ -47,20 +47,16 @@ try {
  await page.locator('.work-panel').waitFor({ state: 'visible', timeout: 8000 });
  await page.locator('.work-card[data-work-id="turn"]').waitFor();
  const buttons = page.locator('.work-panel [data-turn-action="stop"]');
+ assert.equal(await page.locator('.work-card[data-work-id="order-live"]').count(), 0, 'stale order is not listed');
+ assert.equal(await page.locator('.work-panel [data-order-action]').count(), 0, 'no legacy order controls even when advertised');
  if (mode === 'none') { assert.equal(await buttons.count(), 0, 'an agent that cannot stop turns offers no Stop'); }
  else {
-  assert.equal(await buttons.count(), 1, 'exactly one Interrupt: the running turn (a running order has its own Stop work)');
- // Interrupt looks like every other control of a card: the same component (icon, same size, same class), no words.
- const stop = buttons.first(), sibling = page.locator('.work-card [data-order-action]').first();
+  assert.equal(await buttons.count(), 1, 'exactly one Interrupt: the running turn');
+ const stop = buttons.first();
  assert.equal(((await stop.textContent()) ?? '').trim(), '', 'Interrupt is an icon');
  assert.equal(await stop.getAttribute('aria-label'), 'Interrupt'); assert.match(await stop.getAttribute('title'), /^Interrupt: /);
  assert.equal(await stop.locator('svg').count(), 1);
- if (mode === 'neutral') {
-  assert.ok(await sibling.count() > 0, 'an order control stands beside it to compare with');
-  const [a, b] = await Promise.all([stop, sibling].map(button => button.evaluate(node => { const box = node.getBoundingClientRect(); return { cls: [...node.classList].sort().join(' '), w: Math.round(box.width), h: Math.round(box.height), radius: getComputedStyle(node).borderRadius, border: getComputedStyle(node).borderTopWidth }; })));
-  assert.deepEqual(a, b, 'Interrupt and Stop work / Close order look the same');
- }
-  assert.equal(await page.locator('.work-card[data-work-id="order-live"] [data-turn-action]').count(), 0, 'an order card with its own Stop work gets no second stop button');
+
   assert.equal(await page.locator('.work-card[data-work-id="turn"] [data-turn-action="stop"]').count(), 1);
   assert.equal(await page.locator('.work-card[data-work-id="sub"] [data-turn-action="stop"]').count(), 0, 'no Stop on a subagent run');
   assert.equal(await page.locator('.work-card[data-work-id="run-old"] [data-turn-action="stop"]').count(), 0, 'no Stop on a finished run');

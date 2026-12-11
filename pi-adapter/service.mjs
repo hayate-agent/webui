@@ -313,6 +313,18 @@ export async function createPiService({ directory, roots, port = 0, executable =
   };
   // Keep the native startup independent of the lifetime of an HTTP/relay call.
   const previewChildren = new Set();
+  const commandList = async worker => {
+    const result = await worker.command('get_commands', {}, 15000);
+    // RPC metadata includes local source paths, which the browser does not need.
+    return (Array.isArray(result?.commands) ? result.commands : []).filter(item => typeof item?.name === 'string').map(({ name, description, source }) => ({ name, description, ...(source === 'skill' ? { kind: 'skill' } : {}) }));
+  };
+  // An unstarted chat has no owner; use a bounded, non-persistent native preview.
+  // Never reuse a previous catalog: installed skills and extensions can change.
+  const commandPreviews = createModelPreviews({ makeRpc, children: previewChildren, maxAgeMs: 0, load: async worker => ({ commands: await commandList(worker) }) });
+  const readRpcCatalog = async worker => {
+    try { return { commands: await commandList(worker) }; }
+    catch { return { commands: [] }; };
+  };
   const previews = createModelPreviews({ makeRpc, children: previewChildren, load: async worker => {
     const [available, state] = await Promise.all([worker.command('get_available_models', {}, 15000), worker.command('get_state', {}, 15000)]);
     if (!Array.isArray(available?.models) || !state || !('model' in state) || !('thinkingLevel' in state)) throw Error('Unsupported PI RPC');
@@ -429,17 +441,19 @@ export async function createPiService({ directory, roots, port = 0, executable =
         for await (const chunk of req) { text += chunk; if (Buffer.byteLength(text) > 128 * 1024) return json(413, { error: 'Request too large' }); }
         body = JSON.parse(text);
       }
-      if (url.pathname === '/api/pi/new-chat-models' && req.method === 'POST') {
+      if (['/api/pi/new-chat-models', '/api/pi/slash-commands'].includes(url.pathname) && req.method === 'POST') {
+        const slash = url.pathname.endsWith('/slash-commands');
         if (body.cwd !== undefined && body.cwd !== '' && typeof body.cwd !== 'string') return json(400, { error: 'Invalid workspace' });
         let cwd;
         try { cwd = await realpath(body.cwd || await defaultDirectory()); } catch { return json(404, { error: 'Directory not found' }); }
         if (!allowed.some(root => cwd === root || !path.relative(root, cwd).startsWith('..') && !path.isAbsolute(path.relative(root, cwd))) || !(await stat(cwd)).isDirectory()) return json(403, { error: 'Workspace outside allowed roots' });
-        const preview = await previews(cwd, executable);
+        const catalog = slash ? commandPreviews : previews;
+        const preview = await catalog(cwd, executable);
         if (body.async !== true && preview.status === 'starting') await preview.done;
         if (preview.status === 'ready') return json(200, { ...preview.result, ...(body.async === true ? { status: 'ready' } : {}) });
-        if (preview.status === 'failed') previews.forgetFailure(preview);
+        if (preview.status === 'failed') catalog.forgetFailure(preview);
         if (body.async === true) return json(preview.status === 'starting' ? 202 : 200, { status: preview.status, ...(preview.code ? { code: preview.code } : {}), retryAfterMs: 500 });
-        return json(503, { error: 'Model defaults unavailable', code: preview.code ?? 'preview-failed' });
+        return json(503, { error: slash ? 'Slash commands unavailable' : 'Model defaults unavailable', code: preview.code ?? 'preview-failed' });
       }
       if (url.pathname === '/api/pi/dirs' && req.method === 'POST') {
         // New folder for the picker: one plain name inside a folder that is inside the configured roots. Never a path, never recursive.
@@ -487,7 +501,7 @@ export async function createPiService({ directory, roots, port = 0, executable =
         if (job.status === 'failed') startupJobs.delete(key);
         return json(job.status === 'starting' ? 202 : 200, { status: job.status, ...(job.id ? { id: job.id } : {}), ...(job.code ? { code: job.code } : {}), ...(job.status === 'starting' ? { retryAfterMs: 500 } : {}) });
       }
-      const match = /^\/api\/pi\/sessions\/([a-zA-Z0-9_-]{1,128})(?:\/(prompt|abort|snapshot|dialog|release|close|rename|fork|media|changes|image|outline|around|work|step|resume|models|model|react))?$/.exec(url.pathname);
+      const match = /^\/api\/pi\/sessions\/([a-zA-Z0-9_-]{1,128})(?:\/(prompt|abort|snapshot|dialog|release|close|rename|fork|media|changes|image|outline|around|work|step|resume|models|model|react|slash-commands))?$/.exec(url.pathname);
       if (!match) return json(404, { error: 'Unknown PI route' });
       const [, id, action = 'snapshot'] = match, worker = workers.get(id);
       lastUse.set(id, Date.now());
@@ -544,6 +558,12 @@ export async function createPiService({ directory, roots, port = 0, executable =
         // The turn's own tool calls (bash, read, edit ...) next to the planned work (todos, router and subagent runs): like the Hayate agents.
         const calls = known && !id.startsWith('disk_') ? toolRun.record(id) : undefined;
         return json(200, calls ? { records: joinTurn(calls, work.records).slice(0, 12), total: work.total + 1 } : work);
+      }
+      if (action === 'slash-commands' && req.method === 'GET') {
+        const owner = owners.list().find(item => item.id === id);
+        if (worker) return json(200, await readRpcCatalog(worker));
+        if (owner?.features?.includes('slash-commands-v1')) return json(200, await owners.command(id, 'slash-commands', {}));
+        return json(200, { commands: [] });
       }
       if (action === 'models' || action === 'model') {
         // Model and reasoning of this chat (`session-model-v1`). Only a chat whose PI is running here can switch: an RPC child through its own

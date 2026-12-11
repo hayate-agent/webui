@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { createDashboard } from '../server/server.mjs';
 
 const centralOnly = process.argv.includes('--central');
-const features = ['standalone-chats', 'idempotent-stream-create', 'rename-streams', 'organize-streams', 'stream-lifecycle-v1', 'fork-streams', 'fork-from-message-v1', 'fork-at-message-v1', 'rewind-from-message-v1', 'reactions-v1', 'turn-control-v1', 'work-list-v1', 'order-control-v1', 'orders-list-v1', 'session-model-v1', 'working-directory-v1', 'directory-create-v1', 'project-create-v1', 'project-manage-v1', 'stream-settings-v1', 'stream-convert-v1', 'workspace-settings-v1'];
+const features = ['standalone-chats', 'idempotent-stream-create', 'rename-streams', 'organize-streams', 'stream-lifecycle-v1', 'fork-streams', 'fork-from-message-v1', 'fork-at-message-v1', 'rewind-from-message-v1', 'reactions-v1', 'turn-control-v1', 'work-list-v1', 'order-control-v1', 'orders-list-v1', 'background-jobs-v1', 'session-model-v1', 'working-directory-v1', 'directory-create-v1', 'project-create-v1', 'project-manage-v1', 'stream-settings-v1', 'stream-convert-v1', 'workspace-settings-v1'];
 const states = new Map(['local', 'remote'].map(id => [id, {
   projects: [{ id: 'p', title: 'Project', cwd: '/work', directories: ['/work'], settings: {} }],
   streams: [{ id: 'c', title: 'Chat', projectId: null, settings: {}, updatedAt: 1 }, { id: 'a', title: 'Archived chat', archived: true, projectId: null, settings: {} }],

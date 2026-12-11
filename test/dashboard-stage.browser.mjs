@@ -108,10 +108,18 @@ try {
  live.text = 'Working on it\n\n```openui\nroot = Stack([Metric("Open tickets", 9)])\n```\n\nstill writing'; announce();
  await page.waitForFunction(() => document.querySelector('.dashboard-stage [data-metric="Open tickets"]')?.textContent === '9', undefined, { timeout: 10000 });
  live.text = undefined; announce();
- // Hide / show is remembered.
- await page.locator('.panel-dock').getByRole('button', { name: 'Hide the dashboard' }).click();
+ // The dashboard header uses the dock symbol, not a visible text button.
+ const header = stage.locator('.dashboard-stage-bar');
+ const dock = page.locator('.panel-dock');
+ const collapse = header.getByRole('button', { name: 'Collapse dashboard' });
+ assert.equal(await collapse.textContent(), '');
+ assert.equal(await collapse.getAttribute('aria-expanded'), 'true');
+ assert.equal(await collapse.locator('svg[data-icon="dashboard"]').count(), 1);
+ await collapse.focus();
+ await page.keyboard.press('Enter');
  assert.equal(await stage.locator('.openui-block').count(), 0, 'hidden dashboard is not mounted');
- await page.locator('.panel-dock').getByRole('button', { name: 'Show the dashboard' }).click();
+ assert.equal(await stage.locator('.dashboard-stage-bar button[aria-expanded]').getAttribute('aria-expanded'), 'false');
+ await dock.getByRole('button', { name: 'Show the dashboard' }).click();
  await stage.locator('.openui-block[data-openui="live"]').waitFor({ timeout: 10000 });
  // Maximise: the dashboard fills the screen but for a frame; the frame is clickable and brings the chat back. Escape does the same.
  await page.setViewportSize({ width: 1180, height: 820 });

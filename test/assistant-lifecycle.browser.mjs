@@ -73,9 +73,13 @@ try {
  await page.getByRole('button', { name: /Send/ }).first().click();
  await page.waitForFunction(() => document.querySelector('.bui-composer textarea').value === '' && !document.querySelector('.bui-composer button[type=submit]').disabled);
  const verify = async () => {
-  const ids = await page.locator('.history-viewport article.message').evaluateAll(rows => rows.map(row => row.dataset.messageId));
   const userId = history.find(message => message.role === 'user' && message.text.includes('Deploy it!'))?.id;
-  assert.ok(userId && ids.indexOf('a1') >= 0 && ids.indexOf('a1') < ids.indexOf(userId), 'older model message stays above the delivered user message');
+  assert.ok(userId, 'fixture recorded the delivered user message');
+  const rows = page.locator('.history-viewport article.message');
+  // Composer readiness does not wait for transcript reconciliation.
+  await rows.and(page.locator(`[data-message-id="${userId}"]`)).waitFor({ state: 'visible' });
+  const ids = await rows.evaluateAll(messages => messages.map(row => row.dataset.messageId));
+  assert.ok(ids.indexOf('a1') >= 0 && ids.indexOf('a1') < ids.indexOf(userId), 'older model message stays above the delivered user message');
   assert.equal(await page.locator('article.assistant').filter({ hasText: 'Checking the interrupted run.' }).count(), 1, 'no duplicate live copy (the user quote is not a second assistant message)');
   assert.equal(await assistant.getByRole('button', { name: 'Reply', exact: true }).count(), 1);
  };

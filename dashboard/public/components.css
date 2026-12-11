@@ -127,6 +127,18 @@
   /* Agents panel: the work of the open chat, to the RIGHT of the chat on wide screens, below it on narrow ones. */
   .work-panel { flex: none; margin: 12px 0 0; border: 1px solid var(--line); border-radius: 16px; background: var(--bg); overflow: hidden; display: flex; flex-direction: column; min-height: 0; }
   .work-panel[hidden] { display: none; }
+  .work-panel-tabs { display: flex; flex-wrap: wrap; gap: 4px; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+  .work-panel-tabs[hidden], .work-panel-inline[hidden], .work-panel-inline.is-collapsed { display: none; }
+  .work-panel-tabs button[aria-pressed="true"] { text-decoration: underline; text-underline-offset: .25em; font-weight: 700; }
+  .work-panel-accordion { border-top: 1px solid var(--line); padding-block: 4px; }
+  .work-panel-accordion > summary { cursor: pointer; }
+  .work-panel-idle { color: var(--muted); font-size: .85em; padding: 3px 4px 8px; }
+  .work-panel-inline { padding: 10px 12px; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+  .work-panel-inline-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .workspace-job-controls form, .workspace-job-controls label { display: grid; gap: 5px; }
+  .workspace-job-controls form { margin-block: 8px; }
+  .workspace-job-controls textarea { min-height: 4em; resize: vertical; }
+  .workspace-job-controls .work-card-actions { flex-wrap: wrap; margin-inline-start: 0; }
   .work-panel-bar { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line); }
   .work-panel.is-collapsed .work-panel-bar { border-bottom: 0; }
   .work-panel.is-collapsed .work-panel-body { display: none; }
@@ -181,6 +193,8 @@
   .orders-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
   .orders-item { border: 1px solid var(--border, rgba(127,127,127,.3)); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
   .orders-goal { font-size: 14px; line-height: 1.35; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+  .orders-mcp { display: flex; flex-direction: column; gap: 8px; }
+  .orders-mcp-text { white-space: pre-wrap; max-height: 240px; overflow: auto; }
   .orders-question { font-size: 12.5px; line-height: 1.4; padding: 6px 8px; border-left: 2px solid var(--accent, currentColor); background: color-mix(in srgb, currentColor 6%, transparent); border-radius: 4px; overflow-wrap: anywhere; }
   .orders-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-size: 12px; }
   .orders-chat { background: none; border: 0; padding: 0; color: inherit; text-decoration: underline; cursor: pointer; font: inherit; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -326,7 +340,7 @@
 /* The newest message I sent floats over the chat; below the wide layout (tablet, phone) it is not shown at all: there it sits in the way. */
 @media (max-width: 999px) { .pinned-message { display: none !important; } }
 .workspace-split > .work-panel.is-collapsed, .workspace-split > .dashboard-stage.is-collapsed { display: none; }
-.workspace-split > .work-panel > .work-panel-bar > button, .workspace-split > .dashboard-stage > .dashboard-stage-bar > button:last-child { display: none; }
+.workspace-split > .work-panel > .work-panel-bar > button { display: none; }
 .workspace-split.chat-hidden > .workspace-chat-column { display: none; }
 .workspace-split.chat-hidden > .dashboard-stage { flex: 1 1 0; }
 .panel-dock { display: flex; flex: 0 0 auto; flex-direction: row; justify-content: flex-end; align-items: center; gap: 4px; padding: 6px 0 0; order: -2; }

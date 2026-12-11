@@ -49,7 +49,7 @@ const origin = `http://127.0.0.1:${port}`;
 const dashboard = await createDashboard({ origin, upstream: `http://127.0.0.1:${backend.address().port}` });
 const browser = await chromium.launch({ headless: true });
 try {
- const page = await browser.newPage(); const errors = []; page.on('pageerror', error => errors.push(error.message));
+ const page = await browser.newPage({ viewport: { width: 900, height: 900 } }); const errors = []; page.on('pageerror', error => errors.push(error.message));
  await page.goto(origin + '/#/chat/akira/r1');
  const folder = page.getByRole('button', { name: 'Change chat folder', exact: true });
   await folder.waitFor({ state: 'visible', timeout: 10000 });

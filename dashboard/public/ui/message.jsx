@@ -114,7 +114,7 @@ export function ReplyQuote({ quote }) {
 }
 function UserText({ text }) {
   const { quote, body } = splitReply(text);
-  return <>{quote ? <ReplyQuote quote={quote} /> : null}{body ? <p>{body}</p> : null}</>;
+  return <>{quote ? <ReplyQuote quote={quote} /> : null}{body ? <div data-user-markdown-slot="" /> : null}</>;
 }
 export function Message({ message, expanded, actions = [] }) {
   const role = message.role === 'toolResult' ? 'Tool result' : message.role === 'assistant' ? 'Assistant' : 'You';
@@ -142,12 +142,13 @@ export function Message({ message, expanded, actions = [] }) {
 }
 // Static React output deliberately keeps native details interactive without one
 // React root per history message. Never inject model text as raw HTML: React
-// escapes it; assistant markdown uses the existing sanitized DOM renderer.
+// escapes it; chat Markdown uses the existing sanitized DOM renderer.
 export function renderChatMessage(message, expanded, markdown, actions = []) {
   const template = document.createElement('template');
   template.innerHTML = renderToStaticMarkup(<Message message={message} expanded={expanded} actions={actions} />);
   const row = template.content.firstElementChild;
   row.querySelector('[data-markdown-slot]')?.replaceWith(markdown(message.text));
+  row.querySelector('[data-user-markdown-slot]')?.replaceWith(markdown(splitReply(message.text).body, { live: false }));
   return row;
 }
 // Live (not yet persisted) activity uses the very same markup as history.

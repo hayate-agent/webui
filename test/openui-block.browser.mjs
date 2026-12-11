@@ -52,7 +52,8 @@ try {
   assert.equal(await page.locator('.bui-code-block', { hasText: 'root = Stack' }).count(), 0, 'the openui program is replaced by its rendering');
   assert.deepEqual(problems, [], 'no CSP violation or page error');
   // Failure: the bundle cannot be loaded -> the program stays visible as code.
-  const failing = await browser.newPage(); const failProblems = [];
+  // No service worker here: it caches /dashboard.js for offline starts, and its fetches bypass page.route.
+  const failing = await browser.newPage({ serviceWorkers: 'block' }); const failProblems = [];
   failing.on('pageerror', error => failProblems.push(error.message));
   await failing.route('**/dashboard.js', route => route.abort());
   await failing.goto(origin);
@@ -64,7 +65,7 @@ try {
   await page.getByRole('button', { name: /Plain chat/ }).first().click();
   await page.waitForFunction(() => !document.querySelector('.openui-block'));
   // The React root of a block that left the page is released at once (fake bundle counts unmount calls).
-  const counting = await browser.newPage();
+  const counting = await browser.newPage({ serviceWorkers: 'block' });
   await counting.route('**/dashboard.js', route => route.fulfill({ contentType: 'text/javascript', body: 'export function mountDashboard(host) { host.textContent = "fake"; window.__mounted = (window.__mounted ?? 0) + 1; return { update() {}, unmount() { window.__unmounted = (window.__unmounted ?? 0) + 1; } }; }' }));
   await counting.goto(origin);
   await counting.getByRole('button', { name: /Dash chat/ }).first().click();
@@ -73,7 +74,7 @@ try {
   await counting.getByRole('button', { name: /Plain chat/ }).first().click();
   await counting.waitForFunction(() => window.__unmounted === 1, undefined, { timeout: 5000 });
   // A bundle whose mount throws leaves the program visible as code.
-  const broken = await browser.newPage(); const brokenProblems = [];
+  const broken = await browser.newPage({ serviceWorkers: 'block' }); const brokenProblems = [];
   broken.on('pageerror', error => brokenProblems.push(error.message));
   await broken.route('**/dashboard.js', route => route.fulfill({ contentType: 'text/javascript', body: 'export function mountDashboard() { throw new Error("boom"); }' }));
   await broken.goto(origin);

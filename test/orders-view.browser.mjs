@@ -1,5 +1,4 @@
-// The operator can END a Hayate agent's orders from the agent view (Finish on the order card, with a confirmation) and from a
-// dedicated Orders view of the agent (all open orders of all chats; Start / Stop / Finish; open the chat). `--legacy`: no feature, no entry.
+// Tasks keeps AgentOS and external MCP tasks available without falling back to legacy chat Orders.
 import { chromium } from 'playwright';
 import { createServer } from 'node:http';
 import assert from 'node:assert/strict';
@@ -13,7 +12,9 @@ let all = [
   { streamId: 's1', streamTitle: 'AgentOS chat', orderId: 'a', goal: 'Mail the report', runtime: 'läuft', actions: ['stop', 'done'], updatedAt: 3 },
   { streamId: 's2', streamTitle: 'Other chat', orderId: 'b', goal: 'Clean the disk', runtime: 'angehalten (Rückfrage offen)', actions: ['start', 'done'], question: 'Darf ich /tmp leeren?', updatedAt: 2 },
 ];
-const commands = [], externalStops = []; let ordersFail = false, slow = 0;
+const commands = [], externalStops = [], policyChanges = []; let orderReads = 0, agentOsFails = false;
+const identities = [{ id: 'a'.repeat(64), client: 'codex-cli', subject: 'agent-a', tools: null }, { id: 'b'.repeat(64), client: 'codex-cli', subject: 'agent-b', tools: [] }];
+let agentOsTask = { id: 'agentos-1', title: 'Workspace livecheck', assignee: 'Moist', status: 'awaiting_acceptance', result: '47', createdAt: '2026-01-01' };
 const external = { id: 'mcp-1', client: 'codex-cli', title: 'Summarize the report', status: 'running' };
 const backend = createServer(async (req, res) => {
  res.setHeader('content-type', 'application/json'); const out = value => res.end(JSON.stringify(value));
@@ -28,17 +29,19 @@ const backend = createServer(async (req, res) => {
   const { capability, input } = JSON.parse(raw);
   if (capability === 'projects') return out({ projects: [], features: [] });
   if (capability === 'activity') return out({ streams: [] });
-  if (capability === 'streams' && input.action === 'orders') { if (ordersFail) { res.statusCode = 502; return out({ error: 'x' }); } return out({ orders: all, total: all.length }); }
-  if (capability === 'streams' && input.action === 'external-mcp-orders') return out(input.id === external.id ? { ...external, progress: 'Three files read', canReleaseResult: external.status === 'cancelled' } : { orders: [external] });
-  if (capability === 'messages' && input.action === 'release-external-mcp-result') { external.releasedResult = input.summary; return out(external); }
+  if (capability === 'streams' && input.action === 'orders') { orderReads++; return out({ orders: all, total: all.length }); }
+  if (capability === 'streams' && input.action === 'external-mcp-orders') return out(input.id === external.id ? { ...external, progress: 'Three files read' } : { orders: [external] });
   if (capability === 'messages' && input.action === 'stop-external-mcp-order') { externalStops.push(input.id); external.status = 'cancelled'; return out(external); }
-  if (capability === 'streams') return out({ streams: [{ id: 's1', title: 'AgentOS chat', projectId: null }, { id: 's2', title: 'Other chat', projectId: null }], features: legacy ? ['work-list-v1', 'order-control-v1'] : ['work-list-v1', 'order-control-v1', 'orders-list-v1', 'external-mcp-orders-v1'] });
+  if (capability === 'streams' && input.action === 'agentos-tasks') {
+   if (agentOsFails) { res.statusCode = 502; return out({ error: 'x' }); }
+   return out({ orders: [agentOsTask] });
+  }
+  if (capability === 'streams' && input.action === 'external-mcp-tools') return out({ identities });
+  if (capability === 'messages' && input.action === 'set-external-mcp-tools') { policyChanges.push([input.id, input.tools]); identities.find(row => row.id === input.id).tools = input.tools; return out({ id: input.id, tools: input.tools }); }
+  if (capability === 'streams') return out({ streams: [{ id: 's1', title: 'AgentOS chat', projectId: null }, { id: 's2', title: 'Other chat', projectId: null }], features: legacy ? ['work-list-v1', 'order-control-v1', 'orders-list-v1'] : ['work-list-v1', 'order-control-v1', 'orders-list-v1', 'background-jobs-v1', 'external-mcp-orders-v1', 'external-mcp-tools-v1', 'agentos-tasks-v1'] });
   if (input.action === 'work') return out({ records: input.streamId === 's1' ? orders : [], total: input.streamId === 's1' ? orders.length : 0 });
   if (input.action === 'order') {
    commands.push([input.streamId, input.orderId, input.op]);
-   if (slow) await new Promise(r => setTimeout(r, slow));
-   if (input.op === 'done') { all = all.filter(o => o.orderId !== input.orderId); orders = orders.filter(o => o.orderId !== input.orderId); }
-   else all = all.map(o => o.orderId === input.orderId ? { ...o, runtime: input.op === 'start' ? 'aktiv' : 'gestoppt', actions: [input.op === 'start' ? 'stop' : 'start', 'done'] } : o);
    return out({ accepted: true });
   }
   if (input.action === 'read') return out({ id: input.streamId, title: input.streamId === 's2' ? 'Other chat' : 'chat', busy: false, messages: [{ id: 'm1', role: 'user', text: 'hello', timestamp: 1000 }], before: null, historyTruncated: false });
@@ -56,60 +59,38 @@ try {
  const page = await browser.newPage({ viewport: { width: 1280, height: 820 } }); const errors = []; page.on('pageerror', error => errors.push(error.message));
  await page.goto(origin);
  await page.getByRole('button', { name: 'AgentOS chat', exact: true }).first().click();
- await page.locator('.work-panel').waitFor({ state: 'visible', timeout: 8000 });
- const card = page.locator('.work-card[data-work-id="order-a"]'); await card.waitFor();
- // 1. From the agent view: Finish asks first; cancelling sends nothing; confirming sends ONE `done`.
- assert.deepEqual(await card.locator('[data-order-action]').evaluateAll(b => b.map(n => n.getAttribute('aria-label'))), ['Stop work', 'Close order']);
- await card.getByRole('button', { name: 'Close order' }).click();
- const ask = page.getByRole('dialog', { name: 'Close order' }); await ask.waitFor();
- await ask.getByRole('button', { name: 'Cancel', exact: true }).click(); await ask.waitFor({ state: 'hidden' });
- assert.deepEqual(commands, [], 'cancelling sends nothing');
- await card.getByRole('button', { name: 'Close order' }).click(); await ask.waitFor();
- await ask.getByRole('button', { name: 'Close order', exact: true }).click();
- for (let i = 0; i < 60 && !commands.length; i++) await page.waitForTimeout(100);
- assert.deepEqual(commands, [['s1', 'a', 'done']], 'exactly one done command for that order');
- // 2. The dedicated view.
+ assert.equal(await page.locator('.work-card[data-work-id="order-a"]').count(), 0);
+ // The dedicated view.
  await page.getByRole('button', { name: /Settings for agent Hayate|Actions for agent Hayate/ }).click();
  if (legacy) {
-  assert.equal(await page.getByRole('menuitem', { name: 'Orders…', exact: true }).count(), 0, 'without orders-list-v1 there is no Orders entry');
+  assert.equal(await page.getByRole('menuitem', { name: 'Orders…', exact: true }).count(), 0, 'an old Orders capability does not restore the Orders entry');
+  assert.equal(await page.getByRole('menuitem', { name: 'Jobs…', exact: true }).count(), 0, 'no Jobs entry is advertised by the old backend');
   assert.equal(await page.getByRole('menuitem', { name: 'External MCP orders…', exact: true }).count(), 0);
+  assert.equal(await page.getByRole('menuitem', { name: 'MCP tool access…' }).count(), 0);
   assert.deepEqual(errors, []); console.log('orders view legacy ok');
  } else {
-  all = [{ streamId: 's1', streamTitle: 'AgentOS chat', orderId: 'a', goal: 'Mail the report', runtime: 'läuft', actions: ['stop', 'done'], updatedAt: 3 }, { streamId: 's2', streamTitle: 'Other chat', orderId: 'b', goal: 'Clean the disk', runtime: 'gestoppt', actions: ['start', 'done'], question: 'Darf ich /tmp leeren?', updatedAt: 2 }];
-  await page.keyboard.press('Escape');
-  await page.getByRole('button', { name: /Settings for agent Hayate|Actions for agent Hayate/ }).click();
-  await page.getByRole('menuitem', { name: 'Orders…', exact: true }).click();
-  const view = page.getByRole('dialog', { name: 'Orders · Hayate' }); await view.waitFor();
+  assert.equal(await page.getByRole('menuitem', { name: 'Jobs…', exact: true }).count(), 0, 'Jobs are not a popup');
+  await page.getByRole('menuitem', { name: 'Tasks…', exact: true }).click();
+  const view = page.getByRole('dialog', { name: 'Tasks · Hayate' }); await view.waitFor();
   const items = view.locator('.orders-item'); await items.first().waitFor();
-  assert.equal(await items.count(), 3, 'both ordinary orders and the MCP order are in the same list');
-  assert.equal(await view.locator('.orders-item[data-order-id="b"] .orders-question').textContent(), 'Darf ich /tmp leeren?', 'the open question is in the Orders view');
- assert.equal(await view.locator('.orders-item[data-order-id="a"] .orders-question').count(), 0);
- assert.deepEqual(await view.locator('.orders-item[data-order-id="b"] [data-order-action]').evaluateAll(b => b.map(n => n.getAttribute('aria-label'))), ['Start', 'Close order']);
-  commands.length = 0;
-  slow = 1500;
-  await view.locator('.orders-item[data-order-id="b"]').getByRole('button', { name: 'Start' }).click();
-  await view.locator('.orders-item[data-order-id="b"] [data-order-action]').first().click({ force: true, timeout: 800 }).catch(() => {});
-  for (let i = 0; i < 60 && !commands.length; i++) await page.waitForTimeout(100);
-  await page.waitForTimeout(400);
-  assert.deepEqual(commands, [['s2', 'b', 'start']], 'one command to the chat the order belongs to, despite a second click while it was pending');
-  slow = 0;
-  await view.locator('.orders-item[data-order-id="b"] .orders-runtime', { hasText: 'aktiv' }).waitFor({ timeout: 9000 });
-  // Finish from here: confirmation first.
-  await view.locator('.orders-item[data-order-id="b"]').getByRole('button', { name: 'Close order' }).click();
-  const ask2 = page.getByRole('dialog', { name: 'Close order' }); await ask2.waitFor();
-  await ask2.getByRole('button', { name: 'Cancel', exact: true }).click(); await ask2.waitFor({ state: 'hidden' });
-  assert.equal(commands.length, 1, 'cancelled: no command');
-  await view.locator('.orders-item[data-order-id="b"]').getByRole('button', { name: 'Close order' }).click(); await ask2.waitFor();
-  await ask2.getByRole('button', { name: 'Close order', exact: true }).click();
-  await view.locator('.orders-item[data-order-id="b"]').waitFor({ state: 'detached', timeout: 9000 });
-  assert.deepEqual(commands.at(-1), ['s2', 'b', 'done']); assert.equal(commands.length, 2);
-  // An agent that does not answer: the view says so instead of "No open orders".
-  ordersFail = true; await page.waitForTimeout(5600);
+  assert.equal(await items.count(), 2, 'only MCP and AgentOS are in the Tasks list');
+  assert.equal(await view.locator('[data-order-id="a"], [data-order-id="b"]').count(), 0);
+  const task = view.locator('[data-order-id="agentos-1"]');
+  assert.match(await task.innerText(), /AgentOS\s+Assignee: Moist\s+Awaiting acceptance\s+Result: 47/);
+  assert.equal(await task.getByRole('button').count(), 0, 'read-only task');
+  agentOsTask = { ...agentOsTask, status: 'done' };
+  await task.getByText('Completed', { exact: true }).waitFor({ timeout: 12000 });
+  assert.equal(orderReads, 0, 'Tasks does not query the legacy chat Orders endpoint');
+  assert.deepEqual(commands, []);
+  // Preserve partial-failure coverage for a source still used by Tasks.
+  agentOsFails = true; await page.waitForTimeout(5600);
   await view.getByText('Some orders could not be loaded.').waitFor();
+  assert.equal(await view.getByRole('status').filter({ hasText: 'Some orders could not be loaded.' }).count(), 1, 'unavailable part is announced as role=status');
   const mcp = view.locator('.orders-item[data-order-id="mcp-1"]');
   await mcp.getByText('MCP', { exact: true }).waitFor();
-  await mcp.getByText('Details', { exact: true }).click();
+  await mcp.getByText('Details', { exact: true }).focus(); await page.keyboard.press('Enter');
   await mcp.getByText('Three files read').waitFor();
+  assert.equal(await mcp.locator('.orders-result').first().evaluate(n => getComputedStyle(n).overflowY === 'visible'), true, 'MCP detail text is not a scroll container (no tabindex needed); the summary opens by keyboard');
   await mcp.getByRole('button', { name: 'Stop work' }).click();
   const cancel = page.getByRole('alertdialog', { name: 'Stop order' }).or(page.getByRole('dialog', { name: 'Stop order', exact: true }));
   await cancel.getByRole('button', { name: 'Cancel', exact: true }).click();
@@ -119,14 +100,21 @@ try {
   await mcp.locator('.orders-runtime').getByText('Cancelled', { exact: true }).waitFor();
   assert.deepEqual(externalStops, ['mcp-1']);
   assert.equal(await mcp.getByRole('button', { name: 'Stop work' }).count(), 0);
+  external.releasedResult = 'The report lists three modules, verified against the package manifests.';
   await mcp.getByText('Details', { exact: true }).click();
   await mcp.getByText('Details', { exact: true }).click();
-  const summary = mcp.getByRole('textbox', { name: /Summary to share/ });
-  await summary.waitFor(); assert.equal(await summary.inputValue(), '');
-  await summary.fill('The order was cancelled before changes were made.');
-  await mcp.getByRole('button', { name: 'Release summary' }).click();
-  await mcp.getByText(/Shared with requester:/).waitFor();
-  assert.equal(external.releasedResult, 'The order was cancelled before changes were made.');
+  await mcp.getByText(/Returned to requester:.*The report lists three modules/s).waitFor();
+  assert.equal(await mcp.getByRole('button', { name: 'Release summary' }).count(), 0);
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: /Settings for agent Hayate|Actions for agent Hayate/ }).click();
+  await page.getByRole('menuitem', { name: 'MCP tool access…' }).click();
+  const access = page.getByRole('dialog', { name: 'MCP tool access · Hayate' });
+  await access.getByLabel('External identity').selectOption(identities[1].id);
+  await access.getByLabel('Tool names', { exact: false }).fill('read, grep');
+  await access.getByRole('button', { name: 'Save tool access' }).click();
+  await access.getByRole('status').getByText('Saved.').waitFor();
+  assert.deepEqual(policyChanges, [[identities[1].id, ['read', 'grep']]]);
+  assert.equal(identities[0].tools, null, 'the other identity is unchanged');
   assert.deepEqual(errors, []); console.log('orders view ok');
  }
 } catch (error) { console.error(error); process.exitCode = 1; } finally { await browser.close(); await dashboard.close?.(); backend.closeAllConnections?.(); backend.close(); process.exit(process.exitCode ?? 0); }

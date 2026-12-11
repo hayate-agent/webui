@@ -52,6 +52,15 @@ try {
   const stage = page.locator('.dashboard-stage');
   await stage.getByRole('heading', { name: 'Betrieb' }).waitFor();
   assert.equal(await page.getByRole('dialog').count(), 0, 'no dialog');
+  await stage.getByRole('button', { name: 'Maximize dashboard', exact: true }).click();
+  await stage.getByRole('button', { name: 'Collapse dashboard', exact: true }).click();
+  const expand = page.getByRole('button', { name: 'Show the dashboard', exact: true });
+  assert.equal(await expand.getAttribute('aria-pressed'), 'false');
+  assert.equal(await expand.evaluate(button => button === document.activeElement), true, 'focus moves to the dock toggle');
+  assert.equal(await page.locator('.dashboard-stage-frame').count(), 0);
+  await stage.waitFor({ state: 'hidden' });
+  await expand.click();
+  await stage.getByRole('heading', { name: 'Betrieb' }).waitFor();
   // line chart: free colour reaches the path, the series without a colour gets a palette colour, points carry tooltips
   await stage.locator('svg[aria-label="Tickets pro Tag"]').waitFor();
   const strokes = await stage.locator('svg[aria-label="Tickets pro Tag"] path[fill="none"]').evaluateAll(list => list.map(p => getComputedStyle(p).stroke));

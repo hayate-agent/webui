@@ -318,7 +318,7 @@ await followupRow.getByText('Follow-up eingereiht · wartet auf PI', { exact: tr
  assert.ok(composerBounds.y >= 0 && composerBounds.y + composerBounds.height <= 844, 'whole composer including send controls fits mobile screen');
  const sendBounds = await page.getByRole('button', { name: 'Send ↑', exact: true }).boundingBox();
  assert.ok(sendBounds.x >= 0 && sendBounds.x + sendBounds.width <= 390 && sendBounds.y + sendBounds.height <= 844, 'send action is on screen without page scrolling');
- assert.equal(await page.locator('.workspace-screen h1').evaluate(element => getComputedStyle(element).fontSize), '18px', 'mobile title hierarchy applies');
+ assert.equal(await page.locator('.workspace-screen h1').evaluate(element => getComputedStyle(element).fontSize), '17px', 'mobile title hierarchy applies (compact iOS-style nav title)');
  await page.screenshot({ path: '/tmp/hayate-main-chat-mobile.png' });
  assert.deepEqual(errors, []);
  console.log('PI main chat: existing session, earlier messages, no tool lines, steer and stop passed without modal');

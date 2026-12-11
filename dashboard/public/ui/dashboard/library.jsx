@@ -2,7 +2,7 @@
 // can compose nothing else (an unknown component is dropped by the parser). Do not import
 // `@openuidev/react-ui` here: it injects styles at runtime (goober), which our CSP forbids.
 import { useContext, useState } from 'react';
-import { defineComponent, defineAction, createLibrary, action, useTriggerAction } from '@openuidev/react-lang';
+import { defineComponent, defineAction, createLibrary, action } from '@openuidev/react-lang';
 import { z } from 'zod/v4';
 import { Card, CardContent, CardHeader, CardTitle } from '../shadcn/card';
 import { Badge } from '../shadcn/badge';
@@ -11,6 +11,7 @@ import { buttonVariants } from '../shadcn/button';
 import { cn } from '../../lib/utils';
 import { StartChatContext, cleanTask, taskTitle } from './start-chat.js';
 import { BarChart, Colored, Heatmap, LineChart, PieChart, Progress, Sparkline, cleanColor } from './charts.jsx';
+import { ActionButton, formComponents, formGroups } from './forms.jsx';
 
 const color = z.string().optional().describe('any CSS colour: #hex, rgb(), hsl(), oklch(), a name, or var(--accent); default follows the selected colour scheme');
 const series = z.array(z.object({ name: z.string(), values: z.array(z.number()), color })).describe('one entry per line/bar group: {name, values (same order as labels), color?}');
@@ -159,23 +160,19 @@ const StartChat = defineAction({
   params: z.object({ prompt: z.string() })
 });
 const Btn = defineComponent({
-  name: 'Btn', description: 'Button. The second argument is its action, for example @Run(query) to refresh data.',
+  name: 'Btn', description: 'Compact outline button. The second argument is its action, for example @Run(query) to refresh data; without one it sends its label to the assistant.',
   props: z.object({ label: z.string(), action: action().optional() }),
   component: ({ props }) => <ActionButton label={props.label} plan={props.action} />
 });
-function ActionButton({ label, plan }) {
-  const trigger = useTriggerAction();
-  return <button type="button" className={buttonVariants({ variant: 'outline', size: 'sm' })} onClick={() => { void trigger(label, undefined, plan); }}>{label}</button>;
-}
 
 export const dashboardLibrary = createLibrary({
   root: 'Stack',
-  components: [Stack, Grid, Panel, Tabs, TabPanel, Heading, Text, Divider, Metric, Tag, Callout, Notice, Table, LineChartC, BarChartC, PieChartC, SparklineC, ProgressC, HeatmapC, Btn],
+  components: [Stack, Grid, Panel, Tabs, TabPanel, Heading, Text, Divider, Metric, Tag, Callout, Notice, Table, LineChartC, BarChartC, PieChartC, SparklineC, ProgressC, HeatmapC, Btn, ...formComponents],
   componentGroups: [
     { name: 'Layout', components: ['Stack', 'Grid', 'Panel', 'Tabs', 'TabPanel', 'Divider'], notes: ['Grid(children, columns) for a row of cards; Tabs([TabPanel("A", [..]), TabPanel("B", [..])]) to split a big dashboard.'] },
     { name: 'Text', components: ['Heading', 'Text', 'Callout', 'Notice', 'Tag'], notes: ['Every colour argument takes ANY CSS colour; use colour to carry meaning (status, severity, brand), not decoration.'] },
     { name: 'Figures and charts', components: ['Metric', 'Sparkline', 'Progress', 'LineChart', 'BarChart', 'PieChart', 'Heatmap', 'Table'], notes: ['Prefer a chart over a table when the question is "how does it develop / how is it split"; keep a table for exact values.'] },
-    { name: 'Actions', components: ['Btn'] }
+    ...formGroups
   ],
   actions: [StartChat]
 });

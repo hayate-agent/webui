@@ -34,7 +34,7 @@ await copyFile('dashboard/public/app-sandbox.html', 'dist/public/app-sandbox.htm
 await copyFile('dashboard/public/index.html', 'dist/public/index.html');
 await copyFile('dashboard/public/speech-request.js', 'dist/public/speech-request.js');
 await build({ entryPoints: ['dashboard/public/startup-request.js'], bundle: true, format: 'esm', minify: true, outfile: 'dist/public/startup-request.js' });
-for (const icon of ['favicon.svg', 'favicon.ico', 'apple-touch-icon.png', 'icon-192.png', 'icon-512.png', 'manifest.webmanifest']) await copyFile('dashboard/public/' + icon, 'dist/public/' + icon);
+for (const icon of ['favicon.svg', 'favicon.ico', 'apple-touch-icon.png', 'icon-192.png', 'icon-512.png', 'icon-maskable-192.png', 'icon-maskable-512.png', 'manifest.webmanifest', 'sw.js']) await copyFile('dashboard/public/' + icon, 'dist/public/' + icon);
 // The running version is read back from the served bundle, never from a manifest:
 // `<package version>+<short revision>`, identical for full/shallow/git-less builds.
 await writeFile('dist/public/build-info.json', JSON.stringify(webuiVersion({ git: (...args) => execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 }).trim(), pkg: JSON.parse(await readFile('package.json', 'utf8')), env: process.env, archived: await readFile('scripts/revision.txt', 'utf8').catch(() => '') })) + '\n');

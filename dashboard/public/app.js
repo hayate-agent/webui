@@ -14,6 +14,8 @@ import { styleAuthDialogs } from './auth-style.js';
 import { mountPi } from './pi-client.js';
 import { setupMobileNavigation } from './mobile-nav.js';
 import { createViewportFit } from './viewport-fit.js';
+import { sendsOnEnter, labelEnterKey } from './enter-to-send.js';
+import { registerServiceWorker, syncThemeColor } from './pwa.js';
 import { preferences, applyToPage } from './preferences.js';
 import { openAppearance } from './appearance.js';
 import { createVersionWatch } from './version-watch.js';
@@ -21,6 +23,7 @@ import { installSpeechInput } from './speech-input.js';
 import { openSpeechSettings } from './speech-settings.js';
 // The keyboard must never cover the composer (see viewport-fit.js).
 createViewportFit();
+registerServiceWorker(); syncThemeColor();
 
 mountShell();
 mountTooltips();
@@ -45,9 +48,14 @@ async function request(url, body, method = body === undefined ? 'GET' : 'POST') 
   const response = await fetch(url, method === 'GET' ? {} : {
     method, headers: { 'Content-Type': 'application/json', 'X-Hayate-WebUI': '1' }, body: JSON.stringify(body),
   });
-  const result = await response.json();
   if (response.status === 401) { await authenticate(); location.reload(); throw Error('Session expired; request was not automatically retried.'); }
-  if (!response.ok) throw Error(result.error || `HTTP ${response.status}`);
+  let result;
+  try { result = await response.json(); }
+  catch {
+    const action = method === 'GET' ? '' : ' The operation was not automatically retried.';
+    throw Object.assign(Error(`The gateway returned an invalid response (HTTP ${response.status}).${action}`), { status: response.status });
+  }
+  if (!response.ok) throw Object.assign(Error(result?.error || `HTTP ${response.status}`), { status: response.status });
   return result;
 }
 function guarded(fn) { return (...args) => Promise.resolve().then(() => fn(...args)).catch(error => notice(error.message)); }
@@ -248,8 +256,9 @@ $('new').onclick = guarded(newChat);
 $('search').oninput = renderList;
 $('composer').onsubmit = event => { event.preventDefault(); guarded(send)(); };
 $('input').addEventListener('keydown', event => {
-  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); guarded(send)(); }
+  if (sendsOnEnter(event)) { event.preventDefault(); guarded(send)(); }
 });
+labelEnterKey($('input'));
 $('stop').onclick = guarded(() => send('/stop', false));
 $('help').onclick = guarded(() => send('/help', false));
 view.addEventListener('scroll', () => {
@@ -289,9 +298,9 @@ async function init() {
   // Central PI hosts are normal workspace conversations. Do not mount a
   // second modal/side-panel client for the same authenticated remote host.
   setInterval(() => { if (!document.hidden) void checkIdentity().catch(() => {}); }, 10000);
-  await preferences.load();
+  const [, state] = await Promise.all([preferences.load(), request('/api/state')]);
   try { for (const [id, attempt] of JSON.parse(sessionStorage.getItem('hayate.webui.pending') ?? '[]')) { pending.set(id, attempt); drafts.set(id, attempt.text); } } catch { /* Ignore damaged browser preferences. */ }
-  const state = await request('/api/state'); list = state.chats;
+  list = state.chats;
   // Reachable on every path (legacy or workspace): the drawer is the only conversation list on mobile.
   setupMobileNavigation([document.querySelector('main > header')]);
   if (state.backends?.workspaces === 1 && await mountWorkspace({ request, notice, markdown })) return;

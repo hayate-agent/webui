@@ -46,7 +46,7 @@ try {
  const page = await browser.newPage(); const errors = []; page.on('pageerror', error => errors.push(error.message));
  await page.goto(origin);
  await page.getByRole('button', { name: 'New chat with PI Test', exact: true }).click();
- await page.getByText('a/one · low', { exact: true }).waitFor();
+ await page.getByText('a/one · low', { exact: true }).and(page.locator(':not(#app-tooltip)')).waitFor();
  const input = page.getByLabel('Next project step');
  await input.pressSequentially('a single new chat', { delay: 10 });
  assert.equal(await input.inputValue(), 'a single new chat');

@@ -26,8 +26,11 @@ export const hasActions = message => Boolean(message?.id) && message.role !== 't
 /** A message of the conversation (not a placeholder: live text, pending receipt) can be copied when it says something; tool output too. */
 export const copyable = message => Boolean(message?.id) && !message.live && !message.pendingReceipt && !String(message.id).startsWith('live-') && !String(message.id).startsWith('pending:') && quotedText(message) !== '';
 
-/** The actions one message shows: everything on conversation messages, Copy alone on tool output, nothing on placeholders. */
-export const shownActions = (actions, message) => hasActions(message) ? actions.filter(name => (name !== 'copy' || copyable(message)) && (name !== 'react' || message.role === 'assistant')) : copyable(message) && actions.includes('copy') ? ['copy'] : [];
+/** A timestamped assistant preview can be quoted or copied, but has no durable ID to mutate. */
+export const shownActions = (actions, message) => {
+  if (message?.live && message.role === 'assistant' && message.at && quotedText(message)) return actions.filter(name => name === 'reply' || name === 'copy');
+  return hasActions(message) ? actions.filter(name => (name !== 'copy' || copyable(message)) && (name !== 'react' || message.role === 'assistant')) : copyable(message) && actions.includes('copy') ? ['copy'] : [];
+};
 
 /** What a message says: its text, or (a thinking-only message) its thinking. */
 export const quotedText = message => String(message?.text?.trim() ? message.text : message?.thinking ?? '').trim();

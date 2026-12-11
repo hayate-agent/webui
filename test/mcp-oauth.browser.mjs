@@ -19,7 +19,9 @@ const backend = createServer(async (req, res) => {
     const { capability, input } = JSON.parse(raw);
     if (input.action === 'list') return out(capability === 'projects' ? { projects: [] } : { features: ['mcp-oauth-v1'], streams: [] });
     if (input.action === 'mcp-oauth') {
-      if (input.operation === 'list') return out({ servers: [{ name: 'notion' }] });
+      if (input.operation === 'list') return out({ servers: [{ name: 'notion' }, { name: 'external' }, { name: 'hermes' }], accountSetup: true });
+      if (input.operation === 'account-setup') return out({ url: input.server === 'notion' ? 'https://example.test/hayate-oauth/account'
+        : input.server === 'hermes' ? `https://example.test/hayate-oauth/account?ticket=${'b'.repeat(43)}` : 'javascript:alert(1)' });
       if (input.operation === 'start') return out({ id: 'test-login', status: 'starting' });
       if (input.operation === 'submit') { assert.match(input.redirectUrl, /^http:\/\/127\.0\.0\.1/); submitted = true; return out({ status: 'submitted' }); }
       if (input.operation === 'status') return out(!submitted ? { status: 'waiting', url: 'https://example.test/authorize' } : { status: ++checks < 2 ? 'waiting' : 'complete' });
@@ -39,6 +41,16 @@ try {
   await group.getByRole('button', { name: /for agent Odo/ }).click();
   await page.getByRole('menuitem', { name: 'MCP sign-in…' }).click();
   const dialog = page.getByRole('dialog', { name: 'MCP sign-in · Odo' });
+  await dialog.getByRole('button', { name: 'Set up account · external' }).click();
+  await dialog.getByText('Account setup is unavailable', { exact: false }).waitFor();
+  await dialog.getByRole('button', { name: 'Set up account · notion' }).click();
+  const setupLink = dialog.getByRole('link', { name: 'Open gateway account setup' });
+  await setupLink.waitFor();
+  assert.equal(await setupLink.getAttribute('href'), 'https://example.test/hayate-oauth/account');
+  await dialog.getByRole('button', { name: 'Set up account · hermes' }).click();
+  await dialog.getByText('Open the one-time setup link', { exact: false }).waitFor();
+  assert.equal(await setupLink.getAttribute('href'), `https://example.test/hayate-oauth/account?ticket=${'b'.repeat(43)}`);
+  assert.equal(await setupLink.getAttribute('rel'), 'noopener noreferrer');
   await dialog.getByRole('button', { name: 'Sign in · notion' }).click();
   await dialog.getByRole('link', { name: 'Open authorization page' }).waitFor();
   const layout = await dialog.locator('.mcp-oauth-content').evaluate(el => ({ display: getComputedStyle(el).display, gap: parseFloat(getComputedStyle(el).rowGap), width: el.querySelector('input').getBoundingClientRect().width }));

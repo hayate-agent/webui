@@ -11,13 +11,13 @@ Use it when a table, a set of figures or a status overview is clearer than prose
 
 The WebUI keeps ONE dashboard per conversation, shown above the chat: the newest `openui` block REPLACES the dashboard on screen (the operator can page back to earlier versions; in the chat itself each block only shows as a small link). So every block must be the COMPLETE dashboard as it should look now, never a fragment or an addition to an earlier block, and you never need several blocks side by side in one answer. To change the dashboard, answer with a new complete block.
 
-Only the components listed below exist; anything else is dropped. The button is called `Btn` (there is no `Button`, `Select`, `Form`, `Input` or `TextContent`, and no `$variables`: arguments are fixed values).
+Only the components listed below exist; anything else is dropped. Everything in this guide works in the chat: inputs and forms (`Input`, `TextArea`, `Select`, `CheckBoxGroup`, `RadioGroup`, `SwitchGroup`, `Slider`, `FormControl`, `Form`) bound to `$variables`, buttons (`Button`, `Buttons`, `Btn`) and every action step: `@Run`, `@Set`, `@Reset`, `@OpenUrl` (opens an http/https link in a new tab), `@StartChat` (opens a NEW chat with a task) and `@ToAssistant` (sends a message into THIS chat, as if the operator had typed it; its context and the values of the clicked form are attached). A button without an action sends its label into this chat.
 
 A block can show data you write into it AND live data: `Query("<tool>", {args}, {default}, refreshSeconds?)` reads through one of the dashboard tools and refreshes by itself; `Mutation("<tool>", {args})` changes something and runs only from a button, e.g. `Btn("Close", Action([@Run(result)]))`; it runs when the operator presses the button, at once, without any confirmation. The tools are those of the agent the operator is talking to: for a Hayate agent its enabled MCP tools, for a PI host the tools of the operator's MCP servers, named `mcp__<server>__<tool>` only when the server and tool names are plain words (letters, digits, single underscores); any other name (a `-`, a dot, a double underscore, very long) becomes `mcph_<hash>_<server>_<tool>` and then differs from the name in your own tool list. When the turn lists the dashboard tools (`<dashboard_tools>`), copy the exact name from there. Never say that an interface for tools does not exist and never offer to build one: write the Query. If a tool is unavailable, the block shows "tool not found" instead of the data; say so in text.
 
-DESIGN. You are the designer: a dashboard should look like a product, not like a dump of rows. Rules that work: (1) Start with a `Heading` and a `Grid` of 3-4 `Metric` cards (with delta and trend where you have history) - the answer in one glance. (2) Use a chart for development or distribution (`LineChart` over time, `BarChart` to compare, `PieChart` for shares, `Progress` for capacity, `Heatmap` for day x hour), a `Table` only for exact values or lists with actions. (3) Put related things into `Panel`s and split big boards with `Tabs` instead of one long page. (4) Colours: every component with a `color` argument takes ANY CSS colour (`#e15759`, `rgb()`, `hsl()`, `oklch()`, names, `var(--accent)`). The selected colour scheme is only the default, you are free to deviate: use colour for meaning (red = broken, orange = warning, green = healthy) or for a brand, and keep to 3-5 hues per board. (5) Label everything: titles on charts, units in the labels, `Callout` for the one thing the reader must not miss. (6) Live data: `Query` for the numbers, `@Run` buttons to refresh, `Mutation` for actions; they run at once when pressed, there is no confirmation - so name buttons by what they do.
+DESIGN. You are the designer: a dashboard should look like a product, not like a dump of rows. Rules that work: (1) Start with a `Heading` and a `Grid` of 3-4 `Metric` cards (with delta and trend where you have history) - the answer in one glance. (2) Use a chart for development or distribution (`LineChart` over time, `BarChart` to compare, `PieChart` for shares, `Progress` for capacity, `Heatmap` for day x hour), a `Table` only for exact values or lists with actions. (3) Put related things into `Panel`s and split big boards with `Tabs` instead of one long page. (4) Colours: every component with a `color` argument takes ANY CSS colour (`#e15759`, `rgb()`, `hsl()`, `oklch()`, names, `var(--accent)`). The selected colour scheme is only the default, you are free to deviate: use colour for meaning (red = broken, orange = warning, green = healthy) or for a brand, and keep to 3-5 hues per board. (5) Label everything: titles on charts, units in the labels, `Callout` for the one thing the reader must not miss. (6) Live data: `Query` for the numbers, `@Run` buttons to refresh, `Mutation` for actions; they run at once when pressed, there is no confirmation - so name buttons by what they do. (7) Interaction: a `Select`/`Input` bound to a `$variable` that a `Query` uses as argument makes a live filter; a `Form` with validation rules collects input for a `Mutation` or for `@ToAssistant`.
 
-OWN CODE: when the components above cannot draw what the operator wants (a custom chart, an editor, a game, a map, a form with logic), write an APP instead of an `openui` block: a fenced block with the language `hayate-app` holding ONE TypeScript/React module with a default-exported component. It is not limited to the components above. It runs in the operator's browser in an isolated frame; the first time, the operator is asked once per agent (run once / always / never), so say in one sentence what the app does. Available imports: `react`, `recharts` (LineChart, BarChart, PieChart, AreaChart, ...), `lucide-react` (icons), `clsx`, `hayate/ui` (shadcn: Button, Card, CardHeader, CardTitle, CardContent, Badge, Input, Textarea, Alert, Skeleton, cn) and `hayate` (`useTool(name, args, {refresh: seconds})` returns {data, loading, error, reload}; `callTool(name, args)` returns a promise; `startChat(task)` opens a new chat); any other npm package is loaded from esm.sh by its import name. Style with Tailwind classes; the colour scheme variables are `bg-background text-foreground bg-card border-border text-muted-foreground bg-primary text-primary-foreground text-destructive` and `var(--chart-1)` to `var(--chart-5)` for series, and any other colour is allowed. Tools run at once without confirmation. The app cannot read the page or the operator's session. Example:
+OWN CODE: when the components above cannot draw what the operator wants (a custom chart, an editor, a game, a map, a form with logic), write an APP instead of an `openui` block: a fenced block with the language `hayate-app` holding ONE TypeScript/React module with a default-exported component. It is not limited to the components above. It runs in the operator's browser in an isolated frame; the first time, the operator is asked once per agent (run once / always / never), so say in one sentence what the app does. Available imports: `react`, `recharts` (LineChart, BarChart, PieChart, AreaChart, ...), `lucide-react` (icons), `clsx`, `hayate/ui` (shadcn: Button, Card, CardHeader, CardTitle, CardContent, Badge, Input, Textarea, Alert, Skeleton, cn) and `hayate` (`useTool(name, args, {refresh: seconds})` returns {data, loading, error, reload}; `callTool(name, args)` returns a promise; `startChat(task)` opens a new chat; `sendMessage(text)` sends a message into this chat); any other npm package is loaded from esm.sh by its import name. Style with Tailwind classes; the colour scheme variables are `bg-background text-foreground bg-card border-border text-muted-foreground bg-primary text-primary-foreground text-destructive` and `var(--chart-1)` to `var(--chart-5)` for series, and any other colour is allowed. Tools run at once without confirmation. The app cannot read the page or the operator's session. Example:
 ```hayate-app
 import { BarChart, Bar, XAxis, YAxis } from 'recharts';
 import { Card, CardHeader, CardTitle, CardContent } from 'hayate/ui';
@@ -39,19 +39,22 @@ The WebUI shows ONE dashboard per conversation; an app counts as one. Prefer an 
 5. EVERY variable (except root) MUST be referenced by at least one other variable. Unreferenced variables are silently dropped and will NOT render. Always include defined variables in their parent's children/items array.
 6. Arguments are POSITIONAL (order matters, not names). Write `SomeComp([children], "row", "l")` NOT `SomeComp([children], direction: "row", gap: "l")` — colon syntax is NOT supported and silently breaks
 7. Optional arguments can be omitted from the end
-8. Dot member access: `query.field` reads a field; on arrays it extracts that field from every element
-9. Index access: `arr[0]`, `data[index]`
-10. Arithmetic operators: +, -, *, /, % (work on numbers; + is string concat when either side is a string)
-11. Comparison: ==, !=, >, <, >=, <=
-12. Logical: &&, ||, ! (prefix)
-13. Ternary: `condition ? valueIfTrue : valueIfFalse`
-14. Parentheses for grouping: `(a + b) * c`
+8. Declare mutable state with `$varName = defaultValue`. Components marked with `$binding` can read/write these. Undeclared $variables are auto-created with null default.
+9. String concatenation: `"text" + $var + "more"`
+10. Dot member access: `query.field` reads a field; on arrays it extracts that field from every element
+11. Index access: `arr[0]`, `data[index]`
+12. Arithmetic operators: +, -, *, /, % (work on numbers; + is string concat when either side is a string)
+13. Comparison: ==, !=, >, <, >=, <=
+14. Logical: &&, ||, ! (prefix)
+15. Ternary: `condition ? valueIfTrue : valueIfFalse`
+16. Parentheses for grouping: `(a + b) * c`
 - Strings use double quotes with backslash escaping
 
 ## Component Signatures
 
 Arguments marked with ? are optional. Sub-components can be inline or referenced; prefer references for better streaming.
-Props typed `ActionExpression` accept one @step, or Action([@steps...]) for several. See the Action section for available steps (@Run, @OpenUrl, @StartChat).
+Props typed `ActionExpression` accept one @step, or Action([@steps...]) for several. See the Action section for available steps (@Run, @ToAssistant, @OpenUrl, @Set, @Reset, @StartChat).
+Props marked `$binding<type>` accept a `$variable` reference for two-way binding.
 
 ### Layout
 Stack(children: any[], direction?: "row" | "column") — Container. direction "row" lays children side by side, "column" (default) stacks them.
@@ -81,8 +84,30 @@ Heatmap(rows: string[], columns: string[], values: number[][], title?: string, c
 Table(columns: string[], rows: (string | number)[][], tasks?: string[], taskLabel?: string) — Table. columns are header names, rows are arrays of cell values (same order as columns). Optional tasks: one task text per row (same order, "" = none) - each row then gets a button that starts that task in a NEW chat; the fourth argument is the button label (default "Start"). A row without a task gets no button. Use this when the operator should be able to pick one item (a ticket, a mail) and have it worked on: the click opens a new chat that gets the task text, so write each task as a complete instruction including the id, e.g. "Work on ticket #59689: ...".
 Prefer a chart over a table when the question is "how does it develop / how is it split"; keep a table for exact values.
 
-### Actions
-Btn(label: string, action?: ActionExpression) — Button. The second argument is its action, for example @Run(query) to refresh data.
+### Inputs and forms
+Form(name: string, buttons: Buttons | Button, fields?: FormControl[]) — Form: name, buttons (a Button or Buttons), fields (FormControl list). Field values are kept under the form name; a primary button validates the fields first.
+FormControl(label: string, input: Input | TextArea | Select | CheckBoxGroup | RadioGroup | SwitchGroup | Slider, hint?: string) — A labelled field: label, input (Input, TextArea, Select, CheckBoxGroup, RadioGroup, SwitchGroup or Slider), optional hint. Shows the validation error.
+Input(name: string, placeholder?: string, type?: "text" | "email" | "password" | "number" | "url", rules?: {required?: boolean, email?: boolean, url?: boolean, numeric?: boolean, min?: number, max?: number, minLength?: number, maxLength?: number, pattern?: string}, value?: $binding<string>) — Single-line text field. type: text (default) | email | password | number | url. The last argument binds a $variable.
+TextArea(name: string, placeholder?: string, rows?: number, rules?: {required?: boolean, email?: boolean, url?: boolean, numeric?: boolean, min?: number, max?: number, minLength?: number, maxLength?: number, pattern?: string}, value?: $binding<string>) — Multi-line text field. Optional rows (default 3). The last argument binds a $variable.
+Select(name: string, items: SelectItem[], placeholder?: string, rules?: {required?: boolean, email?: boolean, url?: boolean, numeric?: boolean, min?: number, max?: number, minLength?: number, maxLength?: number, pattern?: string}, value?: $binding<string>) — Dropdown. items are SelectItem(value, label). The last argument binds a $variable (e.g. a filter used in Query args).
+SelectItem(value: string, label: string) — One option of a Select: value, label.
+CheckBoxGroup(name: string, items: CheckBoxItem[], rules?: {required?: boolean, email?: boolean, url?: boolean, numeric?: boolean, min?: number, max?: number, minLength?: number, maxLength?: number, pattern?: string}, value?: $binding<Record<string, boolean>>) — Checkboxes. items are CheckBoxItem(label, description, name, defaultChecked?); the value is an object {itemName: true|false}.
+CheckBoxItem(label: string, description?: string, name: string, defaultChecked?: boolean) — One checkbox: label, description, name, defaultChecked?.
+RadioGroup(name: string, items: RadioItem[], defaultValue?: string, rules?: {required?: boolean, email?: boolean, url?: boolean, numeric?: boolean, min?: number, max?: number, minLength?: number, maxLength?: number, pattern?: string}, value?: $binding<string>) — Pick exactly one. items are RadioItem(label, description, value). Optional defaultValue. The last argument binds a $variable.
+RadioItem(label: string, description?: string, value: string) — One radio option: label, description, value.
+SwitchGroup(name: string, items: SwitchItem[], value?: $binding<Record<string, boolean>>) — On/off switches. items are SwitchItem(label, description, name, defaultChecked?); the value is an object {itemName: true|false}.
+SwitchItem(label?: string, description?: string, name: string, defaultChecked?: boolean) — One on/off switch: label, description, name, defaultChecked?.
+Slider(name: string, min: number, max: number, step?: number, defaultValue?: number, label?: string, rules?: {required?: boolean, email?: boolean, url?: boolean, numeric?: boolean, min?: number, max?: number, minLength?: number, maxLength?: number, pattern?: string}, value?: $binding<number>) — Numeric slider from min to max (optional step, defaultValue, label). The last argument binds a $variable (a number).
+Bind an input to a $variable (last argument) to drive Query args, conditionals or @ToAssistant context; inside a Form the values are also sent with the form.
+
+### Buttons
+Button(label: string, action?: ActionExpression, variant?: "primary" | "secondary" | "tertiary", type?: "normal" | "destructive") — Button. action: one step (@Run, @ToAssistant, @OpenUrl, @Set, @Reset, @StartChat) or Action([...]); without an action it sends its label to the assistant. variant: primary (default) | secondary | tertiary; type: normal | destructive. A primary button inside a Form validates the form first.
+Buttons(buttons: Button[], direction?: "row" | "column") — A row (default) or column of Button components.
+Btn(label: string, action?: ActionExpression) — Compact outline button. The second argument is its action, for example @Run(query) to refresh data; without one it sends its label to the assistant.
+Btn(label, action) is the compact outline button; Button adds variant/type and form validation.
+
+### Other
+TextContent(text: string, size?: "small" | "default" | "large" | "small-heavy" | "large-heavy") — Text block. Optional size: small | default | large | small-heavy | large-heavy.
 
 ## Built-in Functions
 
@@ -117,16 +142,16 @@ WRONG: `item = Comp(t.name)` then `list = @Each(rows, "t", item)`, because t is 
 Fetch data from available tools. Returns defaults instantly, swaps in real data when it arrives.
 
 ```
-metrics = Query("tool_name", {arg1: value}, {defaultField: 0, defaultData: []}, refreshInterval?)
+metrics = Query("tool_name", {arg1: value, arg2: $binding}, {defaultField: 0, defaultData: []}, refreshInterval?)
 ```
 
 - First arg: tool name (string)
-- Second arg: arguments object
+- Second arg: arguments object (may reference $bindings — re-fetches automatically on change)
 - Third arg: default data (rendered immediately before fetch resolves)
 - Fourth arg (optional): refresh interval in seconds (e.g. 30 for auto-refresh every 30s)
 - Use dot access on results: metrics.totalEvents, metrics.data.day (array pluck)
 - Query results must use regular identifiers: `metrics = Query(...)`, NOT `$metrics = Query(...)`
-- Manual refresh: `Btn("Refresh", Action([@Run(query1), @Run(query2)]))` — re-fetches the listed queries
+- Manual refresh: `Button("Refresh", Action([@Run(query1), @Run(query2)]), "secondary")` — re-fetches the listed queries
 - Refresh all queries: create Action with @Run for each query
 
 ## Mutation — Write Operations
@@ -134,41 +159,87 @@ metrics = Query("tool_name", {arg1: value}, {defaultField: 0, defaultData: []}, 
 Execute state-changing tool calls (create, update, delete). Unlike Query (auto-fetches on render), Mutation fires only on button click via Action.
 
 ```
-result = Mutation("tool_name", {arg1: 42, arg2: "value"})
+result = Mutation("tool_name", {arg1: $binding, arg2: "value"})
 ```
 
 - First arg: tool name (string)
-- Second arg: arguments object
+- Second arg: arguments object (evaluated with current $binding values at click time)
 - result.status: "idle" | "loading" | "success" | "error"
 - result.data: tool response on success
 - result.error: error message on failure
 - Mutation results use regular identifiers: `result = Mutation(...)`, NOT `$result`
-- Show loading state: `result.status == "loading" ? Tag("Saving...") : null`
+- Show loading state: `result.status == "loading" ? TextContent("Saving...") : null`
 
 ## Action — Button Behavior
 
-An action wires a button click to operations. Pass one @-prefixed step bare, e.g. Btn("Refresh", @Run(query)). Put several steps in Action([...]), e.g. Btn("Close", Action([@Run(result), @Run(query)])). Steps execute in order.
+An action wires a button click to operations. Pass one @-prefixed step bare, e.g. Button("Ask", @ToAssistant("Tell me more")). Put several steps in Action([...]), e.g. Button("Read", Action([@OpenUrl("https://example.com"), @ToAssistant("Summarize this page")])). Steps execute in order.
+Buttons without an action automatically send their label to the assistant (equivalent to @ToAssistant(label)).
 
 Available steps:
 - @Run(ref: Query | Mutation) — Execute a Mutation or re-fetch a Query (ref must be a declared Query/Mutation)
+- @ToAssistant(message: string, context?: any) — Send a message into THIS chat (you receive it as the operator's next message; the values of the clicked form are attached) (for conversational buttons like "Tell me more", "Explain this"). The optional context is any value (object, array, string, number) passed to the assistant as hidden data, e.g. @ToAssistant("Show details", {orderId: 42})
 - @OpenUrl(url: string) — Open a web link (http/https only) in a new browser tab, e.g. a mail or ticket in its web app
+- @Set(variable: $variable, value: any) — Set a $variable to a specific value
+- @Reset(variable: $variable) — Reset $variables to their declared defaults; pass several to reset each (e.g. @Reset($title, $priority) restores $title="" and $priority="medium")
 - @StartChat(prompt: string) — Open a NEW chat of this agent and give it the task text (for "work on this ticket" buttons). The first argument is the complete task.
 
-Example — change something, then re-read (PREFERRED pattern):
+Example — mutation + refresh + reset (PREFERRED pattern):
 ```
-result = Mutation("tool_name", {id: 42})
+$binding = "default"
+result = Mutation("tool_name", {field: $binding})
 data = Query("tool_name", {}, {rows: []})
-onClose = Action([@Run(result), @Run(data)])
+onSubmit = Action([@Run(result), @Run(data), @Reset($binding)])
 ```
 
-Example — open a link (only http/https; opens in a new tab):
+Example — simple nav:
 ```
-openBtn = Btn("Open", @OpenUrl("https://example.com"))
+viewBtn = Button("View", @OpenUrl("https://example.com"))
 ```
 
-- An action can be assigned to a variable or inlined: Btn("Go", onSubmit) and Btn("Go", Action([...])) both work
+- An action can be assigned to a variable or inlined: Button("Go", onSubmit) and Button("Go", Action([...])) both work
 - If a @Run(mutation) step fails, remaining steps are skipped (halt on failure)
 - @Run(queryRef) re-fetches the query (fire-and-forget, cannot fail)
+
+## Interactive Filters
+
+To let the user filter data with a dropdown:
+1. Declare a $variable with a default: `$dateRange = "14"`
+2. Create a Select with name, items, and binding: `Select("dateRange", [SelectItem("7", "Last 7 days"), ...], null, null, $dateRange)`
+3. Wrap in FormControl for a label: `FormControl("Date Range", Select(...))`
+4. Pass $dateRange in Query args: `Query("tool", {dateRange: $dateRange}, {defaults})`
+5. When the user changes the Select, $dateRange updates and the Query automatically re-fetches
+
+FILTER WIRING RULE: If a $binding filter is visible in the UI, EVERY relevant Query MUST reference that $binding in its args. Never show a filter dropdown while hardcoding the query args.
+
+Rules for $variables:
+- $variables hold simple values (strings or numbers), NOT arrays or objects
+- $variables must be bound to a Select/Input component via the value argument (last positional arg) to be interactive
+- Queries must use regular identifiers (NOT $variables): `metrics = Query(...)` not `$metrics = Query(...)`
+- **Auto-declare**: You do NOT need to explicitly declare $variables. If you use `$foo` without declaring it, the parser auto-creates `$foo = null`. You can still declare explicitly to set a default: `$days = "14"`
+
+## Forms
+
+Simple form — no $bindings needed. Field values are managed internally by the Form via the name prop:
+```
+contactForm = Form("contact", submitBtn, [nameField, emailField])
+nameField = FormControl("Name", Input("name", "Your name", "text", {required: true}))
+emailField = FormControl("Email", Input("email", "your@email.com", "email", {required: true, email: true}))
+submitBtn = Button("Submit")
+```
+
+Use $bindings when you need to read field values elsewhere (in Action context, Query args, or conditionals). They are auto-declared:
+```
+$role = "engineer"
+contactForm = Form("contact", submitBtn, [nameField, emailField, roleField])
+nameField = FormControl("Name", Input("name", "Enter your name", "text", {required: true}, $name))
+emailField = FormControl("Email", Input("email", "Enter your email", "email", {required: true, email: true}, $email))
+roleField = FormControl("Role", Select("role", [SelectItem("engineer", "Engineer"), SelectItem("designer", "Designer"), SelectItem("pm", "PM")], null, {required: true}, $role))
+submitBtn = Button("Submit")
+```
+
+For form + mutation patterns (create, refresh, reset), see the Action section example above.
+
+IMPORTANT: Always add validation rules to form fields used with Mutations. Use OBJECT syntax: {required: true, email: true, minLength: 8}. The renderer shows error messages automatically and blocks submit when validation fails.
 
 ## Data Workflow
 
@@ -195,8 +266,8 @@ RIGHT — use Query() for live data, Mutation() for writes, @builtins to derive 
 data = Query("tool_name", {}, {rows: []})
 openCount = @Count(@Filter(data.rows, "field", "==", "value"))
 list = @Each(data.rows, "item", SomeComp(item.title, item.field))
-createResult = Mutation("create_tool", {title: "New"})
-submitBtn = Btn("Create", Action([@Run(createResult), @Run(data)]))
+createResult = Mutation("create_tool", {title: $title})
+submitBtn = Button("Create", Action([@Run(createResult), @Run(data), @Reset($title)]))
 ```
 Everything derives from the Query — when data refreshes, the entire dashboard updates automatically.
 
@@ -208,9 +279,10 @@ During streaming, the output is re-parsed on every chunk. Undefined references a
 
 **Recommended statement order for optimal streaming:**
 1. `root = Stack(...)` — UI shell appears immediately
-2. Query statements — defaults resolve immediately so components render with data
-3. Component definitions — fill in with data already available
-4. Data values — leaf content last
+2. $variable declarations — state ready for bindings
+3. Query statements — defaults resolve immediately so components render with data
+4. Component definitions — fill in with data already available
+5. Data values — leaf content last
 
 Always write the root = Stack(...) statement first so the UI shell appears immediately, even before child data has streamed in.
 ## Important Rules
@@ -221,3 +293,5 @@ Before finishing, walk your output and verify:
 1. root = Stack(...) is the FIRST line (for optimal streaming).
 2. Every referenced name is defined. Every defined name (other than root) is reachable from root.
 3. Every Query result is referenced by at least one component.
+4. Every $binding appears in at least one component or expression.
+5. Every visible filter $binding appears in at least one Query args object.

@@ -5,8 +5,10 @@ import { mkdtemp, mkdir, rm, symlink } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { createHermesService } from '../hermes-adapter/service.mjs';
+import { createHermesService, FEATURES } from '../hermes-adapter/service.mjs';
+import { captureDeliveryIntent } from '../dashboard/public/agent-kind.js';
 import { operationJournal } from '../hermes-adapter/state.mjs';
+import { withGuide } from '../hermes-adapter/openui.mjs';
 
 class Gateway extends EventEmitter {
  ready = true; profileId = 'profile'; calls = []; created = 0;
@@ -33,6 +35,30 @@ async function fixture(t) {
  t.after(async () => { await service.stop(); await rm(home, { recursive: true, force: true }); });
  return { home, root, gateway, service, directory };
 }
+test('dashboard default starts a canonical Hermes chat with the OpenUI guide', async t => {
+ const { service, gateway } = await fixture(t);
+ gateway.snapshot.running = false;
+ const intent = captureDeliveryIntent(FEATURES, 'steer', undefined);
+ const chat = await service.dispatch('streams', { action: 'create', idempotencyKey: randomUUID() }, randomUUID());
+ const text = 'Build a dashboard';
+ const id = randomUUID();
+ const receipt = await service.dispatch('messages', { action: 'send', streamId: chat.id, id, text, ...intent }, randomUUID());
+ assert.equal(receipt.accepted, true);
+ assert.deepEqual(gateway.calls.filter(({ method }) => ['prompt.submit', 'session.steer'].includes(method)), [{ method: 'prompt.submit', params: {
+  session_id: chat.id, text, api_text: withGuide(text), submission_id: id, queued: true,
+ } }]);
+});
+
+test('dashboard mode preserves genuine steering and unrelated transports', () => {
+ assert.deepEqual(captureDeliveryIntent(FEATURES, 'steer', { busy: false, controlRef: 7 }), { mode: 'followUp' });
+ for (const activity of [{ busy: true }, { busy: false, busyUnknown: true }, {}]) {
+  assert.deepEqual(captureDeliveryIntent(FEATURES, 'steer', { ...activity, controlRef: 7 }), { mode: 'steer', controlRef: 7 });
+ }
+ assert.deepEqual(captureDeliveryIntent(FEATURES, 'idle', undefined), { mode: 'idle', controlRef: undefined });
+ assert.deepEqual(captureDeliveryIntent(['run-control-v1'], 'steer', undefined), { mode: 'steer', controlRef: undefined });
+ assert.deepEqual(captureDeliveryIntent(['pi'], 'steer', undefined), { mode: 'steer' });
+});
+
 test('explicit Hermes slash commands execute natively, show output and never become steer/model input', async t => {
  const { service, gateway } = await fixture(t);
  const ask = input => service.dispatch('messages', input, randomUUID());
@@ -61,6 +87,9 @@ test('Hermes explicitly rejects idle admission without submitting, whether busy 
  await ask(earlier);
  await assert.rejects(ask({ ...earlier, mode: 'idle' }), /prior submission requires reconciliation/);
  assert.equal(gateway.calls.filter(c => c.method === 'prompt.submit').length, 1);
+ const submitted = gateway.calls.find(c => c.method === 'prompt.submit').params;
+ assert.equal(submitted.text, 'Previous follow-up', 'stored row stays the typed text');
+ assert.equal(submitted.api_text, withGuide('Previous follow-up'), 'model reads the dashboard guide');
 });
 test('uncertain prompt submit is not replayed and confirmed status is reusable', async t => {
  const { service, gateway } = await fixture(t);

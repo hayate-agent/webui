@@ -39,12 +39,24 @@ export async function createDashboard({ origin, upstream, piUpstream, host = '12
     const local = loopback(host) && loopback(publicURL.hostname);
     if (response.status !== 200 || status.authenticated !== true || (status.required !== true && !(local && status.required === false))) throw Object.assign(Error('Authentication required for speech input'), { status: 401 });
   };
+  const appName = async req => {
+    if (!req.headers.cookie) return undefined;
+    try {
+      const response = await boundedRequest(new URL('/api/preferences', backend), { ca, servername: upstreamServername ?? apiOrigin.hostname, timeout: 3000,
+        headers: { host: apiOrigin.host, cookie: req.headers.cookie }, max: 65536 });
+      if (response.status !== 200) return undefined;
+      const title = JSON.parse(response.bytes.toString()).headerTitle;
+      return typeof title === 'string' && title.length <= 60 && !/[\u0000-\u001f\u007f]/.test(title) && title.trim() ? title.trim() : undefined;
+    } catch { return undefined; }
+  };
   const sockets = new Set(), requests = new Set(); let closing = false;
   const handle = async (req, res) => {
     res.setHeader('Cache-Control', 'no-store'); res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer'); res.setHeader('X-Frame-Options', 'DENY');
-    res.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' blob:; frame-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
-    const refuse = status => { res.writeHead(status); res.end(); };
+    res.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' blob:; frame-src 'self'; manifest-src 'self'; worker-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
+    // A typed, non-empty body: Chromium on Android treats an untyped `nosniff` answer to a page load as a file and shows
+    // "Download pending" instead of an error page.
+    const refuse = status => { res.writeHead(status, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end(`${status}\n`); };
     if (closing) return refuse(503);
     if (req.headers.host !== publicURL.host) return refuse(403);
     const url = new URL(req.url, publicURL);
@@ -79,7 +91,12 @@ export async function createDashboard({ origin, upstream, piUpstream, host = '12
       // The OpenID Connect callback is the provider's cross-site top-level redirect (GET). Its state is
       // single-use and bound to the starting browser by the backend; every other cross-site request stays refused.
       const oidcCallback = req.method === 'GET' && url.pathname === '/api/auth/oidc/callback';
-      if (!oidcCallback && req.headers['sec-fetch-site'] && !['same-origin', 'none'].includes(req.headers['sec-fetch-site'])) return refuse(403);
+      // Opening the installed app from the home screen is a cross-site page load on Android: Brave 1.101 sends
+      // `Sec-Fetch-Site: cross-site`, `Sec-Fetch-Mode: navigate` and `Sec-Fetch-Dest: empty`. The static shell carries no
+      // state and cannot be framed (frame-ancestors 'none', X-Frame-Options DENY), so its page loads pass; the API stays
+      // same-origin only.
+      const shellLaunch = req.method === 'GET' && !url.pathname.startsWith('/api/') && req.headers['sec-fetch-mode'] === 'navigate';
+      if (!oidcCallback && !shellLaunch && req.headers['sec-fetch-site'] && !['same-origin', 'none'].includes(req.headers['sec-fetch-site'])) return refuse(403);
     }
     if (url.pathname.startsWith('/api/')) {
       if (!device && !['GET', 'HEAD', 'POST', 'DELETE'].includes(req.method)) return refuse(405);
@@ -141,8 +158,18 @@ export async function createDashboard({ origin, upstream, piUpstream, host = '12
       req.pipe(remote); return;
     }
     if (req.method !== 'GET') return refuse(405);
-    const file = { '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/markdown-vendor.js': ['markdown-vendor.js', 'text/javascript'], '/dashboard.js': ['dashboard.js', 'text/javascript'], '/speech-request.js': ['speech-request.js', 'text/javascript'], '/startup-request.js': ['startup-request.js', 'text/javascript'], '/style.css': ['style.css', 'text/css'], '/themes.css': ['themes.css', 'text/css'], '/workspace-polish.css': ['workspace-polish.css', 'text/css'], '/chat-output.css': ['chat-output.css', 'text/css'], '/components.css': ['components.css', 'text/css'], '/chat-surface.css': ['chat-surface.css', 'text/css'], '/mobile.css': ['mobile.css', 'text/css'], '/build-info.json': ['build-info.json', 'application/json'], '/favicon.svg': ['favicon.svg', 'image/svg+xml'], '/favicon.ico': ['favicon.ico', 'image/x-icon'], '/apple-touch-icon.png': ['apple-touch-icon.png', 'image/png'], '/icon-192.png': ['icon-192.png', 'image/png'], '/icon-512.png': ['icon-512.png', 'image/png'], '/manifest.webmanifest': ['manifest.webmanifest', 'application/manifest+json'] }[url.pathname];
+    const file = { '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/markdown-vendor.js': ['markdown-vendor.js', 'text/javascript'], '/dashboard.js': ['dashboard.js', 'text/javascript'], '/speech-request.js': ['speech-request.js', 'text/javascript'], '/startup-request.js': ['startup-request.js', 'text/javascript'], '/style.css': ['style.css', 'text/css'], '/themes.css': ['themes.css', 'text/css'], '/workspace-polish.css': ['workspace-polish.css', 'text/css'], '/chat-output.css': ['chat-output.css', 'text/css'], '/components.css': ['components.css', 'text/css'], '/chat-surface.css': ['chat-surface.css', 'text/css'], '/mobile.css': ['mobile.css', 'text/css'], '/build-info.json': ['build-info.json', 'application/json'], '/favicon.svg': ['favicon.svg', 'image/svg+xml'], '/favicon.ico': ['favicon.ico', 'image/x-icon'], '/apple-touch-icon.png': ['apple-touch-icon.png', 'image/png'], '/icon-192.png': ['icon-192.png', 'image/png'], '/icon-512.png': ['icon-512.png', 'image/png'], '/manifest.webmanifest': ['manifest.webmanifest', 'application/manifest+json'], '/icon-maskable-192.png': ['icon-maskable-192.png', 'image/png'], '/icon-maskable-512.png': ['icon-maskable-512.png', 'image/png'], '/sw.js': ['sw.js', 'text/javascript'] }[url.pathname];
     if (!file) return refuse(404);
+    if (url.pathname === '/manifest.webmanifest') {
+      // The dashboard title also names the installed app. Fetch it with the operator session; anonymous requests keep the default.
+      // Do not cache either variant: the title can change and this URL is shared by signed-in and anonymous clients.
+      try {
+        const manifest = JSON.parse(await readFile(path.join(assets, file[0]), 'utf8')); const name = await appName(req);
+        if (name) { manifest.name = name; manifest.short_name = name; }
+        res.writeHead(200, { 'Content-Type': `${file[1]}; charset=utf-8`, 'Cache-Control': 'private, no-store', Vary: 'Cookie' });
+        return res.end(JSON.stringify(manifest, null, 2));
+      } catch { return refuse(503); }
+    }
     try {
       const full = path.join(assets, file[0]); const bytes = await readFile(full); const info = await stat(full);
       const headers = { 'Content-Type': `${file[1]}; charset=utf-8`, Vary: 'Accept-Encoding' }; const encoding = bytes.length > 1024 && compressible(file[1]) ? accepted(req) : undefined;

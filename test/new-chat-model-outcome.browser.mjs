@@ -70,11 +70,11 @@ const start = async page => {
   await page.getByRole('option', { name: 'Akira Test', exact: true }).click();
 };
 const chooseB = async page => {
-  await page.getByText('a/one · low', { exact: true }).waitFor({ timeout: 8000 });
+  await page.getByText('a/one · low', { exact: true }).and(page.locator(':not(#app-tooltip)')).waitFor({ timeout: 8000 });
   await page.getByRole('button', { name: 'Choose model and effort', exact: true }).click();
   await page.getByRole('option', { name: /b\/two/ }).click();
   await page.keyboard.press('Escape');
-  await page.getByText('b/two · low', { exact: true }).waitFor();
+  await page.getByText('b/two · low', { exact: true }).and(page.locator(':not(#app-tooltip)')).waitFor();
 };
 const submit = async (page, text) => { await page.getByLabel('Next project step').fill(text); await page.getByRole('button', { name: 'Send ↑', exact: true }).click(); };
 // Settled for THIS text; handed-over chats of earlier scenarios keep their own pending (unsent) submissions on purpose.
@@ -155,7 +155,7 @@ try {
   assert.equal(applying?.modelApplying, true, 'the in-flight apply is persisted as uncertain');
   await start(page);   // full reload: the browser loses the answer
   hold(); modelMode = 'fail';   // the agent finished the apply meanwhile; any second apply would be visible as a failure
-  await page.getByText('b/two · low', { exact: true }).waitFor({ timeout: 8000 });
+  await page.getByText('b/two · low', { exact: true }).and(page.locator(':not(#app-tooltip)')).waitFor({ timeout: 8000 });
   await submit(page, 'Hallo E');
   await alert.filter({ hasText: 'did not confirm that this choice was applied' }).waitFor({ timeout: 8000 });
   assert.equal(count('send'), 0, 'no automatic send after reload');

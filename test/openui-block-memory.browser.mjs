@@ -5,7 +5,7 @@ import { chromium } from 'playwright';
 import { build } from 'esbuild';
 import assert from 'node:assert/strict';
 
-const bundle = (await build({ entryPoints: ['dashboard/public/openui-block.js'], bundle: true, write: false, format: 'iife', globalName: 'OB', platform: 'browser', external: ['/dashboard.js'] })).outputFiles[0].text;
+const bundle = (await build({ stdin: { contents: "export * from './openui-block.js'; export { withDashboardContext } from './dashboard-context.js';", resolveDir: 'dashboard/public' }, bundle: true, write: false, format: 'iife', globalName: 'OB', platform: 'browser', external: ['/dashboard.js'] })).outputFiles[0].text;
 const browser = await chromium.launch({ headless: true });
 const run = async viewport => {
  const page = await browser.newPage({ viewport }); const errors = [];
@@ -26,6 +26,32 @@ const run = async viewport => {
 };
 const shown = page => page.evaluate(() => [...document.querySelectorAll('.openui-block')].map(e => { const r = e.getBoundingClientRect(); return { visible: r.bottom > 0 && r.top < innerHeight, code: e.textContent.startsWith('CODE') }; }));
 try {
+ const discovery = await browser.newPage();
+ await discovery.setContent('<section id="failed"><pre></pre></section><section id="empty"><pre></pre></section>');
+ await discovery.addScriptTag({ content: bundle });
+ await discovery.evaluate(() => {
+  window.discoveryRequests = [];
+  for (const streamId of ['failed', 'empty']) {
+   const request = async (capability, input) => {
+    window.discoveryRequests.push([capability, input.op, input.streamId]);
+    if (streamId === 'failed') throw new Error('internal connector detail');
+    return { tools: [] };
+   };
+   OB.withDashboardContext({ agentId: 'a', streamId, request }, () => {
+    OB.mountOpenUIBlock(document.querySelector('#' + streamId + ' pre'), 'root = Stack([])', {
+     load: async () => ({ mountDashboard(host, { tools }) {
+      host.textContent = 'Dashboard rendered with ' + tools.length + ' tools';
+      return { unmount() {} };
+     } }),
+    });
+   });
+  }
+ });
+ for (const id of ['failed', 'empty']) await discovery.locator('#' + id).getByText('Dashboard rendered with 0 tools').waitFor();
+ assert.equal(await discovery.locator('#failed').getByRole('status').textContent(), 'Could not load dashboard tools. Tool-based actions are unavailable.');
+ assert.equal(await discovery.locator('#empty').getByRole('status').count(), 0);
+ assert.deepEqual(await discovery.evaluate(() => window.discoveryRequests), [['messages', 'list', 'failed'], ['messages', 'list', 'empty']]);
+ await discovery.close();
  const page = await run({ width: 800, height: 700 });
  await page.waitForFunction(() => window.__mounts >= 12); await page.waitForTimeout(500);
  assert.equal(await page.evaluate(() => window.__mounts), 12, 'only as many blocks are mounted as the limit allows (no mount just to release again)');

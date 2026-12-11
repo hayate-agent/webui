@@ -1,6 +1,7 @@
 // Detail of ONE run of the Agents panel: the full goal, state, source, last update and EVERY step with its full text, state and model.
 // The side panel shows only the head and a few steps; this view is where the operator reads everything. Display only.
 import { statusIcon, STATE_TEXT, sourceName, runModel } from './work-panel.js';
+import { stepState } from './work-order.js';
 import { renderUnresolvedActions } from './work-unresolved-actions.js';
 
 const el = (tag, className, text) => { const node = document.createElement(tag); if (className) node.className = className; if (text !== undefined) node.textContent = text; return node; };
@@ -14,8 +15,9 @@ export function renderWorkDetail(root, record, { loadStep } = {}) {
   root.replaceChildren(); root.classList.add('work-detail');
   if (!record) { root.append(el('p', 'work-detail-gone', 'This run is no longer listed by the agent.')); return; }
   root.dataset.state = record.state;
-  const state = STATE_TEXT[record.state] ?? record.state, head = el('div', 'work-detail-head');
-  head.append(iconed(record.state, state), el('span', 'work-detail-state', state), el('span', 'work-detail-source', sourceName(record.source)));
+  const state = record.jobState ?? STATE_TEXT[record.state] ?? record.state, head = el('div', 'work-detail-head');
+  const source = record.backgroundJob ? 'Background job' : record.source === 'job-run' ? 'Job run' : sourceName(record.source);
+  head.append(iconed(record.state, state), el('span', 'work-detail-state', state), el('span', 'work-detail-source', source));
   if (runModel(record)) head.append(el('span', 'work-detail-model', runModel(record)));
   if (record.updatedAt) head.append(el('span', 'work-detail-time', `updated ${stamp(record.updatedAt)}`));
   root.append(head);
@@ -25,11 +27,12 @@ export function renderWorkDetail(root, record, { loadStep } = {}) {
   root.append(el('div', 'work-detail-heading', record.tasks.length ? `Steps · ${done}/${record.tasks.length + (record.hiddenTasks || 0)} done` : 'No steps recorded'));
   const list = el('ol', 'work-detail-steps');
   for (const task of record.tasks) {
-    const row = el('li', 'work-detail-step'); row.dataset.state = task.state;
+    const state = stepState(record, task), label = STATE_TEXT[state] ?? state;
+    const row = el('li', 'work-detail-step'); row.dataset.state = state;
     const text = el('div', 'work-detail-step-text'); text.append(el('div', 'work-detail-step-label', task.label));
-    const meta = [STATE_TEXT[task.state] ?? task.state, task.model ? task.model.split('/').at(-1) : '', task.reasoning ?? ''].filter(Boolean).join(' · ');
+    const meta = [label, task.model ? task.model.split('/').at(-1) : '', task.reasoning ?? ''].filter(Boolean).join(' · ');
     text.append(el('div', 'work-detail-step-meta', meta));
-    row.append(iconed(task.state, STATE_TEXT[task.state] ?? task.state), text); list.append(row);
+    row.append(iconed(state, label), text); list.append(row);
     // A step of the agent's own turn can be opened: what it was asked and what it answered, as text (never as markup).
     if (loadStep && record.source === 'turn') {
       const open = el('button', 'work-detail-step-open', 'Show output'); open.type = 'button'; open.setAttribute('aria-expanded', 'false');

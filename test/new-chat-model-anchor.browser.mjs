@@ -70,11 +70,11 @@ const start = async page => {
   await page.getByRole('option', { name: 'Akira Test', exact: true }).click();
 };
 const chooseB = async page => {
-  await page.getByText('a/one · low', { exact: true }).waitFor({ timeout: 8000 });
+  await page.getByText('a/one · low', { exact: true }).and(page.locator(':not(#app-tooltip)')).waitFor({ timeout: 8000 });
   await page.getByRole('button', { name: 'Choose model and effort', exact: true }).click();
   await page.getByRole('option', { name: /b\/two/ }).click();
   await page.keyboard.press('Escape');
-  await page.getByText('b/two · low', { exact: true }).waitFor();
+  await page.getByText('b/two · low', { exact: true }).and(page.locator(':not(#app-tooltip)')).waitFor();
 };
 const submit = async (page, text) => { await page.getByLabel('Next project step').fill(text); await page.getByRole('button', { name: 'Send ↑', exact: true }).click(); };
 // Settled for THIS text; handed-over chats of earlier scenarios keep their own pending (unsent) submissions on purpose.
@@ -83,7 +83,7 @@ const composer = page => page.locator('.bui-composer textarea');
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 820 } });
   await start(page);
-  await page.getByText('a/one · low', { exact: true }).waitFor({ timeout: 8000 });
+  await page.getByText('a/one · low', { exact: true }).and(page.locator(':not(#app-tooltip)')).waitFor({ timeout: 8000 });
   await page.getByRole('button', { name: 'Choose model and effort', exact: true }).click();
   const pos = () => page.evaluate(() => { const r = document.querySelector('.model-picker')?.getBoundingClientRect(); const b = document.querySelector('button[aria-label="Choose model and effort"]').getBoundingClientRect(); return r ? [Math.round(r.left), Math.round(r.top), Math.round(b.left), Math.round(b.bottom)] : null; });
   const opened = await pos(); assert.ok(opened, 'picker opened');

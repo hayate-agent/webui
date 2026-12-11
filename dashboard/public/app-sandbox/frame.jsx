@@ -42,7 +42,8 @@ function useTool(name, args = {}, { refresh } = {}) {
   return { ...state, reload: run };
 }
 const startChat = task => post({ type: 'start-chat', task: String(task ?? '') });
-const hayate = { callTool, useTool, startChat, get tools() { return tools.map(tool => tool.name); } };
+const sendMessage = text => post({ type: 'send-message', text: String(text ?? '') });
+const hayate = { callTool, useTool, startChat, sendMessage, get tools() { return tools.map(tool => tool.name); } };
 const ui = { Button, Card, CardHeader, CardFooter, CardTitle, CardDescription, CardContent, Badge, Input, Textarea, Alert, AlertTitle, AlertDescription, Skeleton, cn };
 
 const bundled = {

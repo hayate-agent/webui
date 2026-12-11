@@ -94,7 +94,7 @@ export default function piWebUIConnector(pi) {
       const peer = net.createConnection(path.join(directory, 'owners.sock'));
       socket = peer; peer.setEncoding('utf8');
       const registrationTimer = setTimeout(() => { diagnostic('registration-timeout', ctx); peer.destroy(); }, 5000);
-      peer.on('connect', () => send({ type: 'register', sessionId: ctx.sessionManager.getSessionId(), cwd: ctx.cwd, name: ctx.sessionManager.getSessionName(), features: ['reload-v1', 'history-page-v1', 'image-prompt-v1', 'history-images-v1', 'history-outline-v1', 'session-model-v1', 'bounded-events-v1', 'idle-prompt-v1', 'prompt-outcome-v1'] }));
+      peer.on('connect', () => send({ type: 'register', sessionId: ctx.sessionManager.getSessionId(), cwd: ctx.cwd, name: ctx.sessionManager.getSessionName(), features: ['reload-v1', 'history-page-v1', 'image-prompt-v1', 'history-images-v1', 'history-outline-v1', 'session-model-v1', 'slash-commands-v1', 'bounded-events-v1', 'idle-prompt-v1', 'prompt-outcome-v1'] }));
       peer.on('error', () => diagnostic('socket-error', ctx));
       peer.on('close', () => {
         clearTimeout(registrationTimer);
@@ -127,6 +127,8 @@ export default function piWebUIConnector(pi) {
               }, 25);
               return { accepted: true, operation: 'reload', completion: 'reconnect-required' };
             }
+            if (command === 'slash-commands') return { commands: (pi.getCommands?.() ?? []).filter(command => ['extension', 'skill', 'prompt'].includes(command.source))
+              .map(({ name, description, source }) => ({ name, description, ...(source === 'skill' ? { kind: 'skill' } : {}) })) };
             if (command === 'abort') { await ctx.abort(); return { requested: true }; }
             // Model and reasoning of this session (`session-model-v1`): what PI's own picker offers (scoped models when configured), and the same checks as the gateway.
             if (command === 'models' || command === 'choose-model') {

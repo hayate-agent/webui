@@ -11,6 +11,13 @@ test('an authoritative page that contains the submission delivers it', () => {
   assert.deepEqual(delivered, [r]); assert.deepEqual(pending, []);
 });
 
+test('a staged failed row cannot prove acceptance, even beside identical older text', () => {
+  const r = receipt('r1', 'hello');
+  const staged = { ...user('r1', 'hello'), accepted: false };
+  assert.deepEqual(settleReceipts([r], [user('someone-else', 'hello'), staged], { authoritative: true }), { pending: [r], delivered: [] });
+  assert.deepEqual(settleReceipts([r], [{ ...staged, accepted: true }], { authoritative: true }), { pending: [], delivered: [r] });
+});
+
 test('a cached page never settles or drops a receipt', () => {
   const r = receipt('r1', 'hello');
   const { pending, delivered } = settleReceipts([r], [user('m1', 'hello')], { authoritative: false });

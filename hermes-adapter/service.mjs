@@ -6,6 +6,7 @@ import { createProjection, dialogs, message } from './projection.mjs';
 import { createReactions } from './reactions.mjs';
 import { executeSlash, isSlashCommand } from './slash-command.mjs';
 import { noMcpTools } from './mcp-config.mjs';
+import { withGuide } from './openui.mjs';
 
 export const FEATURES = ['idle-delivery-unsupported-v1', 'working-directory-v1', 'turn-control-v1', 'generation-control-v1', 'standalone-chats', 'reactions-v1', 'idempotent-stream-create', 'session-bindings-v1', 'dialog-answer-v1', 'work-list-v1', 'work-step-v1'];
 const deny = () => { throw Error('Hermes request refused'); };
@@ -91,7 +92,7 @@ export async function createHermesService({ gateway, directory, roots, sharedSes
    // reaction behind a newly admitted manual turn or replay an uncertain ACK.
    await reactionReady(id);
    return journal.run(key, { action: 'reaction-wake', id, text }, async () => {
-    const receipt = await request('prompt.submit', { session_id: id, text, submission_id: key, queued: false });
+    const receipt = await request('prompt.submit', { session_id: id, text, api_text: withGuide(text), submission_id: key, queued: false });
     if (receipt.status !== 'streaming') throw Error('Hermes wake outcome requires reconciliation');
     return { accepted: true };
    });
@@ -194,14 +195,14 @@ export async function createHermesService({ gateway, directory, roots, sharedSes
      const result = await executeSlash(request, id, input.text);
      if (['send', 'skill'].includes(result.type)) {
       if (typeof result.message !== 'string' || !result.message.trim()) throw Error('Hermes command returned no prompt');
-      const receipt = await request('prompt.submit', { session_id: id, text: result.message, submission_id: input.id, queued: input.mode === 'followUp' });
+      const receipt = await request('prompt.submit', { session_id: id, text: result.message, api_text: withGuide(result.message), submission_id: input.id, queued: input.mode === 'followUp' });
       if (receipt.ref?.session_id !== id) throw Error('Hermes admission session mismatch');
       return { accepted: true, ...(result.notice ? { output: String(result.notice).slice(0, 12000) } : {}) };
      }
      attached.delete(id); log.append(id, 'history.reset', {});
      return { accepted: true, operation: 'command', output: String(result.output ?? result.notice ?? '').slice(0, 12000), ...(result.type === 'prefill' && typeof result.message === 'string' ? { prefill: result.message.slice(0, 32000) } : {}) };
     }
-    const params = steer ? { session_id: id, text: input.text, execution_generation: input.controlRef } : { session_id: id, text: input.text, submission_id: input.id, queued: input.mode === 'followUp' };
+    const params = steer ? { session_id: id, text: input.text, execution_generation: input.controlRef } : { session_id: id, text: input.text, api_text: withGuide(input.text), submission_id: input.id, queued: input.mode === 'followUp' };
     const receipt = await request(steer ? 'session.steer' : 'prompt.submit', params);
     if (steer && receipt.status !== 'queued') throw Error('Hermes steer was not confirmed');
     if (!steer && !(input.mode === 'followUp' ? ['streaming', 'queued'] : ['streaming', 'queued', 'steered', 'redirected']).includes(receipt.status)) throw Error('Hermes submit outcome requires reconciliation');

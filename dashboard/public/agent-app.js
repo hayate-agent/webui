@@ -21,6 +21,12 @@ export function decide(agentId, value, storage = globalThis.localStorage) {
 
 // ---- colours of the page, handed to the frame so apps follow the selected scheme (and may ignore it) ----
 const VARIABLES = ['--bg', '--panel', '--text', '--muted', '--line', '--accent', '--user', '--danger', ...Array.from({ length: 10 }, (_, i) => `--chart-${i + 1}`)];
+/** Chat title for an app's task (same rule as dashboard tasks): first line, no markup, at most 72 characters. */
+export function appTaskTitle(task) {
+  const line = String(task).split('\n').find(part => part.trim()) ?? '';
+  const plain = line.replace(/^#{1,6}\s+/, '').replace(/[`*_>]/g, '').replace(/\s+/g, ' ').trim();
+  return plain.length > 72 ? plain.slice(0, 71) + '…' : plain || 'Task';
+}
 export function themeMessage() {
   const body = document.body, style = getComputedStyle(body), vars = {};
   for (const name of VARIABLES) { const value = style.getPropertyValue(name).trim(); if (value) vars[name] = value; }
@@ -95,7 +101,9 @@ export function mountAgentApp(pre, source, { showCode, context, connect = connec
         Promise.resolve().then(() => link.call(String(data.tool), data.args && typeof data.args === 'object' ? data.args : {}))
           .then(value => post({ type: 'result', id: data.id, ok: true, value: value === undefined ? null : value }), error => post({ type: 'result', id: data.id, ok: false, error: String(error?.message ?? error).slice(0, 500) }));
       }
-      else if (data.type === 'start-chat' && typeof data.task === 'string' && data.task.trim() && typeof context?.startChat === 'function') { Promise.resolve(context.startChat(data.task.slice(0, 8000))).catch(() => {}); }
+      // The page functions take { prompt, title } (a new chat) and a plain text (a message into this chat).
+      else if (data.type === 'start-chat' && typeof data.task === 'string' && data.task.trim() && typeof context?.startChat === 'function') { const prompt = data.task.trim().slice(0, 8000); Promise.resolve(context.startChat({ prompt, title: appTaskTitle(prompt) })).catch(() => {}); }
+      else if (data.type === 'send-message' && typeof data.text === 'string' && data.text.trim() && typeof context?.sendMessage === 'function') { Promise.resolve(context.sendMessage(data.text.trim().slice(0, 8000))).catch(() => {}); }
     };
     apps.add(app); ensureListener();
     host.replaceChildren(frame);

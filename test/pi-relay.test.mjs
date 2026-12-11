@@ -10,7 +10,7 @@ import { startRelayClient, enrollRelay } from '../pi-adapter/relay-client.mjs';
 import { createMcpTools } from '../pi-adapter/mcp-tools.mjs';
 // A test never reads the developer's real ~/.pi/agent/mcp.json.
 const noMcp = createMcpTools({ configFile: '/nonexistent/mcp.json', env: {} });
-test('authenticated relay scopes routes, never forwards cookies and rejects replay before second execution', async () => {
+test('an approved relay with a legacy deadline still scopes routes and rejects replay', async () => {
  const forkBodies = [];
  const stepUrls = [];
  let ws, calls = 0, dirLookups = 0, postUrls = [], forkChecks = [], forkEligible = true, listedSessions = [], delayEligibility = false;
@@ -24,7 +24,7 @@ test('authenticated relay scopes routes, never forwards cookies and rejects repl
  const local = createServer(async (req, res) => { if (req.url === '/api/pi/events') { res.writeHead(200, { 'Content-Type': 'text/event-stream' }); res.write(': ready\n\n'); return; } if (req.method === 'GET' && req.url === '/api/pi/sessions') { res.end(JSON.stringify({ sessions: listedSessions })); return; } if (req.method === 'GET' && req.url.startsWith('/api/pi/dirs')) { dirLookups++; res.end(JSON.stringify({ roots: ['/work'] })); return; } if (req.method === 'GET' && req.url.includes('/step?call=')) { stepUrls.push(req.url); res.end(JSON.stringify({ id: 'b', label: 'bash: x', state: 'completed', input: 'x', output: 'out', truncated: false })); return; } if (req.method === 'GET' && req.url.includes('/image?message=')) { res.statusCode = req.url.includes('message=gone') ? 404 : 500; res.end('{"error":"x"}'); return; } if (req.url === '/api/pi/new-chat-models' || req.url === '/api/pi/capabilities') { res.statusCode = 404; res.end('{}'); return; } if (req.method === 'GET' && /\/fork(\?message=1)?$/.test(req.url)) { forkChecks.push(req.url); if (delayEligibility) await new Promise(resolve => setTimeout(resolve, 30)); res.end(JSON.stringify({ eligible: forkEligible, reason: 'Reload original connector' })); return; } calls++; postUrls.push(req.url); if (req.url.endsWith('/fork')) { let raw = ''; for await (const c of req) raw += c; forkBodies.push(raw); res.end('{"accepted":true,"id":"created-session"}'); return; } assert.equal(req.headers.cookie, undefined); assert.equal(req.headers['x-hayate-webui'], '1'); assert.equal(req.headers.origin, `http://127.0.0.1:${local.address().port}`); for await (const c of req) {} res.end('{"accepted":true,"id":"created-session"}'); });
  await new Promise(resolve => local.listen(0, '127.0.0.1', resolve));
  const dir = await mkdtemp(path.join(os.tmpdir(), 'relay-test-')); const stateFile = path.join(dir, 'state.json');
- await writeFile(stateFile, JSON.stringify({ endpoint: 'https://relay.example', id: randomUUID(), token: randomBytes(32).toString('base64url'), capabilities: ['projects', 'streams', 'messages'], expiresAt: Date.now() + 60000 }));
+ await writeFile(stateFile, JSON.stringify({ endpoint: 'https://relay.example', id: randomUUID(), token: randomBytes(32).toString('base64url'), capabilities: ['projects', 'streams', 'messages'], expiresAt: Date.now() - 60000 }));
  let client;
  try {
   await assert.rejects(enrollRelay({ endpoint: 'https://relay.example', code: 'fixture', name: 'PI', stateFile }), /already exists/);

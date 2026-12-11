@@ -6,9 +6,9 @@ import { createDashboard } from '../server/server.mjs';
 // A dashboard that serves its OWN agent (Peter's: capability local-agent). An ```openui block in an answer must be RENDERED
 // there as well, not shown as code - and it reads the tools of THAT agent through the local workspace route.
 const block = n => `Status ${n}:\n\n\`\`\`openui\nroot = Stack([Metric("Open tickets ${n}", ${n}), Tag("late", "destructive")])\n\`\`\`\n\nDone ${n}.`;
-const queryBlock = 'Tickets:\n\n```openui\nroot = Stack([Metric("Tickets total", data.total)])\ndata = Query("mcp__itops__itops_tickets", {}, {total: 0})\n```\n';
+const queryBlock = 'Tickets:\n\n```openui\nroot = Stack([Metric("Tickets total", data.total), Button("Explain", @ToAssistant("Explain the tickets"))])\ndata = Query("mcp__itops__itops_tickets", {}, {total: 0})\n```\n';
 const answers = [...Array.from({ length: 23 }, (_, n) => block(n)), queryBlock];
-const toolRequests = [];
+const toolRequests = [], sentMessages = [];
 const backend = createServer(async (req, res) => {
  res.setHeader('content-type', 'application/json');
  const out = value => res.end(JSON.stringify(value));
@@ -18,6 +18,7 @@ const backend = createServer(async (req, res) => {
  if (req.url === '/api/workspace/capabilities') return out({ workspaces: 1, 'agent-hub': 1, 'local-agent': true, 'project-creation': true });
  if (req.url === '/api/workspace/agents') return out({ agents: [] });
  if (req.url === '/api/workspace/state') return out({ agent: 'Peter', projects: [], streams: [{ id: 'c1', title: 'Peter chat', projectId: null, updatedAt: 1, completed: 0, read: 0, activity: null }], settings: {} });
+ if (req.url === '/api/workspace/streams/c1/messages' && req.method === 'POST') { let raw = ''; for await (const chunk of req) raw += chunk; sentMessages.push(JSON.parse(raw)); return out({ accepted: true }); }
  if (req.url.startsWith('/api/workspace/streams/c1')) return out({ id: 'c1', title: 'Peter chat', projectId: null, messages: answers.flatMap((text, n) => [{ id: 'u' + n, role: 'user', text: 'Show me the tickets ' + n, at: n * 2 + 1 }, { id: 'a' + n, role: 'assistant', text, at: n * 2 + 2 }]), activity: null, completed: 0, read: 0 });
  if (req.url.startsWith('/api/workspace/dashboard-tools')) {
   let raw = ''; for await (const chunk of req) raw += chunk; toolRequests.push(req.method + ' ' + req.url + ' ' + raw);
@@ -46,6 +47,10 @@ try {
  await stage.getByText('77', { exact: true }).first().waitFor({ timeout: 10000 });
  assert.ok(toolRequests.some(entry => entry.startsWith('GET ') && entry.includes('%22op%22%3A%22list%22')), 'tool list asked over the own-dashboard route: ' + toolRequests.join(' | '));
  assert.ok(toolRequests.some(entry => entry.startsWith('GET ') && entry.includes('%22readOnly%22%3Atrue') && entry.includes('mcp__itops__itops_tickets')), 'declared read polls over GET');
+ // @ToAssistant: a message into THIS chat of the own agent (the local send route), not a new chat.
+ await stage.getByRole('button', { name: 'Explain' }).click();
+ for (let i = 0; i < 100 && !sentMessages.length; i++) await new Promise(resolve => setTimeout(resolve, 50));
+ assert.equal(sentMessages.length, 1, '@ToAssistant sent one message'); assert.equal(sentMessages[0].text, 'Explain the tickets'); assert.match(sentMessages[0].id, /^[0-9a-f-]{36}$/);
  assert.deepEqual(errors, []);
- console.log('Local agent chat: an openui block is rendered.');
+ console.log('Local agent chat: an openui block is rendered, and @ToAssistant sends into this chat.');
 } catch (error) { console.error(error); process.exitCode = 1; } finally { await browser.close(); await dashboard.close?.(); backend.close(); process.exit(process.exitCode ?? 0); }

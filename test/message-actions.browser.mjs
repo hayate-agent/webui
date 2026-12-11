@@ -9,8 +9,9 @@ const t0 = Date.parse('2026-12-02T10:00:00Z');
 const stamp = seconds => new Date(t0 + seconds * 1000).toISOString();
 const FEATURES = (process.env.FEATURES ?? 'pi-host-v1,pi-live-v1').split(',');
 const history = [{ id: 'u0', role: 'user', text: 'Start the job', timestamp: stamp(0), order: t0 }, { id: 'a0', role: 'assistant', text: 'Working on it\nsecond line', timestamp: stamp(1), order: t0 + 1000 },
-  { id: 'a1', role: 'assistant', text: '', thinking: 'Let me think about it', timestamp: stamp(2), order: t0 + 2000 }, { id: 'u1', role: 'user', text: 'Thanks', timestamp: stamp(3), order: t0 + 3000 }];
+  { id: 'a1', role: 'assistant', text: '', thinking: 'Let me think about it', timestamp: stamp(2), order: t0 + 2000 }, { id: 'u1', role: 'user', text: 'Thanks **bold** and _italic_\n\n- first\n- second\n\n```openui\nroot = Stack([])\n```\n\n```hayate-app\nexport default () => null\n```', timestamp: stamp(3), order: t0 + 3000 }];
 const clients = new Set(), sent = []; let seq = 0;
+let catalog = [{ name: 'compact', description: 'Compact this chat' }, { name: 'config' }];
 const envelope = (kind, data) => ({ v: 1, epoch: 'e1', session: 'chat', seq: ++seq, kind, data });
 const push = (kind, data) => { if (kind === 'entry.appended') history.push(data.message); const frame = { type: 'event', agentId: 'peer', envelope: envelope(kind, data) }; for (const client of clients) client.send(JSON.stringify(frame)); };
 const backend = createServer(async (req, res) => {
@@ -26,6 +27,7 @@ const backend = createServer(async (req, res) => {
   if (url.searchParams.get('capability') === 'projects') return json({ projects: [] });
   if (input.action === 'list') return json({ streams: [{ id: 'chat', title: 'Action chat', projectId: null }], features: FEATURES });
   if (input.action === 'changes') return json({ epoch: 'e1', events: [] });
+  if (input.action === 'slash-commands') { res.setHeader('Cache-Control', 'no-store'); return json({ commands: input.streamId === 'chat' ? catalog : [] }); }
   if (input.streamId === 'forked') return json({ id: 'forked', title: 'Action chat · Fork', busy: false, messages: history.slice(0, 2), stream: { epoch: 'e1', session: 'forked', seq } });
   return json({ id: 'chat', title: 'Action chat', busy: false, messages: history, stream: { epoch: 'e1', session: 'chat', seq } });
  }
@@ -67,6 +69,28 @@ try {
  if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT });
  // Reply: the WHOLE message is a set-off bar above the field, never text inside it; what was typed stays
  const editor = page.getByRole('textbox').first();
+ assert.equal(await row('Thanks').locator('strong').textContent(), 'bold');
+ assert.equal(await row('Thanks').locator('em').textContent(), 'italic');
+ assert.equal(await row('Thanks').locator('li').count(), 2);
+ assert.equal(await row('Thanks').locator('.bui-code-block').count(), 2, 'user fences stay code');
+ assert.equal(await row('Thanks').locator('.agent-app').count(), 0);
+ await editor.fill('/co');
+ await page.getByRole('option', { name: '/compact Compact this chat' }).waitFor();
+ await editor.press('ArrowDown'); await editor.press('Enter');
+ assert.equal(await editor.inputValue(), '/config ');
+ assert.equal(sent.length, 0, 'accepting a suggestion does not send');
+ await editor.fill('/co'); await editor.press('Escape');
+ assert.equal(await page.getByRole('listbox', { name: 'Slash commands' }).count(), 0);
+ catalog = [{ name: 'skill:example', kind: 'skill', description: 'An example' }];
+ // Clear the old query before reopening (focus alone refreshes the old token).
+ await editor.fill(''); await editor.blur(); await editor.fill('/');
+ const skillOption = page.getByRole('option').filter({ has: page.locator('code', { hasText: '/skill:example' }) });
+ await skillOption.waitFor();
+ assert.match(await skillOption.textContent(), /Skill.*An example/);
+ assert.equal(await page.getByRole('option', { name: /compact|config/ }).count(), 0);
+ await editor.press('Tab');
+ assert.equal(await editor.inputValue(), '/skill:example ');
+ assert.equal(sent.length, 0);
  await editor.fill('My note');
  await row('Working on it').hover(); await row('Working on it').locator('[data-message-action=reply]').click();
  const replyBar = page.locator('.ui-reply-bar');
@@ -106,6 +130,30 @@ try {
  assert.equal(sent.length, 0, 'Copy sends nothing');
  await row('Let me think about it').hover(); await row('Let me think about it').locator('[data-message-action=copy]').click();
  await page.waitForFunction(() => navigator.clipboard.readText().then(text => text === 'Let me think about it'));
+ // A Hayate preview stays at the position of its first token, after accepted inputs become durable.
+ const liveAt = t0 + 5000;
+ push('text.delta', { delta: 'Chronology preview', at: liveAt });
+ await row('Chronology preview').locator('time').waitFor();
+ await row('Chronology preview').hover(); await row('Chronology preview').locator('[data-message-action=reply]').click();
+ assert.equal(await replyBar.locator('.ui-reply-bar-text').textContent(), 'Chronology preview');
+ assert.equal(await row('Chronology preview').locator('[data-message-action=rewind], [data-message-action=react]').count(), 0);
+ await page.getByRole('button', { name: 'Cancel reply' }).click();
+ const timeline = () => page.locator('[data-message-id]').evaluateAll(rows => rows.map(row => row.dataset.messageId));
+ for (const [index, id] of ['newer-one', 'newer-two'].entries()) {
+  push('entry.appended', { message: { id, role: 'user', text: id, at: liveAt + index + 1 } });
+  await row(id).waitFor();
+  const ids = await timeline();
+  assert.ok(ids.includes('live-answer') && ids.indexOf('live-answer') < ids.indexOf(id));
+ }
+ push('text.delta', { delta: ' keeps streaming', at: liveAt });
+ await page.getByText('Chronology preview keeps streaming', { exact: true }).waitFor();
+ push('entry.appended', { message: { id: 'chronology-final', role: 'assistant', text: 'Chronology preview keeps streaming', at: liveAt + 3, order: liveAt } });
+ await page.locator('[data-message-id=chronology-final] time').waitFor();
+ const finalRows = await timeline();
+ assert.ok(!finalRows.includes('live-answer') && finalRows.indexOf('chronology-final') < finalRows.indexOf('newer-one'));
+ await row('Chronology preview').hover(); await row('Chronology preview').locator('[data-message-action=reply]').click();
+ assert.equal(await replyBar.locator('.ui-reply-bar-text').textContent(), 'Chronology preview keeps streaming');
+ await page.getByRole('button', { name: 'Cancel reply' }).click();
  // The agent works: the turn is busy and new rows arrive every 150 ms while the operator hovers and clicks.
  push('turn.status', { busy: true });
  let tick = 0; const stream = setInterval(() => push('entry.appended', { message: { id: `busy-${++tick}`, role: 'assistant', text: `Busy output ${tick}`, timestamp: new Date().toISOString(), order: Date.now() } }), 150);

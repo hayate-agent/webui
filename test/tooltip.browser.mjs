@@ -27,7 +27,7 @@ const backend = createServer(async (req, res) => {
     if (capability === 'activity') return out({ streams: [] });
     if (capability === 'streams') {
       if (input?.action === 'orders') return out({ orders: [] });
-      return out({ streams: [{ id: 's1', title: 'Chat eins', projectId: null }, { id: 's2', title: 'Chat zwei', projectId: null }, { id: 's3', title: 'Chat drei', projectId: null }], features: ['work-list-v1', 'orders-list-v1'] });
+      return out({ streams: [{ id: 's1', title: 'Chat eins', projectId: null }, { id: 's2', title: 'Chat zwei', projectId: null }, { id: 's3', title: 'Chat drei', projectId: null }], features: ['work-list-v1', 'orders-list-v1', 'background-jobs-v1'] });
     }
     if (input.action === 'work') return out({ records: input.streamId === 's3' ? [] : records, total: records.length });
     if (input.action === 'read') return out({ id: input.streamId, title: 'chat', busy: false, messages: [{ id: 'm1', role: 'user', text: 'hi', timestamp: 1000 }, { id: 'm2', role: 'assistant', text: input.streamId === 's1' ? dash : 'plain', timestamp: 2000 }], before: null, historyTruncated: false });

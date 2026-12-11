@@ -58,7 +58,17 @@ export function mountOpenUIBlock(pre, source, { load = loadDashboard, showCode, 
       host.replaceChildren(); host.dataset.openui = 'live';
       // A task button opens a NEW chat directly (no confirmation).
       const startChat = context?.startChat ? async task => context.startChat(task) : undefined;
-      try { entry.handle = bundle.mountDashboard(host, { source, startChat, tools: link.tools, call: link.call, audit,
+      // `@ToAssistant` / a button without an action: a message into the chat this block is in.
+      const sendMessage = context?.sendMessage ? async text => context.sendMessage(text) : undefined;
+      const dashboard = document.createElement('div');
+      if (link.discoveryFailed) {
+        const status = document.createElement('p');
+        status.setAttribute('role', 'status');
+        status.textContent = 'Could not load dashboard tools. Tool-based actions are unavailable.';
+        host.append(status);
+      }
+      host.append(dashboard);
+      try { entry.handle = bundle.mountDashboard(dashboard, { source, startChat, sendMessage, tools: link.tools, call: link.call, audit,
         onError: errors => { host.dataset.openuiErrors = String(errors?.length ?? 0); } }); }
       catch (error) { host.replaceChildren(...stand); throw error; }
       live.add(entry); sweep();

@@ -27,7 +27,7 @@ const backend = createServer(async (req, res) => {
     if (capability === 'activity') return out({ streams: [] });
     if (capability === 'streams') {
       if (input?.action === 'orders') return out({ orders: [] });
-      return out({ streams: [{ id: 's1', title: 'Chat eins', projectId: null }, { id: 's2', title: 'Chat zwei', projectId: null }, { id: 's3', title: 'Chat drei', projectId: null }], features: ['work-list-v1', 'orders-list-v1'] });
+      return out({ streams: [{ id: 's1', title: 'Chat eins', projectId: null }, { id: 's2', title: 'Chat zwei', projectId: null }, { id: 's3', title: 'Chat drei', projectId: null }], features: ['work-list-v1', 'orders-list-v1', 'background-jobs-v1'] });
     }
     if (input.action === 'work') return out({ records: input.streamId === 's3' ? [] : records, total: records.length });
     if (input.action === 'read') return out({ id: input.streamId, title: 'chat', busy: false, messages: [{ id: 'm1', role: 'user', text: 'hi', timestamp: 1000 }, { id: 'm2', role: 'assistant', text: input.streamId === 's1' ? dash : 'plain', timestamp: 2000 }], before: null, historyTruncated: false });
@@ -51,15 +51,16 @@ try {
   const symbol = label => dock.getByRole('button', { name: label });
   const panel = page.locator('.work-panel'), stage = page.locator('.dashboard-stage');
 
-  // A chat with nothing to switch: no dock, nothing reserved at the right.
-  await open('Chat drei'); await column.waitFor({ state: 'visible' }); await page.waitForTimeout(600);
-  assert.equal(await dock.isVisible(), false, 'no dock while there is nothing to switch');
-  const bare = await box(column), edge = await box(split);
-  assert.ok(Math.abs(bare.x + bare.width - (edge.x + edge.width)) <= 2, `the chat reaches the right edge (${bare.x + bare.width} vs ${edge.x + edge.width})`);
+  // Idle chats that support work still offer the Agents panel.
+  await open('Chat drei');
+  await panel.getByText('No active chat turn', { exact: true }).waitFor({ state: 'visible' });
+  assert.equal(await symbol(/^Hide the Agents panel/).isVisible(), true);
+  assert.equal(await symbol(/^Finished runs/).count(), 0);
+  const edge = await box(split);
 
   // Work only: the dock appears with the Agents symbol, no words on it.
   await open('Chat zwei'); await panel.waitFor({ state: 'visible', timeout: 8000 });
-  await dock.waitFor({ state: 'visible' });
+  await symbol(/^Finished runs/).waitFor({ state: 'visible' });
   const buttons = await dock.locator('button').all();
   assert.ok(buttons.length >= 2, 'agents + finished runs');
   for (const button of buttons) {
@@ -90,15 +91,16 @@ try {
   assert.equal(await panel.isVisible(), false, 'remembered after a reload');
   await symbol(/^Show the Agents panel/).click(); await panel.waitFor({ state: 'visible' });
 
-  // Finished runs are reached from the dock (the panel shows only the newest few).
+  // The Finished runs shortcut expands Past runs in Agents without a popup.
   await symbol(/^Finished runs/).click();
-  const dialog = page.getByRole('dialog'); await dialog.waitFor({ state: 'visible' });
-  assert.ok((await dialog.textContent()).includes('Older four'), 'every finished run is listed, also the oldest');
-  await page.keyboard.press('Escape'); await dialog.waitFor({ state: 'hidden' });
+  await panel.getByText('Older four', { exact: true }).waitFor({ state: 'visible' });
+  assert.equal(await page.getByRole('dialog').count(), 0);
 
-  // The orders of the agent: a symbol, not a menu hunt.
-  await symbol('Orders').click(); await page.getByRole('dialog').waitFor({ state: 'visible' });
-  await page.keyboard.press('Escape'); await page.getByRole('dialog').waitFor({ state: 'hidden' });
+  // Jobs live in the Agents tab bar, not a dock popup or legacy Tasks fallback.
+  assert.equal(await symbol('Jobs').count(), 0);
+  assert.equal(await symbol('Tasks').count(), 0);
+  await panel.getByRole('button', { name: 'Jobs', exact: true }).click();
+  await panel.getByText('Planned', { exact: true }).waitFor({ state: 'visible' });
 
   // Dashboard chat: the dashboard symbol, the chat symbol; switching the dashboard off gives the chat the whole width and the chat is never lost.
   await open('Chat eins'); await stage.waitFor({ state: 'visible' });

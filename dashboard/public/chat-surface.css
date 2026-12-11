@@ -79,7 +79,9 @@ body [data-speech-state=transcribing]{border-color:var(--accent)!important}
 /* Transcript in the style of PI's TUI: flowing assistant text, tinted user block, compact tool lines. */
 body .workspace-content .ui-chat-message{border:0;background:none;box-shadow:none;border-radius:0;padding:0;margin:0 0 14px;max-width:none;line-height:1.65;font-size:14.5px}
 body .workspace-content .ui-chat-message.user{background:var(--user);border-radius:6px;padding:8px 14px;margin:18px 0 14px}
-body .workspace-content .ui-chat-message.user p{margin:0;white-space:pre-wrap}
+body .workspace-content .ui-chat-message.user .body{white-space:normal;overflow-wrap:anywhere}
+body .workspace-content .ui-chat-message.user .body p{margin:0 0 .65em;white-space:pre-wrap}
+body .workspace-content .ui-chat-message.user .body>:last-child{margin-bottom:0}
 body .workspace-content .ui-chat-message.assistant{padding:0 2px}
 body .workspace-content .ui-chat-message.toolResult{margin:0 0 8px}
 body .workspace-content .tui-tool{display:flex;align-items:baseline;gap:8px;margin:10px 0 2px;font:12.5px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--text);min-width:0}
@@ -136,8 +138,16 @@ body .workspace-content .tui-working{margin:16px 0 4px;font-size:13px;color:var(
 body .workspace-content .message.user.pending-receipt{margin:16px 0 12px;padding:8px 14px;border-radius:6px;white-space:normal}
 body .workspace-content .message.user.pending-receipt p{margin:0;white-space:pre-wrap}
 body .workspace-content .tui-receipt{display:block;margin:4px 0 0;font-size:12px;color:var(--muted)}
+body .workspace-content .message-retry{display:inline-grid;place-items:center;min-width:32px;min-height:32px;margin-top:2px;padding:0;border:1px solid var(--line);border-radius:6px;color:var(--muted);background:var(--panel);font-size:17px;line-height:1}
+body .workspace-content .message-retry:focus-visible{outline:2px solid currentColor;outline-offset:2px}
+body .workspace-content .message-retry:disabled{opacity:.55}
 body .workspace-content .tui-receipt-images{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0 0}
 body .workspace-content .tui-receipt-images img{display:block;max-width:min(100%,240px);max-height:180px;border-radius:6px;object-fit:contain}
+.slash-completion-anchor{position:relative;min-width:0}
+.slash-completion{position:absolute;z-index:5;inset:auto 0 calc(100% + 6px);max-height:min(250px,32dvh);overflow:auto;margin:0;padding:4px;list-style:none;background:var(--panel);border:1px solid var(--line);border-radius:8px;box-shadow:0 6px 20px #0003}
+.slash-completion [role="option"]{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline;padding:6px 8px;border-radius:4px;cursor:pointer;overflow-wrap:anywhere}
+.slash-completion [aria-selected="true"],.slash-completion [role="option"]:hover{background:var(--line)}
+.slash-completion span{color:var(--muted);font-size:.875em}
 /* Image drafts in the composer: thumbnails in a row, a small round remove button over the corner, a progress bar while uploading. */
 .bui-composer [aria-label="Attached images"]{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 8px}
 .bui-composer [aria-label="Attached images"]:empty{display:none}
