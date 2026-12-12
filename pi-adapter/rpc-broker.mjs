@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { mkdir, writeFile, unlink, chmod, lstat, rename } from 'node:fs/promises';
 import { RpcOwner } from './rpc-owner.mjs';
 import { displayEvent, lineReader } from './wire-events.mjs';
-import { acquireOwnerLock } from './owner-socket-recovery.mjs';
+import { acquireOwnerLock, currentBootId } from './owner-socket-recovery.mjs';
 import { createHash } from 'node:crypto';
 import { realpath } from 'node:fs/promises';
 
@@ -29,6 +29,7 @@ export async function runBroker(directory, key, options) {
  }
  // The parent published durable admission before forking this broker.
  await privateFile(manifest);
+ const bootId = await currentBootId();
  const owner = new RpcOwner(options), peers = new Set();
  const send = (peer, value) => { if (!peer.destroyed) peer.write(JSON.stringify(value) + '\n'); };
  const server = net.createServer(peer => {
@@ -61,7 +62,7 @@ export async function runBroker(directory, key, options) {
      catch (error) { releaseFile = releasePrevious; throw error; }
      await releasePrevious?.();
      const temporary = manifest + '.tmp';
-     await writeFile(temporary, JSON.stringify({ version: 1, key, id: owner.id, cwd: owner.cwd }), { mode: 0o600 });
+     await writeFile(temporary, JSON.stringify({ version: 1, bootId, key, id: owner.id, cwd: owner.cwd }), { mode: 0o600 });
      await rename(temporary, manifest);
     }
     const response = { type: 'response', id: frame.id, success: true, data };
@@ -72,7 +73,7 @@ export async function runBroker(directory, key, options) {
     send(peer, response);
    } catch (error) {
     const busy = /^PI busy:/.test(error?.message), unavailable = error?.message === 'PI RPC unavailable';
-    send(peer, { type: 'response', id: frame.id, success: false, ...(busy || unavailable ? { notDelivered: true, reason: busy ? 'busy' : 'unavailable' } : {}) });
+    send(peer, { type: 'response', id: frame.id, success: false, ...(busy || unavailable || error?.notDelivered ? { notDelivered: true, reason: error.reason ?? (busy ? 'busy' : 'unavailable') } : {}) });
    }
   })().catch(() => peer.destroy()); } }));
  });
@@ -108,7 +109,7 @@ export async function runBroker(directory, key, options) {
   const manifestDirectory = await lstat(path.dirname(manifest));
   if (!manifestDirectory.isDirectory() || manifestDirectory.isSymbolicLink() || manifestDirectory.uid !== process.getuid() || manifestDirectory.mode & 0o077) throw Error('Unsafe broker registry');
   const readyFile = manifest + '.tmp';
-  await writeFile(readyFile, JSON.stringify({ version: 1, key, id: owner.id, cwd: owner.cwd, ...(options.nativeId ? { requestedId: options.nativeId } : {}), ...(options.creationKey ? { creationKey: options.creationKey } : {}) }), { mode: 0o600 });
+  await writeFile(readyFile, JSON.stringify({ version: 1, bootId, key, id: owner.id, cwd: owner.cwd, ...(options.nativeId ? { requestedId: options.nativeId } : {}), ...(options.creationKey ? { creationKey: options.creationKey } : {}) }), { mode: 0o600 });
   await rename(readyFile, manifest);
   // Readiness notification is optional; the descriptor/socket are the durable
   // authority. A vanished gateway must not send a healthy PI into shutdown.

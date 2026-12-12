@@ -10,7 +10,7 @@ test('a list that was just read is fresh; nothing read yet is only stale after f
 test('silence grows old: by time (a poll that hangs) and by failed polls', () => {
   assert.equal(observation({ now: 1000 + STALE_AFTER_MS, okAt: 1000 }).stale, false, 'exactly at the limit is still fresh');
   assert.equal(observation({ now: 1001 + STALE_AFTER_MS, okAt: 1000 }).stale, true);
-  assert.equal(observation({ now: 1100, okAt: 1000, failures: STALE_AFTER_FAILURES - 1 }).stale, false, 'one failed poll is not yet silence');
+  assert.equal(observation({ now: 1100, okAt: 1000, failures: STALE_AFTER_FAILURES - 1 }).stale, false, 'a few failed polls are not yet silence');
   assert.equal(observation({ now: 1100, okAt: 1000, failures: STALE_AFTER_FAILURES }).stale, true);
 });
 test('the notice names the last answer when there was one', () => {

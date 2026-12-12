@@ -36,7 +36,12 @@ await new Promise(resolve => backend.listen(0, '127.0.0.1', resolve));
 const reserve = createServer(); await new Promise(resolve => reserve.listen(0, '127.0.0.1', resolve)); const port = reserve.address().port; await new Promise(resolve => reserve.close(resolve));
 const origin = `http://127.0.0.1:${port}`, dashboard = await createDashboard({ origin, upstream: `http://127.0.0.1:${backend.address().port}` });
 const browser = await chromium.launch({ headless: true });
-const order = page => page.evaluate(() => [...document.querySelectorAll('.workspace-content article.message')].map(node => node.classList.contains('tui-working') ? 'working' : `${node.classList.contains('pending-receipt') ? 'pending:' : ''}${node.textContent.replace(/^(You|Assistant|Tool result)/, '').replace(/Steuerung angenommen.*|Follow-up eingereiht.*|Zustellung unbestätigt.*|Gesendet.*/, '').replace(/\d\d:\d\d\s?(AM|PM)?|\d\d\/\d\d/gi, '').replace(/\s+/g, ' ').trim()}`));
+const order = page => page.evaluate(() => [...document.querySelectorAll('.workspace-content article.message')].map(node => {
+ if (node.classList.contains('tui-working')) return 'working';
+ const row = node.cloneNode(true);
+ row.querySelector('[data-message-status]')?.remove();
+ return `${row.classList.contains('pending-receipt') ? 'pending:' : ''}${row.textContent.replace(/^(You|Assistant|Tool result)/, '').replace(/\d\d:\d\d\s?(AM|PM)?|\d\d\/\d\d/gi, '').replace(/\s+/g, ' ').trim()}`;
+}));
 try {
  const page = await browser.newPage({ viewport: { width: 1200, height: 900 } }); const errors = []; page.on('pageerror', error => errors.push(error.message));
  await page.goto(origin);
@@ -48,6 +53,8 @@ try {
  await page.getByRole('button', { name: /Send/ }).first().click();
  await page.getByText('Please also check the logs').first().waitFor();
  assert.equal(sent.length, 1, 'the message was sent once');
+ const operatorRow = page.getByRole('article').filter({ hasText: 'Please also check the logs' });
+ await operatorRow.locator('[data-message-status="accepted"]').waitFor();
  await page.waitForFunction(() => !document.querySelector('#send, button[type=submit]')?.disabled, null, { timeout: 5000 }).catch(() => {});
  await page.waitForTimeout(600);
  // Output produced AFTER the operator typed (results of the running tool), appended before the steering message.
@@ -61,7 +68,8 @@ try {
  push('entry.appended', { message: { id: 'u1', role: 'user', text: 'Please also check the logs', timestamp: new Date(typedAt + 500).toISOString(), order: typedAt + 500 } });
  push('entry.appended', { message: { id: 'r2', role: 'assistant', text: 'Later output', timestamp: new Date(typedAt + 4000).toISOString(), order: typedAt + 4000 } });
  await page.getByText('Later output', { exact: true }).waitFor();
- await page.waitForTimeout(400);
+ push('message.status', { messageId: 'u1', status: 'failed' });
+ await operatorRow.getByRole('img', { name: 'Die Verarbeitung ist fehlgeschlagen' }).waitFor();
  const rows = await order(page);
  if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT });
  assert.deepEqual(rows.filter(row => row !== 'working'), ['Start the job', 'Working on it', 'Please also check the logs', 'Output after typing', 'Later output'], `live order, no reload: ${JSON.stringify(rows)}`);

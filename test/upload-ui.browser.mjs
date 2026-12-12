@@ -62,7 +62,7 @@ try {
   const gaps = await page.evaluate(() => {
     const host = document.querySelector('.workspace-content'); host.replaceChildren();
     const make = (tag, cls, text) => { const e = document.createElement(tag); e.className = cls; e.textContent = text; host.append(e); return e; };
-    const tool = make('div', 'tui-tool', 'bash $ cd /x'), receipt = make('article', 'message user ui-chat-message pending-receipt', ''); receipt.append(Object.assign(document.createElement('p'), { textContent: '???' }), Object.assign(document.createElement('small'), { className: 'tui-receipt', textContent: 'Steuerung angenommen' }));
+    const tool = make('div', 'tui-tool', 'bash $ cd /x'), receipt = make('article', 'message user ui-chat-message pending-receipt', ''); receipt.append(Object.assign(document.createElement('p'), { textContent: '???' }), Object.assign(document.createElement('span'), { className: 'message-status', textContent: '🕒' }));
     const status = make('p', 'workspace-context tui-working', 'Target is working…');
     const r = e => e.getBoundingClientRect();
     return { toolToReceipt: r(receipt).top - r(tool).bottom, receiptToStatus: r(status).top - r(receipt).bottom, receiptPadding: parseFloat(getComputedStyle(receipt).paddingTop), receiptRadius: parseFloat(getComputedStyle(receipt).borderTopLeftRadius), statusAfterTool: (() => { host.replaceChildren(tool, status); return r(status).top - r(tool).bottom; })() };

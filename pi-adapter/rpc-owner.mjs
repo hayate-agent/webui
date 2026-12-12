@@ -81,10 +81,10 @@ export class RpcOwner extends EventEmitter {
     this.rejectIdle('PI RPC disconnected before queued prompt was sent');
   }
   rejectIdle(message) {
-    for (const item of this.idleQueue.splice(0)) item.reject(Error(message));
+    for (const item of this.idleQueue.splice(0)) item.reject(Object.assign(Error(message), { notDelivered: true, reason: 'idle-unavailable' }));
   }
   drainIdle() {
-    if (this.closed || this.closing || this.idleBlocked || this.idleInFlight || this.busy || !this.idleQueue.length || [...this.pending.values()].some(request => request.isPrompt)) return;
+    if (this.closed || this.closing || this.idleBlocked || this.idleInFlight || this.busy || this.reloadReserved || this.compactReserved || !this.idleQueue.length || [...this.pending.values()].some(request => request.isPrompt)) return;
     const item = this.idleQueue.shift();
     this.idleInFlight = true;
     this.command('prompt', item.data, item.timeout).then(item.resolve, error => {
@@ -111,7 +111,7 @@ export class RpcOwner extends EventEmitter {
         this.emit('event', { type: 'webui_compaction_end', success: false, reason: this.compactionFailure ?? 'failed' });
       }).finally(() => {
         this.compactReserved = false; this.observedBusy = false; this.busy = false;
-        this.emit('event', { type: 'agent_settled' });
+        this.emit('event', { type: 'agent_settled' }); this.drainIdle();
       });
       this.emit('event', { type: 'webui_compaction_start' });
       return { accepted: true, operation: 'compact', completion: 'event' };
@@ -125,7 +125,7 @@ export class RpcOwner extends EventEmitter {
     if (this.reloadReserved && ['reload', 'prompt', 'compact', 'fork', 'set_model', 'set_thinking_level', 'abort'].includes(type)) return Promise.reject(Error('PI busy: reload in progress'));
     if (this.compactReserved && ['reload', 'prompt', 'fork', 'set_model', 'set_thinking_level', 'abort'].includes(type)) return Promise.reject(Error('PI busy: compaction in progress'));
     if (type === 'prompt' && data.streamingBehavior === 'idle') {
-      if (this.idleBlocked || this.idleQueue.length >= 32) return Promise.reject(Error('PI idle queue unavailable'));
+      if (this.idleBlocked || this.idleQueue.length >= 32) return Promise.reject(Object.assign(Error('PI idle queue unavailable'), { notDelivered: true, reason: this.idleBlocked ? 'idle-unavailable' : 'idle-capacity' }));
       const { streamingBehavior, ...prompt } = data;
       return new Promise((resolve, reject) => { this.idleQueue.push({ data: prompt, timeout, resolve, reject }); this.drainIdle(); });
     }

@@ -95,12 +95,20 @@ try {
   await symbol(/^Finished runs/).click();
   await panel.getByText('Older four', { exact: true }).waitFor({ state: 'visible' });
   assert.equal(await page.getByRole('dialog').count(), 0);
+  // Spacing: the cards inside the fold are evenly spaced (not glued together, not stretched apart).
+  const cards = await panel.locator('.work-panel-accordion[open] > .work-card').evaluateAll(list => list.map(node => { const r = node.getBoundingClientRect(); return { top: r.top, bottom: r.bottom }; }));
+  assert.ok(cards.length >= 2, 'the fold shows several cards');
+  for (let index = 1; index < cards.length; index++) { const gap = cards[index].top - cards[index - 1].bottom; assert.ok(gap >= 4 && gap <= 12, `cards in Past runs are 4-12px apart, got ${gap}`); }
 
-  // Jobs live in the Agents tab bar, not a dock popup or legacy Tasks fallback.
-  assert.equal(await symbol('Jobs').count(), 0);
-  assert.equal(await symbol('Tasks').count(), 0);
-  await panel.getByRole('button', { name: 'Jobs', exact: true }).click();
-  await panel.getByText('Planned', { exact: true }).waitFor({ state: 'visible' });
+  // The dock is the navigation: Agents, Jobs and Crons are symbols there; no tab bar in the panel, no popup, no legacy Tasks fallback.
+  assert.equal(await panel.locator('.work-panel-tabs').count(), 0, 'no tab bar in the panel');
+  assert.equal(await dock.getByRole('button', { name: 'Tasks', exact: true }).count(), 0);
+  // The Work Items due-task settings live in the dock too and open as a dialog (the form itself reports a missing plugin).
+  assert.equal(await symbol('Fällige Aufgaben / Due tasks').count(), 1);
+  await symbol('Show Jobs').click();
+  assert.equal(await symbol('Hide Jobs').getAttribute('aria-pressed'), 'true');
+  assert.equal(await page.getByRole('dialog').count(), 0);
+  await panel.getByText('No jobs', { exact: true }).waitFor({ state: 'visible' });   // empty sections are not rendered
 
   // Dashboard chat: the dashboard symbol, the chat symbol; switching the dashboard off gives the chat the whole width and the chat is never lost.
   await open('Chat eins'); await stage.waitFor({ state: 'visible' });

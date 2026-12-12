@@ -146,3 +146,14 @@ test('a step keeps what it was asked and answered, bounded; control characters a
   assert.equal(runs.step('s', 'zzz'), undefined); assert.equal(runs.step('other', 'a'), undefined);
   runs.note('s', { type: 'agent_start' }); assert.equal(runs.step('s', 'a'), undefined, 'a new turn starts with no steps');
 });
+
+test('a turn whose PI is gone (restart) shows no call as running forever', () => {
+  const runs = createToolRun();
+  runs.note('s', { type: 'agent_start' });
+  runs.note('s', start('bash', 'a', { command: 'ls' }));
+  assert.equal(runs.record('s').state, 'active');
+  const lost = runs.record('s', { connected: false });
+  assert.equal(lost.state, 'returned');
+  assert.deepEqual(lost.tasks.map(task => task.state), ['failed'], 'an interrupted call is not "running"');
+  assert.equal(runs.record('s').tasks[0].state, 'running', 'the stored call is untouched: a reconnect shows the live turn again');
+});

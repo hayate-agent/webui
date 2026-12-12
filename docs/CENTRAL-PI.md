@@ -44,13 +44,23 @@ cache (32 workspaces, at most five minutes). Settings, catalog and credential fi
 metadata changes invalidate it without reading credential contents. Preview
 capacity is independent of persistent chats, and an unverified shutdown retains
 its reservation until native exit is verified. Extension-only edits may take up
-to the five-minute expiry to refresh the displayed defaults. The real chat's
-model state remains authoritative before sending a selected model's first message.
+to the five-minute expiry to refresh the displayed defaults. An explicit
+model and effort choice belongs to the new-chat draft, not its working directory.
+Changing folders keeps that choice and the already-loaded model picker without
+requesting another preview. Without an explicit choice, the preview still uses
+the destination folder's native defaults. The real chat must confirm an explicit
+choice before the WebUI sends the first message.
 
 Both the connector **and the served frontend bundle** must be updated for the
 asynchronous protocol. Updating local source does not update the central image.
-The local gateway can reconnect detached brokers without restarting their native
-PI processes; verify the connected session identities across a gateway restart.
+The local gateway reconnects surviving detached brokers after a gateway restart.
+If a Pi owner cannot answer, the dashboard can still read validated on-disk
+history, including older pages. It cannot infer an idle owner from saved data.
+After a machine reboot, RPC receipts carrying a different kernel boot ID no
+longer reserve the writer. Already selected chats remain available as saved
+history and can be continued explicitly. An unreachable broker from this boot
+(or a legacy receipt without a boot ID) keeps its write reservation and can
+reattach if it returns. None of these recovery paths replays prompts.
 
 ## Native terminals
 

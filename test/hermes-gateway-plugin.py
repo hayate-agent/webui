@@ -107,9 +107,16 @@ async def main():
     seen = []
     async def capture(event):
         seen.append(event)
+        await adapter.on_processing_start(event)
+        started = await adapter.dispatch_http_event({'action': 'read', 'chat_id': chat})
+        assert {'id': event.message_id, 'status': 'processing'} in started['submission_statuses']
         await adapter.on_processing_complete(event, ProcessingOutcome.SUCCESS)
     adapter.handle_message = capture
-    await adapter.dispatch_http_event({'action': 'send', 'chat_id': chat, 'operation_id': str(uuid4()), 'text': 'Hello', 'guide': '<webui_openui>guide</webui_openui>'})
+    prompt_id = str(uuid4())
+    await adapter.dispatch_http_event({'action': 'send', 'chat_id': chat, 'operation_id': prompt_id, 'text': 'Hello', 'guide': '<webui_openui>guide</webui_openui>'})
+    final = await other.dispatch_http_event({'action': 'read', 'chat_id': chat})
+    assert {'id': prompt_id, 'status': 'unknown'} in final['submission_statuses'], 'platform delivery success is not a native model outcome'
+    assert {'id': failed['operationId'], 'status': 'failed'} in final['submission_statuses']
     assert seen and seen[0].channel_prompt == '<webui_openui>guide</webui_openui>', 'dashboard guide is the ephemeral channel prompt'
     assert seen[0].text == 'Hello'
     adapter.handle_message = original_handle

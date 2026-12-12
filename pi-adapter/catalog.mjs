@@ -65,6 +65,15 @@ export class SessionCatalog {
   /** Epoch ms of the last write to the session file of this native session id, or undefined when unknown. */
   activity(nativeId) { return this.times.get(nativeId); }
   list() { return [...this.entries.values()].map(({ header, headerBytes, scanned, size, ...metadata }) => ({ ...metadata, updatedAt: metadata.mtime })).sort((a, b) => b.mtime - a.mtime); }
+  diskIdFor(nativeId) {
+    let id;
+    for (const item of this.entries.values()) {
+      if (item.nativeId !== nativeId) continue;
+      if (id) return undefined; // Never guess between copies with the same native identity.
+      id = item.id;
+    }
+    return id;
+  }
   /** Header + latest name of one session file. The file is read in 1 MiB chunks with EXACT byte offsets; a line is only
    * consumed once its newline has been seen (a line still being written is read again next time), and a line longer than
    * MAX_LINE (an inline image) is skipped without ever being held in memory - names live in short `session_info` lines.
@@ -174,7 +183,11 @@ export class SessionCatalog {
     try {
       const info = await handle.stat();
       if (!info.isFile()) throw Error('Session not in allowed catalog');
-      key = `${id}:${info.size}:${info.mtimeMs}`;
+      const expected = item.headerBytes;
+      const head = Buffer.alloc(expected.length);
+      const { bytesRead } = await handle.read(head, 0, head.length, 0);
+      if (bytesRead !== head.length || !head.equals(expected)) throw Object.assign(Error('Session identity changed'), { code: 'history-identity-changed' });
+      key = `${id}:${info.dev}:${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}`;
       // The full-open budget is for archived catalog reads. A live worker's
       // history must remain accessible after its session grows past that budget.
       if (!liveWorker && info.size > this.maxOpen) throw Error('Session file too large to open in full');

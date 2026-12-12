@@ -18,6 +18,9 @@ export const SEND_REFUSALS = {
   'slash-command': 'PI commands (starting with /) have to be typed in the terminal.',
   'invalid-mode': 'PI did not understand the delivery mode. Choose another one.',
   'idle-unsupported': 'Hermes cannot safely send when idle. Nothing was sent; choose another delivery mode.',
+  'idle-reload': 'Reload the Pi connector in its terminal to enable Send when idle. Nothing was sent.',
+  'idle-capacity': 'The Pi idle queue is full. Nothing was sent; wait and try again.',
+  'idle-unavailable': 'The Pi idle queue is unavailable. Nothing was sent; check the session before retrying.',
   rejected: 'PI did not take the message. Nothing was sent - try again.',
 };
 export function createResumeBar({ resume }) {

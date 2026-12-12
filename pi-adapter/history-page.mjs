@@ -85,15 +85,39 @@ export function sessionUsage(entries, leafId) {
  return { tokens: tokens ?? null, provider, model, thinkingLevel, totals };
 }
 
+// Use native branch order, not creation timestamps: a steer is inserted only
+// after the current step, and an unconsumed queue entry is not in this branch.
+// A tool result or a model step with outstanding tool calls is not a final answer.
+function assistantStatus(entry) {
+ const reason = entry.message?.stopReason;
+ if (reason === 'error') return 'failed';
+ if (reason === 'aborted') return 'cancelled';
+ if (reason === 'length') return 'incomplete';
+ if (reason === 'stop' && !(Array.isArray(entry.message.content) && entry.message.content.some(block => block?.type === 'toolCall'))) return 'completed';
+ return undefined;
+}
+function observeStatus(entry, state) {
+ if (entry.type !== 'message' || entry.message?.role !== 'assistant') return;
+ const terminal = assistantStatus(entry);
+ // A user row after a terminal record is a new input, but steering during
+ // tool steps still belongs to the same turn. Walking backwards allows the
+ // closest earlier terminal record to separate those two groups.
+ if (terminal && (state.afterUser || !state.next)) { state.next = terminal; state.afterUser = false; }
+ else if (!terminal && !state.next) state.active = true;
+}
 export function historyPage(entries, leafId, before) {
  const byId = new Map(entries.map(entry => [entry.id, entry]));
  let entry = byId.get(leafId), cursorFound = !before;
  const seen = new Set(), messages = []; let bytes = 0, more = false;
+ const status = {};
  while (entry && !seen.has(entry.id)) {
   seen.add(entry.id);
+  observeStatus(entry, status);
+  if (entry.message?.role === 'user') status.afterUser = true;
   if (!cursorFound) { if (entry.id === before) cursorFound = true; entry = byId.get(entry.parentId); continue; }
   if (visible(entry)) {
    const message = projectMessage(entry);
+   if (message.role === 'user') message.deliveryStatus = status.next ?? (status.active ? 'processing' : 'accepted');
    const size = Buffer.byteLength(JSON.stringify(message));
    if (messages.length >= 64 || bytes + size > 120000) { more = true; break; }
    messages.unshift(message); bytes += size;
@@ -142,14 +166,18 @@ export function historyOutline(entries, leafId) {
  * `before` is the usual cursor for older pages; `newer` says whether messages after the window exist. */
 export function historyAround(entries, leafId, id, { before = 32, after = 31 } = {}) {
  const byId = new Map(entries.map(entry => [entry.id, entry]));
- const branch = []; const seen = new Set();
- for (let entry = byId.get(leafId); entry && !seen.has(entry.id); entry = byId.get(entry.parentId)) { seen.add(entry.id); if (visible(entry)) branch.push(entry); }
+ const branch = []; const seen = new Set(); const status = { users: new Map() };
+ for (let entry = byId.get(leafId); entry && !seen.has(entry.id); entry = byId.get(entry.parentId)) {
+  seen.add(entry.id); observeStatus(entry, status);
+  if (entry.message?.role === 'user') { status.afterUser = true; status.users.set(entry.id, status.next ?? (status.active ? 'processing' : 'accepted')); }
+  if (visible(entry)) branch.push(entry);
+ }
  branch.reverse();
  const at = branch.findIndex(entry => entry.id === id);
  if (at < 0) throw Object.assign(Error('Message not found'), { status: 404 });
  const picked = []; let bytes = 0;
  // The target first, then alternately older and newer neighbours until the count or the byte budget is used.
- const take = index => { const message = projectMessage(branch[index]); const size = Buffer.byteLength(JSON.stringify(message)); if (picked.length && (bytes + size > 120000 || picked.length >= before + after + 1)) return false; bytes += size; picked.push({ index, message }); return true; };
+ const take = index => { const message = projectMessage(branch[index]); if (message.role === 'user') message.deliveryStatus = status.users.get(message.id); const size = Buffer.byteLength(JSON.stringify(message)); if (picked.length && (bytes + size > 120000 || picked.length >= before + after + 1)) return false; bytes += size; picked.push({ index, message }); return true; };
  take(at);
  let lo = at - 1, hi = at + 1, okLo = true, okHi = true;
  while ((okLo && lo >= 0 && lo >= at - before) || (okHi && hi < branch.length && hi <= at + after)) {

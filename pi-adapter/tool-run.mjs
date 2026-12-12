@@ -71,11 +71,13 @@ export function createToolRun() {
       return call ? { id: call.id, label: call.hint ? `${call.name}: ${call.hint}` : call.name, state: call.state, input: call.input ?? '', output: call.output ?? '', truncated: call.truncated === true } : undefined;
     },
     /** The run as a work record, or undefined when the session made no call. `live`: the turn is still running. */
-    record(sessionId) {
+    record(sessionId, { connected = true } = {}) {
       const current = run(sessionId);
       if (!current?.calls.length) return undefined;
-      const shown = current.calls.slice(-MAX_CALLS);
-      return { id: 'tools', source: 'turn', state: current.ended ? 'returned' : 'active', updatedAt: current.at, hiddenTasks: current.calls.length - shown.length,
+      // A session whose PI is gone (restart, crash) never reports the end of its turn: its open calls are interrupted, not "running" forever.
+      const lost = !connected && !current.ended;
+      const shown = current.calls.slice(-MAX_CALLS).map(call => lost && call.state === 'running' ? { ...call, state: 'failed' } : call);
+      return { id: 'tools', source: 'turn', state: current.ended || lost ? 'returned' : 'active', updatedAt: current.at, hiddenTasks: current.calls.length - shown.length,
         ...(current.model ? { model: current.model, ...(current.reasoning ? { reasoning: current.reasoning } : {}) } : {}),
         tasks: shown.map(call => ({ id: call.id, label: call.hint ? `${call.name}: ${call.hint}` : call.name, state: call.state })) };
     },

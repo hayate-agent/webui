@@ -17,11 +17,20 @@ export const stepState = (record, task) => {
   return isOpenOrder(record) && record.state !== 'active' && !record.actions.includes('stop') ? 'pending' : task.state;
 };
 /** Count live calls, never order plan items. */
+/** Only what the Agents tab lists counts: Main plus Dispatcher/Worker runs. Job runs belong to the Jobs tab, so the header never counts a call the panel below does not show. */
+export const shownInAgents = record => !record?.backgroundJob && record?.source !== 'job-run' && record?.kind !== 'order';
 export const summary = records => {
-  const tasks = (Array.isArray(records) ? records : []).filter(record => !record.backgroundJob && record.kind !== 'order' && record.state === 'active').flatMap(record => record.tasks);
+  const tasks = (Array.isArray(records) ? records : []).filter(record => shownInAgents(record) && record.state === 'active').flatMap(record => Array.isArray(record.tasks) ? record.tasks : []);
   const running = tasks.filter(task => task.state === 'running').length, done = tasks.filter(task => task.state === 'completed').length;
   return tasks.length ? `Tool calls: ${running} running · ${done}/${tasks.length} done` : '';
 };
+/** The header text of the panel: it counts what the open tab lists. Agents = live Main/Dispatcher/Worker runs (tool calls, else the number of runs), never background jobs or their runs; Jobs = open jobs. */
+export function headerCount(records, tab = 'agents') {
+  const list = Array.isArray(records) ? records : [];
+  if (tab === 'jobs') { const open = list.filter(record => record.backgroundJob === true && ['open', 'active'].includes(record.state) && !['ended', 'finished', 'stopped'].includes(record.jobState)).length; return open ? `${open} open` : ''; }
+  const runs = list.filter(record => shownInAgents(record) && ['active', 'queued', 'pending'].includes(record.state)).length;
+  return summary(list) || (runs ? `${runs} active` : '');
+}
 export function visibleWork(records, { finished = 3 } = {}) {
   const list = Array.isArray(records) ? records : [];
   const isActive = record => cardState(record) === 'active' || cardState(record) === 'open';
@@ -51,3 +60,55 @@ export function panelSections(records, { finished = 3 } = {}) {
 }
 /** The order a run worked on, linked by the ID the agent reports (`run.order`), never by matching texts. */
 export const orderOfRun = (run, records) => typeof run?.order === 'string' && Array.isArray(records) ? records.find(record => record.backgroundJob === true && (record.jobId ?? record.orderId) === run.order) : undefined;
+
+/** Model name for display: the last path segment, without a provider prefix (`anthropic/claude-haiku-5-5` -> `claude-haiku-5-5`). */
+const shortModel = model => typeof model === 'string' && model ? model.split('/').at(-1) : '';
+const ROLES = new Set(['simple', 'medium', 'high']);
+/** The Dispatcher sub-tasks of ONE dispatch as a checklist: each worker run that names a step and a complexity role (the agent reports both)
+ * is one item "role · model", ordered by step number. The routing (classifier) run is not a sub-task. Records without a dispatch or without
+ * step metadata (older agents, the plain worker strategy) are not grouped: they keep their own card. */
+export function dispatchChecklists(records) {
+  const groups = new Map();
+  for (const record of Array.isArray(records) ? records : []) {
+    if (record?.source !== 'worker' || typeof record.dispatchId !== 'string' || !ROLES.has(record.role) || !Number.isSafeInteger(record.step)) continue;
+    const group = groups.get(record.dispatchId) ?? []; groups.set(record.dispatchId, group);
+    const known = group.find(item => item.step === record.step);
+    // A step that was retried or escalated keeps one line: the newest attempt (the agent lists the newest first). Older attempts
+    // are still part of the checklist (`attempts`), so they are not shown again as loose cards.
+    const entry = { id: record.id, step: record.step, role: record.role, model: shortModel(record.model), state: record.state, record };
+    if (!known) { group.push({ ...entry, attempts: [record] }); continue; }
+    known.attempts.push(record);
+    // The newest attempt by its own time, independent of the list order of the adapter; a live attempt always wins.
+    const live = item => ['active', 'queued', 'pending'].includes(item.state), time = item => Number.isFinite(item.updatedAt) ? item.updatedAt : 0;
+    if ((live(record) && !live(known.record)) || (live(record) === live(known.record) && time(record) > time(known.record))) Object.assign(known, entry);
+  }
+  return [...groups].map(([dispatchId, steps]) => withPlan(dispatchId, steps, records));
+}
+const PLAN_STATES = { done: 'returned', running: 'active', pending: 'pending', gap: 'failed' };
+const planText = (value, n) => typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, n) : '';
+/** Adds what the Dispatcher planned (newer agents send `dispatchPlan` once per dispatch): the title, sequential or parallel, what each
+ * step does, and the steps that have no run yet, so the operator sees the whole plan and can judge the chosen roles before they run. */
+function withPlan(dispatchId, steps, records) {
+  const source = records.filter(record => record?.dispatchId === dispatchId && record.dispatchPlan && Array.isArray(record.dispatchPlan.steps))
+    .sort((a, b) => (Number.isFinite(b.updatedAt) ? b.updatedAt : 0) - (Number.isFinite(a.updatedAt) ? a.updatedAt : 0))[0]?.dispatchPlan;
+  for (const step of steps) {
+    const title = planText(step.record.stepTitle, 300); if (title) step.title = title;
+    if (Number.isSafeInteger(step.record.stepIndex)) step.index = step.record.stepIndex;
+    if (step.record.parallel === true) step.parallel = true;
+  }
+  const earlier = Number.isSafeInteger(source?.completedEarlier) && source.completedEarlier > 0 ? { completedEarlier: source.completedEarlier } : {};
+  const plan = source && ['sequential', 'parallel'].includes(source.mode) ? { title: planText(source.title, 160), mode: source.mode, ...earlier } : undefined;
+  if (plan) for (const item of source.steps.slice(0, 20)) {
+    if (!item || !Number.isSafeInteger(item.id) || !ROLES.has(item.role)) continue;
+    const known = steps.find(step => step.step === item.id);
+    const index = Number.isSafeInteger(item.index) ? item.index : item.id, title = planText(item.title, 300);
+    if (known) { known.title ??= title || undefined; known.index ??= index; if (plan.mode === 'parallel') known.parallel = true; continue; }
+    // Planned but not started: no run, no model yet; the role is the Dispatcher's choice.
+    steps.push({ id: `plan-${dispatchId}-${item.id}`, step: item.id, index, role: item.role, model: '', state: PLAN_STATES[item.state] ?? 'pending',
+      title: title || undefined, planned: true, attempts: [], ...(plan.mode === 'parallel' ? { parallel: true } : {}) });
+  }
+  const order = step => Number.isSafeInteger(step.index) ? step.index : step.step;
+  return { dispatchId, ...(plan ? { plan } : {}), steps: steps.sort((a, b) => order(a) - order(b)) };
+}
+/** "simple · claude-haiku-5-5", or only the role while the model is not known yet. */
+export const stepLabel = step => [step?.role, step?.model].filter(Boolean).join(' · ');

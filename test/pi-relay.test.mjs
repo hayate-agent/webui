@@ -71,7 +71,7 @@ test('an approved relay with a legacy deadline still scopes routes and rejects r
   for (const input of [{ streamId: '../x', messageId: 'm1', emoji: '👍' }, { streamId: 'existing', messageId: 5, emoji: '👍' }, { streamId: 'existing', messageId: 'm1', emoji: 'x'.repeat(17) }, { streamId: 'existing', messageId: 'm1', emoji: '👍', remove: 'yes' }, { streamId: 'existing', messageId: 'm1', emoji: '👍', route: '/abort' }])
     assert.equal((await neutral('messages', { action: 'react', ...input })).ok, false, JSON.stringify(input));
   assert.equal(calls, afterStop + 1, 'a malformed reaction never reaches the adapter');
-  assert.deepEqual((await neutral('projects', { action: 'list' })).result.features, ['working-directory-v1', 'directory-create-v1', 'turn-control-v1', 'pi-live-v1', 'work-list-v1', 'work-step-v1', 'session-model-v1', 'reactions-v1']);
+  assert.deepEqual((await neutral('projects', { action: 'list' })).result.features, ['working-directory-v1', 'directory-create-v1', 'turn-control-v1', 'pi-live-v1', 'work-list-v1', 'work-step-v1', 'session-model-v1', 'reactions-v1', 'work-items-central-v1']);
   const denied = once(ws, 'response'); ws.emit('message', Buffer.from(JSON.stringify({ ...frame, id: randomUUID(), input: { action: 'pi', route: '/api/auth/session' } })), false); assert.equal((await denied)[0].ok, false); assert.equal(calls, 3);
   const creation = { action: 'create', projectId: null, cwd: '/fixture', title: 'New', idempotencyKey: randomUUID() };
   const invoke = async input => { const answer = once(ws, 'response'); ws.emit('message', Buffer.from(JSON.stringify({ type: 'request', id: randomUUID(), capability: 'streams', input })), false); return (await answer)[0]; };

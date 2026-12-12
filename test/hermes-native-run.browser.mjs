@@ -54,6 +54,9 @@ try {
  await page.getByRole('button', { name: 'Actions for agent Kalliope native observation replay', exact: true }).click();
  await page.getByRole('menuitem', { name: 'Select sessions…', exact: true }).click();
  await page.getByRole('dialog').getByRole('button', { name: 'Open as chat' }).click();
+ // A replayed native run is not confirmed live (its cards are `open`, not `active`), so the Agents panel files them under the folded "Past runs".
+ const past = page.locator('details.work-panel-accordion').filter({ has: page.locator('summary', { hasText: 'Past runs' }) });
+ await past.locator('summary').waitFor(); if (!await past.evaluate(node => node.open)) await past.locator('summary').click();
  const main = page.locator('.work-card[data-work-id="main"]'); await main.waitFor();
  assert.match(await main.textContent(), /Run harmless terminal command/);
  assert.equal(await main.locator('.work-task-label').count(), 2);

@@ -5,6 +5,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createPiService } from '../pi-adapter/service.mjs';
 import { createDashboard } from '../server/server.mjs';
 import { speechFromEnvironment } from '../server/speech.mjs';
+import { startCentralWorkItems, defaultDataDirectory } from '../server/work-items/index.mjs';
 
 const projectRoot = fileURLToPath(new URL('../', import.meta.url));
 export async function startLocal(env = process.env) {
@@ -22,14 +23,15 @@ export async function startLocal(env = process.env) {
   const origin = `http://127.0.0.1:${port}`;
   const adapter = await createPiService({ directory, roots, defaultCwd: env.PI_WEBUI_DEFAULT_CWD, port: env.PI_WEBUI_PORT === undefined ? 0 : Number(env.PI_WEBUI_PORT), executable: env.PI_WEBUI_EXECUTABLE ?? 'pi', sessionRoots: env.PI_WEBUI_SESSION_ROOTS?.split('\n').filter(Boolean) ?? [] });
   let dashboard;
+  const workItems = env.HAYATE_WORK_ITEMS === '0' ? undefined : await startCentralWorkItems({ directory: defaultDataDirectory(env), id: env.HAYATE_WEBUI_INSTANCE_ID, label: env.HAYATE_WEBUI_NAME || 'Local WebUI' });
   try {
-    dashboard = await createDashboard({ origin, upstream: env.HAYATE_AGENT_URL, speech: speechFromEnvironment(env),
+    dashboard = await createDashboard({ origin, upstream: env.HAYATE_AGENT_URL, speech: speechFromEnvironment(env), workItems,
       piUpstream: `http://127.0.0.1:${adapter.server.address().port}`,
       upstreamOrigin: env.HAYATE_AGENT_ORIGIN, upstreamServername: env.HAYATE_AGENT_TLS_NAME,
       ca: env.HAYATE_AGENT_CA_FILE ? await readFile(env.HAYATE_AGENT_CA_FILE) : undefined,
     });
-  } catch (error) { await adapter.stop(); throw error; }
-  return { origin, adapterOrigin: `http://127.0.0.1:${adapter.server.address().port}`, directory, extension: path.join(projectRoot, 'pi-adapter/extension.mjs'), async stop() { await dashboard.stop(); await adapter.stop(); } };
+  } catch (error) { workItems?.stop(); await adapter.stop(); throw error; }
+  return { origin, adapterOrigin: `http://127.0.0.1:${adapter.server.address().port}`, directory, extension: path.join(projectRoot, 'pi-adapter/extension.mjs'), async stop() { await dashboard.stop(); workItems?.stop(); await adapter.stop(); } };
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {

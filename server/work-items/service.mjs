@@ -1,0 +1,185 @@
+// Central Work Items service of one WebUI backend (rule work-items-central-webui-backend).
+// - One WebUI = one connection ID (`webui-<hash of its instance ID>`, never a fixed name) = one storage scope. An agent that is a
+//   member of several WebUIs gets one connection per WebUI; data, grants and ACLs never cross scopes.
+// - The operations, references and results are the plugin's (vendored contract.mjs), so agent tools are identical to the local ones.
+// - Project ACLs: no ACL record = every connected agent may do everything (the default). An ACL lists principals
+//   (`operator`, `agents` = every connected agent, `agent:<id>`) with permissions read / write / assign / manage.
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { WorkItems, ops, problem, schema as s, action, validate, task as taskView, fail, patch, WorkError } from './contract.mjs';
+
+export const PERMISSIONS = ['read', 'write', 'assign', 'manage'];
+export const DEFAULT_PROJECT = { id: 'default', title: 'Inbox' };
+export const CENTRAL_FEATURE = 'work-items-central-v1';
+const DAY = 86400000;
+const hash = value => createHash('sha256').update(String(value)).digest('hex');
+export const connectionFor = instanceId => {
+  if (typeof instanceId !== 'string' || !/^[A-Za-z0-9_.:-]{8,200}$/.test(instanceId)) throw Error('Invalid WebUI instance ID');
+  return `webui-${hash(instanceId).slice(0, 16)}`;
+};
+const principalPattern = /^(operator|agents|agent:[A-Za-z0-9_-]{1,80})$/;
+const aclSchema = s.obj({ entries: { type: 'array', maxItems: 100, items: s.obj({
+  principal: { type: 'string', pattern: principalPattern.source },
+  permissions: { type: 'array', maxItems: 4, items: { type: 'string', enum: PERMISSIONS } },
+}, ['principal', 'permissions']) } }, ['entries']);
+const find = (row, type) => row ?? fail('not_found', `${type} not found`);
+
+export function createWorkItemsService({ storage, instanceId, label = 'WebUI', now = () => Date.now(),
+  retention = { completedTaskMs: 90 * DAY, eventMs: 30 * DAY }, grantMs = 30 * DAY }) {
+  const connection = connectionFor(instanceId), scope = connection;
+  const get = (kind, id) => storage.get(scope, kind, id);
+  const put = (kind, id, data) => storage.put(scope, kind, id, data);
+  const tx = fn => storage.transaction(fn);
+  if (!get('project', DEFAULT_PROJECT.id)) put('project', DEFAULT_PROJECT.id, { ...DEFAULT_PROJECT, createdAt: new Date(now()).toISOString(), createdBy: 'operator' });
+
+  const agentKey = principal => principal.kind === 'agent' ? `agent:${principal.id}` : 'operator';
+  const connected = id => get('agent', id)?.connected === true;
+  /** Effective permissions of a principal on a project. */
+  function permissions(principal, projectId = DEFAULT_PROJECT.id) {
+    if (principal.kind === 'operator') return new Set(PERMISSIONS);
+    if (principal.kind !== 'agent' || !connected(principal.id)) return new Set();
+    const acl = get('acl', projectId);
+    if (!acl) return new Set(PERMISSIONS); // Default: all connected agents may do everything.
+    const out = new Set();
+    for (const entry of acl.entries) if (entry.principal === 'agents' || entry.principal === agentKey(principal)) entry.permissions.forEach(p => out.add(p));
+    return out;
+  }
+  const require = (principal, projectId, permission) => {
+    if (!permissions(principal, projectId ?? DEFAULT_PROJECT.id).has(permission)) fail('forbidden', `Missing ${permission} permission on this project`);
+  };
+  const projectOf = t => t.project ?? DEFAULT_PROJECT.id;
+  const users = () => [{ id: 'operator', name: 'Operator' }, ...storage.list(scope, 'agent').filter(a => a.connected).map(a => ({ id: `agent:${a.id}`, name: a.name }))];
+  const checkUsers = ids => { const known = new Set(users().map(u => u.id)); for (const id of ids) if (!known.has(id)) fail('not_found', 'User not found'); };
+  const stamp = () => new Date(now()).toISOString();
+  const status = (t, value) => ({ ...t, completed: value === 'done', nativeStatus: value, completedAt: value === 'done' ? (t.completedAt ?? stamp()) : null });
+  const visible = t => { const { comments, completedAt, createdAt, updatedAt, ...rest } = t; return rest; };
+  /** Newly assigned agents get a durable event: pulled with list_assignment_events, pushed over AgentLink by deliver(). */
+  const announce = (t, before = []) => {
+    for (const user of t.assignees ?? []) if (user.startsWith('agent:') && !before.includes(user))
+      storage.append(scope, { type: 'assignment_added', agent: user.slice(6), detectedAt: stamp(), taskId: t.id }, now());
+  };
+  const edit = (principal, id, permission, fn) => tx(() => {
+    const t = find(get('task', id), 'Task'); require(principal, projectOf(t), permission);
+    const next = { ...t, ...fn(t), updatedAt: stamp() }; put('task', id, next); announce(next, t.assignees); return visible(next);
+  });
+
+  function adapter(principal) {
+    return {
+      status: 'ready',
+      list_tasks: () => storage.list(scope, 'task').filter(t => permissions(principal, projectOf(t)).has('read')).map(visible),
+      get_task: ({ task }) => { const t = find(get('task', task), 'Task'); require(principal, projectOf(t), 'read'); return visible(t); },
+      list_projects: () => storage.list(scope, 'project').filter(p => permissions(principal, p.id).has('read')).map(({ id, title }) => ({ id, title })),
+      get_project: ({ project }) => { const p = find(get('project', project), 'Project'); require(principal, p.id, 'read'); return { id: p.id, title: p.title }; },
+      create_project: ({ title }) => { const p = { id: randomUUID(), title, createdAt: stamp(), createdBy: agentKey(principal) }; put('project', p.id, p); return { id: p.id, title }; },
+      list_assignable_users: ({ text }) => users().filter(u => !text || u.name.toLowerCase().includes(text.toLowerCase())),
+      create_task: ({ project, assignees = [], title, description, due }) => tx(() => {
+        if (project) find(get('project', project), 'Project');
+        require(principal, project, 'write'); if (assignees.length) { require(principal, project, 'assign'); checkUsers(assignees); }
+        const t = status({ id: randomUUID(), project: project ?? null, assignees, title, description: description ?? null, due: due ?? null, author: agentKey(principal), comments: [], createdAt: stamp(), updatedAt: stamp() }, 'open');
+        put('task', t.id, t); announce(t); return visible(t);
+      }),
+      update_task: ({ task, ...a }) => edit(principal, task, 'write', () => patch(a, { title: 'title', description: 'description', due: 'due' })),
+      set_task_project: ({ task, project }) => edit(principal, task, 'write', () => { find(get('project', project), 'Project'); require(principal, project, 'write'); return { project }; }),
+      set_task_assignees: ({ task, assignees }) => edit(principal, task, 'assign', () => { checkUsers(assignees); return { assignees }; }),
+      complete_task: ({ task }) => edit(principal, task, 'write', t => status(t, 'done')),
+      reopen_task: ({ task }) => edit(principal, task, 'write', t => status(t, 'open')),
+      describe: ({ task, project }) => ({ actions: task ? [
+        action('internal.add_comment', 'Add a comment', s.obj({ text: s.str }, ['text'])),
+        action('internal.list_comments', 'Read comments', s.obj({})),
+        action('internal.set_status', 'Move the task to a status', s.obj({ status: { type: 'string', enum: ['open', 'in_progress', 'done'] } }, ['status'])),
+      ] : project ? [
+        action('webui.get_project_acl', 'Read who may read, write, assign or manage this project (no ACL: every connected agent may do everything)', s.obj({})),
+        action('webui.set_project_acl', 'Replace the project ACL; principals: operator, agents (every connected agent), agent:<id>. An empty list restores the default.', aclSchema),
+      ] : [] }),
+      async invoke_provider_action({ task, project, action: id, arguments: args }) {
+        if (id === 'webui.get_project_acl') return { result: getAcl(principal, project) };
+        if (id === 'webui.set_project_acl') return { result: setAcl(principal, project, args.entries) };
+        if (id === 'internal.list_comments') { const t = find(get('task', task), 'Task'); require(principal, projectOf(t), 'read'); return { result: t.comments }; }
+        if (id === 'internal.set_status') return { task: edit(principal, task, 'write', t => status(t, args.status)) };
+        return { task: edit(principal, task, 'write', t => ({ comments: [...t.comments, { id: randomUUID(), text: args.text, author: agentKey(principal), createdAt: stamp() }] })) };
+      },
+    };
+  }
+
+  function getAcl(principal, project = DEFAULT_PROJECT.id) {
+    find(get('project', project), 'Project'); require(principal, project, 'read');
+    const acl = get('acl', project);
+    return acl ? { project, default: false, entries: acl.entries, updatedAt: acl.updatedAt, updatedBy: acl.updatedBy } : { project, default: true, entries: [{ principal: 'agents', permissions: PERMISSIONS }] };
+  }
+  function setAcl(principal, project = DEFAULT_PROJECT.id, entries) {
+    return tx(() => {
+      find(get('project', project), 'Project'); require(principal, project, 'manage');
+      validate({ entries }, aclSchema, 'acl');
+      if (!entries.length) storage.remove(scope, 'acl', project);
+      else put('acl', project, { project, entries: entries.map(e => ({ principal: e.principal, permissions: [...new Set(e.permissions)] })), updatedAt: stamp(), updatedBy: agentKey(principal) });
+      return getAcl(principal.kind === 'operator' ? principal : { kind: 'operator' }, project);
+    });
+  }
+
+  /** Events of the calling agent (all for the operator), in the plugin's list_assignment_events shape. */
+  const events = principal => ({
+    list(after, limit) {
+      const rows = []; let cursor = after, latest = after;
+      while (rows.length < limit) {
+        const batch = storage.events(scope, cursor, 100); if (!batch.length) break;
+        for (const e of batch) {
+          cursor = latest = e.seq;
+          if (principal.kind === 'agent' && e.agent !== principal.id) continue;
+          const t = get('task', e.taskId); if (!t || !permissions(principal, projectOf(t)).has('read')) continue;
+          rows.push({ id: e.seq, type: e.type, detectedAt: e.detectedAt, task: taskRef(t) }); if (rows.length >= limit) break;
+        }
+      }
+      return { events: rows, next: rows.at(-1)?.id ?? cursor, latest, truncated: false };
+    },
+  });
+  const descriptor = { id: connection, provider: 'webui', label };
+  const taskRef = t => taskView(descriptor, visible(t));
+  /** Run one operation exactly like the plugin tool `plugin_work_items_<op>` would. */
+  async function run(principal, op, input = {}, signal) {
+    const items = new WorkItems({ defaultConnection: connection, events: events(principal) });
+    items.register({ ...descriptor, adapter: adapter(principal) });
+    return items.run(op, input, signal);
+  }
+  /** The tool result string of the plugin (`{ ok, ... }`). */
+  async function tool(principal, op, input) {
+    try { return { ok: true, ...await run(principal, op, input) }; }
+    catch (e) { return { ok: false, error: problem(e) }; }
+  }
+
+  // Agents: the roster of this WebUI decides who is connected; grants are bearer tokens bound to one agent and this scope.
+  function syncAgents(roster) {
+    return tx(() => {
+      const ids = new Set();
+      for (const a of roster) {
+        if (!a || typeof a.id !== 'string' || !/^[A-Za-z0-9_-]{1,80}$/.test(a.id)) continue;
+        ids.add(a.id);
+        const prior = get('agent', a.id) ?? {};
+        put('agent', a.id, { ...prior, id: a.id, name: typeof a.name === 'string' && a.name ? a.name.slice(0, 120) : a.id, agentType: typeof a.agentType === 'string' ? a.agentType : 'hayate',
+          features: Array.isArray(a.features) ? a.features.filter(f => typeof f === 'string').slice(0, 200) : [], connected: true, seenAt: stamp() });
+      }
+      for (const a of storage.list(scope, 'agent')) if (!ids.has(a.id) && a.connected) put('agent', a.id, { ...a, connected: false });
+      return [...ids];
+    });
+  }
+  function issueGrant(agentId) {
+    find(get('agent', agentId), 'Agent');
+    const token = randomBytes(32).toString('base64url'), expiresAt = now() + grantMs;
+    tx(() => { put('grant', hash(token), { agentId, expiresAt, createdAt: now() }); put('agent', agentId, { ...get('agent', agentId), grantExpiresAt: expiresAt }); });
+    return { token, expiresAt };
+  }
+  /** Bearer token -> agent principal of THIS WebUI, or undefined (unknown, expired, other WebUI, disconnected agent). */
+  function authenticate(token) {
+    if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(token)) return undefined;
+    const grant = get('grant', hash(token));
+    if (!grant || grant.expiresAt <= now() || !connected(grant.agentId)) return undefined;
+    return { kind: 'agent', id: grant.agentId };
+  }
+  const prune = () => storage.prune({ now: now(), ...retention });
+  // Pushes only tasks the agent may read NOW: an ACL change or a move into a restricted project stops delivery.
+  const pending = (agentId, limit = 50) => storage.pending(scope, 1000).filter(e => e.agent === agentId)
+    .flatMap(e => { const t = get('task', e.taskId); return t && permissions({ kind: 'agent', id: agentId }, projectOf(t)).has('read') ? [{ id: e.seq, type: e.type, detectedAt: e.detectedAt, task: taskRef(t) }] : []; })
+    .slice(0, limit);
+  const ack = seq => storage.ack(scope, seq);
+  return { connection, scope, label, run, tool, adapter, permissions, getAcl, setAcl, syncAgents, issueGrant, authenticate, prune, pending, ack,
+    agent: id => get('agent', id), agents: () => storage.list(scope, 'agent'), record: (kind, id, data) => data === undefined ? get(kind, id) : put(kind, id, data) };
+}
+export { ops, problem, WorkError };

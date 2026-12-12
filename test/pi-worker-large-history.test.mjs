@@ -35,11 +35,12 @@ test('live worker history larger than catalog full-open limit preserves active b
   }
   async close() { this.emit('exit'); }
  }
+ const worker = new Fake();
  let service;
  try {
   const catalog = new SessionCatalog([root]); await catalog.refresh();
   await assert.rejects(catalog.snapshot(catalog.list()[0].id), /too large/);
-  service = await createPiService({ directory: dir, roots: [dir], sessionRoots: [root], makeRpc: () => new Fake() });
+  service = await createPiService({ directory: dir, roots: [dir], sessionRoots: [root], makeRpc: () => worker });
   const origin = `http://127.0.0.1:${service.server.address().port}`;
   const created = await fetch(origin + '/api/pi/sessions', { method: 'POST', headers: { origin, 'content-type': 'application/json', 'x-hayate-webui': '1' }, body: JSON.stringify({ cwd: dir }) });
   assert.equal(created.status, 201);
@@ -52,5 +53,12 @@ test('live worker history larger than catalog full-open limit preserves active b
   const around = await fetch(origin + '/api/pi/sessions/large-worker/around?message=active');
   assert.equal(around.status, 200);
   assert.deepEqual((await around.json()).messages.map(message => message.id), ['root', 'active']);
+  worker.closed = true;
+  const offline = await fetch(origin + '/api/pi/sessions/large-worker?view=remote');
+  assert.equal(offline.status, 200);
+  const fallback = await offline.json();
+  assert.equal(fallback.readOnly, true);
+  assert.equal(fallback.stale, true);
+  assert.deepEqual(fallback.messages.map(message => message.id), ['root', 'other'], 'fallback uses the last persisted branch, not unverified live state');
  } finally { if (service) await service.stop(); await rm(dir, { recursive: true, force: true }); }
 });

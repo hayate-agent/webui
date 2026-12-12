@@ -8,9 +8,11 @@ import { createComposer } from './ui/composer.jsx';
 import { createMediaDrafts, uploadImageChunks } from './media-drafts.js';
 import { choiceToSend, modelOutcome, readBackOutcome, handoverMessage, awaitStartup, sidebarState } from '/startup-request.js';
 import { renderChatMessage, renderLiveThinking, renderLiveTool, tickElapsed } from './ui/message.jsx';
+import { holds, defer } from './selection-guard.js';
 import { setupMobileNavigation } from './mobile-nav.js';
 import { createSessionCard } from './ui/session-card.jsx';
 import { settleReceipts } from './receipts.js';
+import { messageStatusBadge, renderMessageStatus } from './message-status.js';
 import { retrySubmission } from './submission-retry.js';
 import { pendingMessages, newestTime, splitReceipts, liveRows } from './pending-order.js';
 import { renderContextMeter } from './ui/context-meter.jsx';
@@ -54,12 +56,15 @@ import { createDashboardStage, dashboardChip } from './dashboard-stage.js';
 import { createDock, dockIcon } from './dock.js';
 import { preferences } from './preferences.js';
 import { openAppearance } from './appearance.js';
+import { SORT_MODES, sortOf, customOrderOf, sortChats, dormantHours, hasOwnDormant, splitDormant, nextDormantAt, reorder, parseHours, chatKey, DEFAULT_DORMANT_HOURS } from './chat-order.js';
 import { createAgentManagement } from './agent-management.js';
 import { installSpeechInput } from './speech-input.js';
 import { sendsOnEnter, labelEnterKey } from './enter-to-send.js';
 import { mountSlashCompletion } from './slash-completion.js';
 import { installTouchGestures } from './touch-gestures.js';
 import { openSpeechSettings } from './speech-settings.js';
+import { openDueSettings } from './work-items-due-settings.js';
+import { syncCentralWorkItems, stableUuid } from './work-items-central.js';
 export { discoverAgent };
 
 export async function mountWorkspace({ request, notice, markdown }) {
@@ -216,12 +221,12 @@ export async function mountWorkspace({ request, notice, markdown }) {
     }
     return request(`/api/workspace/agents/${agentId}/request`, { capability, input });
   };
-  const startupRequest = (agentId, input) => {
+  const startupRequest = (agentId, input, stillCurrent = () => true) => {
     const features = agentSnapshots.get(agentId)?.features ?? agentRoster.find(agent => agent.id === agentId)?.features ?? [];
     if (!features.includes('async-chat-create-v1')) return peerRequest(agentId, 'streams', input);
     const revision = navigationRevision;
     return awaitStartup(data => peerRequest(agentId, 'streams', data), { ...input, async: true }, {
-      current: () => navigationRevision === revision,
+      current: () => navigationRevision === revision && stillCurrent(),
       notify: message => { if (input.action === 'create') notice(message); },
     }).then(result => { if (input.action === 'create' && errorBox.textContent.startsWith('PI is starting…')) notice(''); return result; });
   };
@@ -340,7 +345,9 @@ export async function mountWorkspace({ request, notice, markdown }) {
   });
   const folderDefaults = new Map(); // agent id -> pending or reported default; never infer it from roots
   const folderRetryDelay = new Map();
-  const newChatModels = new Map(); // agent id -> live initial catalogue and local draft choice
+  const newChatModels = new Map(); // [agent, project, cwd] -> native defaults and catalogue preview
+  const newChatModelChoices = new Map(); // [agent, project] -> explicit draft picker state, independent of cwd
+  const newChatModelChoiceKey = (agentId, destination) => JSON.stringify([agentId, destination]);
   // In an open chat the same button shows that chat's folder and moves the chat there (`chat-directory-change-v1`):
   // the agent refuses while work runs; afterwards tools, review and the conversation continue in the new folder.
   const openChatFolder = () => {
@@ -389,11 +396,9 @@ export async function mountWorkspace({ request, notice, markdown }) {
     folderChoice = { agentId, cwd }; renderTargets(); renderDashboard();
   });
   function updateFolderModels(agentId, oldCwd, cwd) {
-    const prior = newChatModels.get(JSON.stringify([agentId, null, oldCwd]));
-    const nextKey = JSON.stringify([agentId, null, cwd]);
-    if (cwd !== oldCwd) {
-      if (prior?.selected) newChatModels.set(nextKey, { loading: true, current: { ...prior.current }, selected: true, pendingChoice: { ...prior.current }, refresh: true });
-      else newChatModels.delete(nextKey); // Re-read defaults even when this folder was visited earlier.
+    // Only native defaults depend on the folder. Re-read them on a revisit if no choice overrides them.
+    if (cwd !== oldCwd && !newChatModelChoices.has(newChatModelChoiceKey(agentId, null))) {
+      newChatModels.delete(JSON.stringify([agentId, null, cwd]));
     }
   }
   folder.type = 'button'; folder.className = 'ui-folder-choice'; folder.setAttribute('aria-label', 'Choose working directory (optional)');
@@ -451,6 +456,19 @@ export async function mountWorkspace({ request, notice, markdown }) {
   composer.addEventListener('dragover', event => { if (event.dataTransfer.types.includes('Files')) event.preventDefault(); });
   composer.addEventListener('drop', event => { if (event.dataTransfer.files.length) { event.preventDefault(); addImages(event.dataTransfer.files); } });
   const drafts = new Map(), acceptedMessages = new Map();
+  // Retain presentation-only receipts when a connector can report an exact
+  // submission outcome before (or without) a native transcript row. This is
+  // deliberately separate from the retry ledger and contains no payload.
+  const storedReceipts = new Map();
+  try { for (const [key, rows] of JSON.parse(sessionStorage.getItem('workspace.status-receipts') ?? '[]')) storedReceipts.set(key, rows); } catch { /* Optional display cache. */ }
+  function cacheStatusReceipts(key, receipts) {
+    const rows = receipts.filter(row => row.retainStatus && !row.refused && !row.unconfirmed && row.deliveryStatus).slice(-16)
+      .map(({ id, text, mode, sentAt, deliveryStatus, messageId }) => ({ id, text, mode, sentAt, deliveryStatus, messageId, exactIdentity: true, retainStatus: true, keepDraft: true, previousIds: [] }));
+    storedReceipts.delete(key);
+    if (rows.length) storedReceipts.set(key, rows);
+    while (storedReceipts.size > 16) storedReceipts.delete(storedReceipts.keys().next().value);
+    try { sessionStorage.setItem('workspace.status-receipts', JSON.stringify([...storedReceipts])); } catch { /* Storage is optional. */ }
+  }
   let activeDraftKey;
   // A new chat has one draft, whichever agent is picked afterwards: text typed before choosing the agent must not vanish.
   const draftKey = () => remoteSelection ? JSON.stringify(['remote', remoteSelection.agentId, remoteSelection.streamId]) : streamId ? JSON.stringify(['local', streamId, projectId ?? null]) : JSON.stringify(['new', projectId ?? null]);
@@ -536,11 +554,28 @@ export async function mountWorkspace({ request, notice, markdown }) {
   const rail = createTimelineRail({ scroller: body, source: activeHistory, jump: jumpToMessage });
   // The newest message I sent floats at the top of the chat while it is out of view (same source as the rail).
   const pinned = createPinnedMessage({ scroller: body, source: activeHistory, jump: jumpToMessage });
-  chatArea.append(body, rail.element, pinned.element);
+  // Away from the end of the chat a round arrow brings the view to the newest message in one click (an older, detached window first re-reads the newest).
+  const toEnd = button('↓', () => { const selection = remoteSelection; if (selection?.detached) return jumpToLatest(selection); activeHistory()?.viewport.scrollToEnd(); showToEnd(); });
+  toEnd.className = 'chat-to-end'; toEnd.hidden = true; toEnd.title = 'Scroll to the latest message'; toEnd.setAttribute('aria-label', 'Scroll to the latest message');
+  let toEndFrame;
+  function showToEnd() {
+    toEndFrame = undefined;
+    const history = activeHistory();
+    toEnd.hidden = !history || (!remoteSelection?.detached && body.scrollHeight - body.scrollTop - body.clientHeight < 160);
+  }
+  const queueToEnd = () => { if (toEndFrame === undefined) toEndFrame = requestAnimationFrame(showToEnd); };
+  body.addEventListener('scroll', queueToEnd, { passive: true });
+  new ResizeObserver(queueToEnd).observe(body);
+  new MutationObserver(queueToEnd).observe(body, { childList: true });
+  chatArea.append(body, rail.element, pinned.element, toEnd);
   // The dashboard of a chat stands NEXT to the chat (wide screens) or above it (narrow ones): the chat column keeps its own composer.
   const split = node('div', undefined, 'workspace-split'), chatColumn = node('div', undefined, 'workspace-chat-column');
   // The agent's work (steps, router and subagent runs) stands to the RIGHT of the chat; it only exists for agents that announce `work-list-v1`.
   const featuresOf = agentId => agentSnapshots.get(agentId)?.features ?? agentRoster.find(item => item.id === agentId)?.features;
+  // Due-task settings live where the Work Items plugin runs: on the agent. The shared dashboard has none itself, so the
+  // agents that announce `work-items-due-v1` are offered instead (the dialog decides by the dashboard's own answer).
+  const openDue = () => openDueSettings({ request, notice, peer: (...args) => peerRequest(...args),
+    agents: agentRoster.filter(agent => agent.id !== 'local' && featuresOf(agent.id)?.includes('work-items-due-v1')).map(agent => ({ id: agent.id, name: agent.name })) });
   const controls = createAgentControls({ featuresOf, capabilities: () => capabilities, peerRequest: (...args) => peerRequest(...args), request });
   function inlineWorkHeader(root, title, close) {
     const head = node('header', undefined, 'work-panel-inline-header');
@@ -680,11 +715,15 @@ export async function mountWorkspace({ request, notice, markdown }) {
     }
     if (!work.hidden) {
       const state = work.status === 'stale' ? 'no answer' : work.summary;
-      items.push({ id: 'agents', icon: 'agents', pressed: !work.collapsed, status: work.status, label: `${work.collapsed ? 'Show' : 'Hide'} the Agents panel${state ? ` (${state})` : ''}`, onClick: () => workPanel.setCollapsed(!work.collapsed) });
+      // The panel's views are switched here, in the dock: Agents (with the panel's on/off), Jobs and Crons. A click on the view that is shown folds the panel.
+      const shownView = work.collapsed ? undefined : work.view;
+      items.push({ id: 'agents', icon: 'agents', pressed: shownView === 'agents', status: work.status, label: `${shownView === 'agents' ? 'Hide' : 'Show'} the Agents panel${state ? ` (${state})` : ''}`, onClick: () => shownView === 'agents' ? workPanel.setCollapsed(true) : workPanel.showView('agents') });
+      if (work.views.includes('jobs')) items.push({ id: 'jobs', icon: 'jobs', pressed: shownView === 'jobs', label: shownView === 'jobs' ? 'Hide Jobs' : 'Show Jobs', onClick: () => shownView === 'jobs' ? workPanel.setCollapsed(true) : workPanel.showView('jobs') });
+      if (work.views.includes('crons')) items.push({ id: 'crons', icon: 'crons', pressed: shownView === 'crons', label: shownView === 'crons' ? 'Hide Crons' : 'Show Crons', onClick: () => shownView === 'crons' ? workPanel.setCollapsed(true) : workPanel.showView('crons') });
       if (work.finished) items.push({ id: 'runs', icon: 'runs', label: `Finished runs (${work.finished})`, onClick: () => workPanel.showFinished() });
     }
-    // Orders belong to the agent, not to the chat: they join the dock only when the chat has something to switch anyway (the agent's menu always has them).
-    if (items.length && canOpenWorkList(agentId ?? 'local')) items.push({ id: 'orders', icon: 'orders', label: workListLabel(agentId ?? 'local'), onClick: () => openOrders(agentId ?? 'local', agentRoster.find(item => item.id === agentId)?.name ?? agentId ?? 'local') });
+    // Due-task settings of the Work Items plugin: always in the dock, so the form is one click away (the dialog itself reports a missing or outdated plugin).
+    items.push({ id: 'due-tasks', icon: 'tasks', label: 'Fällige Aufgaben / Due tasks', onClick: () => openDue() });
     dock.set(items);
   };
   syncDock();
@@ -698,7 +737,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
     else { events?.close(); clearTimeout(eventsRetry); clearTimeout(interruptedTimer); interruptedTimer = undefined; agentPicker.value = 'local'; }
   }
   $('new').textContent = '＋ New chat';
-  $('new').onclick = run(async () => { management = false; navigationRevision++; newChatModels.clear(); folderDefaults.clear(); folderChoice = undefined; streamId = undefined; clearRemote(); projectId = undefined; browsingAgent = ownAgentId; peerState = agentSnapshots.get(ownAgentId); navigation.show({ kind: 'home' }); renderTree(); renderTargets(); renderDashboard(); beginEvents(); input.focus(); });
+  $('new').onclick = run(async () => { management = false; navigationRevision++; newChatModels.clear(); newChatModelChoices.clear(); folderDefaults.clear(); folderChoice = undefined; streamId = undefined; clearRemote(); projectId = undefined; browsingAgent = ownAgentId; peerState = agentSnapshots.get(ownAgentId); navigation.show({ kind: 'home' }); renderTree(); renderTargets(); renderDashboard(); beginEvents(); input.focus(); });
   $('search').oninput = () => renderTree();
   // Hash navigation: the address names the selection; back/forward/reload restore it.
   const navigation = createNavigation({ open: async route => {
@@ -738,7 +777,8 @@ export async function mountWorkspace({ request, notice, markdown }) {
         agent.features = snapshot.features ?? agent.features ?? [];
         agentSnapshots.set(agent.id, snapshot);
         if (browsingAgent === agent.id && !remoteSelection) { peerState = snapshot; renderTargets(); renderDashboard(); }
-        if (remoteSelection?.agentId === agent.id) workPanel.open(`${agent.id}\u0000${remoteSelection.streamId}`);
+        // The open chat's folder button needs this agent's features and list; discovery may finish after the chat was drawn.
+        if (remoteSelection?.agentId === agent.id) { workPanel.open(`${agent.id}\u0000${remoteSelection.streamId}`); renderFolder(); }
         renderTree();
       }
     }));
@@ -760,7 +800,26 @@ export async function mountWorkspace({ request, notice, markdown }) {
     renderTree();
     if (restoreRevision !== undefined) { const pending = restoreRevision; restoreRevision = undefined; if (pending === navigationRevision) void run(() => navigation.restore())(); }
     void discoverRoster(agentRoster, generation).catch(() => {});
+    scheduleWorkItemsSync(5000);
     return true;
+  }
+  // Central Work Items of this WebUI (work-items-central.js): connect agents and push assignments, once a minute.
+  let workItemsTimer, workItemsAvailable = true;
+  const workItemsChat = async (agentId, { title, text, key }) => {
+    const stream = await startupRequest(agentId, { action: 'create', projectId: null, title, idempotencyKey: await stableUuid(key, 'chat') });
+    await peerRequest(agentId, 'messages', { action: 'send', streamId: stream.id, id: await stableUuid(key, 'message'), text });
+  };
+  function scheduleWorkItemsSync(delay = 60000) {
+    if (!workItemsAvailable) return;
+    clearTimeout(workItemsTimer);
+    workItemsTimer = setTimeout(async () => {
+      try {
+        const result = await syncCentralWorkItems({ request, openChat: workItemsChat, featuresOf,
+          connect: (agentId, input) => peerRequest(agentId, 'messages', input) });
+        if (!result.available) { workItemsAvailable = false; return; }
+      } catch { /* the next run retries */ }
+      scheduleWorkItemsSync();
+    }, delay);
   }
   agentPicker.onchange = run(async () => {
     management = false; navigationRevision++;
@@ -831,9 +890,12 @@ export async function mountWorkspace({ request, notice, markdown }) {
   }
   let treeSignature;
   let treeRevealed = false;
+  // Which chats rest right now (changes with time alone): part of the sidebar signature, re-checked once a minute.
+  const dormantMark = () => [['local', state], ...agentSnapshots].map(([id, source]) => [id, splitDormant(source?.streams ?? [], dormantHours(preferences.value, id)).dormant.map(item => item.id)]);
+  setInterval(() => { if (!document.hidden) renderTree(); }, 60000);
   function renderTree() {
     if (drag) { redrawAfterDrag = true; return; }
-    const signature = JSON.stringify({ state: sidebarState(state), hiddenAgents: [...hiddenAgents], pinned: pinnedKeys(), agents: agentRoster.map(({ id, name, features }) => ({ id, name, features })), order: agentOrder(), snapshots: [...agentSnapshots].map(([id, source]) => [id, sidebarState(source)]), query: $('search').value, projectId, streamId, remoteSelection: remoteSelection && { agentId: remoteSelection.agentId, streamId: remoteSelection.streamId }, browsingAgent });
+    const signature = JSON.stringify({ state: sidebarState(state), hiddenAgents: [...hiddenAgents], pinned: pinnedKeys(), chatOrder: [preferences.value.sort, preferences.value.order, preferences.value.dormant], dormantNow: dormantMark(), agents: agentRoster.map(({ id, name, features }) => ({ id, name, features })), order: agentOrder(), snapshots: [...agentSnapshots].map(([id, source]) => [id, sidebarState(source)]), query: $('search').value, projectId, streamId, remoteSelection: remoteSelection && { agentId: remoteSelection.agentId, streamId: remoteSelection.streamId }, browsingAgent });
     if (signature === treeSignature) return;
     treeSignature = signature;
     const scrollTop = tree.scrollTop, scrollLeft = tree.scrollLeft;
@@ -952,6 +1014,35 @@ export async function mountWorkspace({ request, notice, markdown }) {
       void load('status');
     });
   }
+  // Maximum wait for an idle moment before an automatic update restart (host-validated, 0..3600 s; empty = default).
+  function updateRestartDialog(agentId, name) {
+    openWorkspaceDialog(`Update restart · ${name}`, root => {
+      root.classList.add('mcp-oauth-dialog');
+      const status = node('p', 'Loading…'); status.setAttribute('role', 'status');
+      const label = node('label', 'Maximum wait for an idle moment (seconds, 0–3600; empty = default)');
+      const input = document.createElement('input'); input.type = 'number'; input.min = '0'; input.max = '3600'; input.step = '1'; input.inputMode = 'numeric';
+      label.append(input);
+      const show = result => {
+        input.value = String(result.updateIdleWaitSeconds);
+        status.textContent = `An installed update restarts once no turn is running, at the latest after ${result.updateIdleWaitSeconds} s (${result.source}).${result.restartPending ? ' An update is waiting now.' : ''}`;
+      };
+      const run = async payload => {
+        save.disabled = reset.disabled = true;
+        try { show(await controls.agentSettings(agentId, payload)); }
+        catch (error) { status.textContent = error.message || 'Agent settings are unavailable.'; }
+        finally { save.disabled = reset.disabled = false; }
+      };
+      const save = button('Save', () => {
+        const raw = input.value.trim(), seconds = Number(raw);
+        if (raw === '') return run({ operation: 'set', updateIdleWaitSeconds: null });
+        if (!Number.isInteger(seconds) || seconds < 0 || seconds > 3600) { status.textContent = 'Enter whole seconds from 0 to 3600.'; return; }
+        return run({ operation: 'set', updateIdleWaitSeconds: seconds });
+      });
+      const reset = button('Reset to default', () => run({ operation: 'set', updateIdleWaitSeconds: null }));
+      root.append(status, label, save, reset);
+      void run({ operation: 'get' });
+    });
+  }
   function mcpToolAccessDialog(agentId, name) {
     openWorkspaceDialog(`MCP tool access · ${name}`, root => {
       root.classList.add('mcp-oauth-dialog');
@@ -1044,6 +1135,40 @@ export async function mountWorkspace({ request, notice, markdown }) {
     });
     return content;
   }
+  // Picks the order of one agent's chats. Custom starts from the order the operator sees now, so nothing jumps when switching to it.
+  function chooseSort(agentId, mode, source) {
+    const owner = ownerOf(agentId), patch = { sort: { agent: owner, mode } };
+    if (mode === 'custom' && !customOrderOf(preferences.value, agentId).length) {
+      const visible = (source?.streams ?? []).filter(item => !item.deleted && !item.archived && !isHidden('chat', agentId, item.id));
+      const keys = sortChats(visible, sortOf(preferences.value, agentId), { agentId }).map(item => chatKey(agentId, item.id));
+      if (keys.length) patch.order = { agent: owner, keys };
+    }
+    return preferences.update(patch).catch(error => notice(`The order could not be saved: ${error.message}`));
+  }
+  // Settings of the dormant area: this agent's interval (empty = the central default) and the central default itself. Hours; 0 = never.
+  function dormantDialog(agentId, name, { centralOnly = false } = {}) {
+    openWorkspaceDialog(centralOnly ? 'Ruhend / Dormant' : `Ruhend / Dormant · ${name}`, root => {
+      root.classList.add('mcp-oauth-dialog');
+      const intro = node('p', 'A chat without activity for this many hours moves to the area "Ruhend / Dormant" below the list. Nothing is removed. 0 = never.');
+      const status = node('p', ''); status.setAttribute('role', 'status');
+      const hoursInput = (label, placeholder) => { const wrapper = node('label', label); const input = styleControl(document.createElement('input')); input.type = 'text'; input.inputMode = 'numeric'; input.placeholder = placeholder; wrapper.append(input); return { wrapper, input }; };
+      const own = centralOnly ? undefined : hoursInput(`Interval for ${name} (hours; empty = central default)`, String(preferences.value.dormant.hours));
+      const central = hoursInput('Central default for all agents (hours)', String(DEFAULT_DORMANT_HOURS));
+      if (own) own.input.value = hasOwnDormant(preferences.value, agentId) ? String(preferences.value.dormant.agents[ownerOf(agentId)]) : '';
+      central.input.value = String(preferences.value.dormant.hours);
+      const save = button('Save', async () => {
+        const centralHours = parseHours(central.input.value), ownText = own?.input.value.trim() ?? '', ownHours = ownText === '' ? null : parseHours(ownText);
+        if (centralHours === undefined || ownHours === undefined) { status.textContent = 'Enter whole hours from 0 to 8760.'; return; }
+        save.disabled = true; status.textContent = '';
+        try {
+          if (centralHours !== preferences.value.dormant.hours) await preferences.update({ dormant: { agent: null, hours: centralHours } });
+          if (own && ownHours !== (hasOwnDormant(preferences.value, agentId) ? preferences.value.dormant.agents[ownerOf(agentId)] : null)) await preferences.update({ dormant: { agent: ownerOf(agentId), hours: ownHours } });
+          status.textContent = preferences.serverBacked ? 'Saved.' : 'Saved in this browser only.';
+        } catch (error) { status.textContent = error.message || 'Could not be saved.'; } finally { save.disabled = false; }
+      });
+      root.append(intro, ...(own ? [own.wrapper] : []), central.wrapper, save, status);
+    });
+  }
   function renderAgentTree(source, agentId, name) {
     const fragment = node('section', undefined, 'workspace-agent-group'); fragment.dataset.agentId = agentId ?? 'local';
     const choose = () => { agentPicker.value = agentId ?? 'local'; agentPicker.onchange(); };
@@ -1055,6 +1180,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
       ...(canOpenWorkList(agentId ?? 'local') ? [[`${workListLabel(agentId ?? 'local')}…`, () => openOrders(agentId ?? 'local', name)]] : []),
       ...(controls.canManageHermesMcpServer(agentId ?? 'local') ? [['MCP server…', () => hermesMcpServerDialog(agentId ?? 'local', name)]] : []),
       ...(controls.canManageExternalTools(agentId ?? 'local') ? [['MCP tool access…', () => mcpToolAccessDialog(agentId ?? 'local', name)]] : []),
+      ...(controls.canManageAgentSettings(agentId ?? 'local') ? [['Update restart…', () => updateRestartDialog(agentId ?? 'local', name)]] : []),
       ...(agentId ? [['Refresh chats', () => showAgentStreams(agentId)]] : []),
       ...(agentId && agentRoster.find(item => item.id === agentId)?.features?.includes('project-create-v1') ? [['New project…', () => remoteProjectDialog(agentId)]] : []),
       ...(agentId && agentRoster.find(item => item.id === agentId)?.features?.includes('stream-lifecycle-v1') ? [['Archived / removed chats…', () => restoreRemoteChats(agentId, source)]] : []),
@@ -1063,7 +1189,15 @@ export async function mountWorkspace({ request, notice, markdown }) {
       ['Hide agent from sidebar', () => setAgentHidden(agentId ?? 'local', true)],
     ])); more.setAttribute('aria-label', `${canBindSessions(source.features) ? 'Actions' : 'Settings'} for agent ${name}`);
     label.classList.add(...headingButtonClass.split(' ')); add.classList.add(...iconButtonClass.split(' ')); more.classList.add(...iconButtonClass.split(' '));
-    header.append(label, add, more); fragment.append(header);
+    // Sort icon: the order of this agent's chats (stored per operator on the server, so it is the same on every device).
+    const sorting = sortOf(preferences.value, agentId), sortLabel = SORT_MODES.find(item => item.value === sorting)?.label ?? '';
+    const sortButton = button('', event => popup(event, [
+      ...SORT_MODES.map(mode => [`${mode.value === sorting ? '✓' : '\u2003'} ${mode.label}`, () => chooseSort(agentId, mode.value, source)]),
+      ['Ruhend / Dormant…', () => dormantDialog(agentId, name)],
+    ]));
+    sortButton.append(dockIcon('sort')); sortButton.dataset.sortButton = ''; sortButton.setAttribute('aria-label', `Sort chats of ${name}`); sortButton.title = `Sort: ${sortLabel}`;
+    sortButton.classList.add(...iconButtonClass.split(' '));
+    header.append(label, add, sortButton, more); fragment.append(header);
     // Drag the agent (with its chats) to another place in the list: drop it on another agent.
     header.draggable = true;
     // While dragging, a line shows where the agent lands: above or below the agent under the pointer.
@@ -1097,6 +1231,9 @@ export async function mountWorkspace({ request, notice, markdown }) {
     const chatLabel = stream => stream.title?.trim() ? stream.title : 'Untitled chat';
     const matches = stream => chatLabel(stream).toLocaleLowerCase().includes(query);
     const notPinned = stream => !isPinned(agentId, stream.id);
+    let resting = new Set(); // ids of the chats that rest; set once the standalone list is built (before any project list is drawn)
+    const sortMode = sortOf(preferences.value, agentId);
+    const ordered = list => sortChats(list, sortMode, { agentId, order: customOrderOf(preferences.value, agentId) });
     // A chat of THIS agent may be dropped into another project (or out of its project); the target under the pointer is outlined.
     const chatDropTarget = (element, projectId) => {
       element.ondragover = event => {
@@ -1120,9 +1257,32 @@ export async function mountWorkspace({ request, notice, markdown }) {
         if (agentId) event.dataTransfer.setData(REMOTE_STREAM, JSON.stringify({ agentId, streamId: stream.id })); else event.dataTransfer.setData('application/x-hayate-stream', stream.id);
         if (isPinned(agentId, stream.id)) event.dataTransfer.setData('application/x-hayate-pin', pinKey(agentId, stream.id));
         event.dataTransfer.effectAllowed = 'move'; element.classList.add('is-dragging');
-        beginDrag({ kind: 'chat', agentId: ownerOf(agentId), streamId: stream.id, projectId: stream.projectId ?? null, pinKey: pinKey(agentId, stream.id) });
+        beginDrag({ kind: 'chat', agentId: ownerOf(agentId), streamId: stream.id, projectId: stream.projectId ?? null, pinKey: pinKey(agentId, stream.id), pinned: isPinned(agentId, stream.id) });
       };
       element.ondragend = endDrag;
+      // Own order: a chat dropped on a chat of the same list (same project, or both outside any project) goes in front of / behind it.
+      // Anything else (another project, a pin) is handled by the list around it as before.
+      if (sortMode === 'custom' && !isPinned(agentId, stream.id)) {
+        element.classList.add('is-reorderable');
+        const sameList = () => drag?.kind === 'chat' && drag.agentId === ownerOf(agentId) && !drag.pinned && drag.streamId !== stream.id && drag.projectId === (stream.projectId ?? null);
+        const lower = event => { const box = element.getBoundingClientRect(); return event.clientY > box.top + box.height / 2; };
+        element.addEventListener('dragover', event => {
+          if (!sameList()) return;
+          event.preventDefault(); event.stopPropagation(); event.dataTransfer.dropEffect = 'move'; clearDropMarks();
+          element.classList.add(lower(event) ? 'is-drop-last' : 'is-drop-before');
+        });
+        element.addEventListener('dragleave', event => { if (!element.contains(event.relatedTarget)) element.classList.remove('is-drop-before', 'is-drop-last'); });
+        element.addEventListener('drop', event => {
+          if (!sameList()) return;
+          event.preventDefault(); event.stopPropagation();
+          const rows = [...element.parentElement.querySelectorAll(':scope > .workspace-stream-row.is-reorderable')], keys = rows.map(item => chatKey(agentId, item.dataset.streamId));
+          const next = rows[rows.indexOf(element) + 1], before = lower(event) ? (next ? chatKey(agentId, next.dataset.streamId) : null) : chatKey(agentId, stream.id);
+          // A chat from the dormant area is dragged into this list: it joins the shown ones (and is no longer unknown to `reorder`).
+          const dragged = chatKey(agentId, drag.streamId); if (!keys.includes(dragged)) keys.push(dragged);
+          const keysNow = reorder(keys, dragged, before, customOrderOf(preferences.value, agentId)); clearDropMarks();
+          if (keysNow) preferences.update({ order: { agent: ownerOf(agentId), keys: keysNow } }).catch(error => notice(`The order could not be saved: ${error.message}`));
+        });
+      }
       if (isPinned(agentId, stream.id)) {
         element.classList.add('is-pinned'); element.dataset.pinKey = pinKey(agentId, stream.id);
         const mark = node('span', undefined, 'workspace-pin-mark'); mark.setAttribute('role', 'img'); mark.setAttribute('aria-label', 'Pinned'); mark.title = 'Pinned';
@@ -1139,7 +1299,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
         const details = node('details'); details.dataset.projectId = project.id;
         const key = `workspace.expand.${agentId ?? 'local'}.${project.id}`;
         details.open = !!query || sessionStorage.getItem(key) !== 'false';
-        const members = streams.filter(s => s.projectId === project.id && matches(s) && notPinned(s)).sort(newest);
+        const members = ordered(streams.filter(s => s.projectId === project.id && matches(s) && notPinned(s) && !resting.has(s.id)));
         const summary = node('summary');
         const label = button(`${members.some(s => s.unread) ? '● ' : ''}${project.title}`, () => { browsingAgent = agentId; peerState = agentId ? source : undefined; return selectProject(project.id); });
         const toggle = button(details.open ? '▾' : '▸', () => {});
@@ -1166,7 +1326,14 @@ export async function mountWorkspace({ request, notice, markdown }) {
       return group;
     }
     const standalone = node('section', undefined, 'standalone-chats'); standalone.setAttribute('aria-label', 'Chats without project');
-    standalone.append(...streams.filter(s => !projects.some(p => p.id === s.projectId) && matches(s) && notPinned(s)).sort(newest).map(row));
+    const loose = streams.filter(s => !projects.some(p => p.id === s.projectId) && matches(s) && notPinned(s));
+    // Chats that rest (no activity for the agent's interval) leave their list, also inside a project, for the "Dormant" area below; nothing is
+    // removed. A working chat and one with news stay where they are, searching shows everything, and the area opens by itself when it holds the open chat.
+    const hours = query ? 0 : dormantHours(preferences.value, agentId);
+    const { dormant } = splitDormant(ordered(streams.filter(s => matches(s) && notPinned(s))), hours);
+    resting = new Set(dormant.map(item => item.id));
+    const active = ordered(loose).filter(item => !resting.has(item.id));
+    standalone.append(...active.map(row));
     if (agentId) {
       chatDropTarget(standalone, null);
       standalone.ondrop = event => {
@@ -1178,6 +1345,15 @@ export async function mountWorkspace({ request, notice, markdown }) {
       chatDropTarget(standalone, null);
       standalone.ondrop = run(async event => { event.preventDefault(); await change('streams', event.dataTransfer.getData('application/x-hayate-stream'), { projectId: null }); });
       if (!standalone.childElementCount) standalone.append(node('p', 'Drop a chat here to remove its project.', 'workspace-context'));
+    }
+    // The dormant area: collapsed, below the chats in use. Its state is remembered per agent in this tab; it opens by itself when it holds the open chat.
+    const dormantArea = dormant.length ? node('details', undefined, 'workspace-dormant') : null;
+    if (dormantArea) {
+      const key = `workspace.dormant.${ownerOf(agentId)}`, openId = remoteSelection?.agentId === agentId ? remoteSelection.streamId : agentId ? undefined : streamId;
+      dormantArea.open = sessionStorage.getItem(key) === 'true' || dormant.some(item => item.id === openId);
+      dormantArea.addEventListener('toggle', () => { try { sessionStorage.setItem(key, String(dormantArea.open)); } catch { /* A blocked store only forgets the state. */ } });
+      const summary = node('summary', `Ruhend / Dormant · ${dormant.length}`); summary.title = `No activity for ${hours} h or more`;
+      dormantArea.append(summary, ...dormant.map(row));
     }
     // The pinned chats of this agent, first, in the operator's order. They are shown whatever their project (the project list below keeps them too only when not pinned).
     const pinnedStreams = pinnedOf(pinnedKeys(), agentId, streams.filter(matches));
@@ -1204,7 +1380,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
       };
       fragment.append(section);
     }
-    fragment.append(children(), standalone); return fragment;
+    fragment.append(children(), standalone); if (dormantArea) fragment.append(dormantArea); return fragment;
   }
   function renderTargets() {
     renderFolder();
@@ -1246,47 +1422,69 @@ export async function mountWorkspace({ request, notice, markdown }) {
       const destination = newChatDestination();
       const cwd = !destination && canChooseDirectory(agent.features) ? newChatCwd(agentId) : '';
       const draftKey = JSON.stringify([agentId, destination, cwd]);
-      let draft = newChatModels.get(draftKey);
-      if (!draft || draft.refresh) {
-        const retained = draft?.pendingChoice;
+      const choiceKey = newChatModelChoiceKey(agentId, destination);
+      const loadDefaults = stillCurrent => startupRequest(agentId, { action: 'new-chat-models', projectId: destination, ...(cwd ? { cwd } : {}) }, stillCurrent);
+      const repaint = () => {
+        if (browsingAgent === agentId && !remoteSelection && !streamId && !management && newChatDestination() === destination &&
+            (destination || !canChooseDirectory(agent.features) || newChatCwd(agentId) === cwd)) renderDashboard();
+      };
+      if (!newChatModelChoices.has(choiceKey)) {
         const attempt = attempts.get(`remote:${projectId}:${agentId}:new`);
-        const pending = retained ?? ((attempt?.cwd ?? '') === cwd ? attempt?.modelChoice : undefined);
-        draft = { loading: true, current: pending && typeof pending === 'object' ? { ...pending } : {}, ...(pending && typeof pending === 'object' ? { selected: true, pendingChoice: pending } : {}) }; newChatModels.set(draftKey, draft);
-        startupRequest(agentId, { action: 'new-chat-models', projectId: destination, ...(cwd ? { cwd } : {}) }).then(result => {
-          draft.loading = false; draft.models = result.models ?? []; draft.current = draft.pendingChoice ?? result.current ?? {};
-          if (browsingAgent === agentId && !remoteSelection) renderDashboard();
+        if ((attempt?.cwd ?? '') === cwd && attempt?.modelChoice && typeof attempt.modelChoice === 'object') {
+          newChatModelChoices.set(choiceKey, { current: { ...attempt.modelChoice } });
+        }
+      }
+      let draft = newChatModelChoices.get(choiceKey) ?? newChatModels.get(draftKey);
+      const usesDefaults = () => newChatModels.get(draftKey) === draft && !newChatModelChoices.has(choiceKey);
+      if (!draft) {
+        draft = { loading: true, current: {} }; newChatModels.set(draftKey, draft);
+        loadDefaults(usesDefaults).then(result => {
+          if (!usesDefaults()) return;
+          draft.loading = false; draft.models = result.models ?? []; draft.current = result.current ?? {};
+          repaint();
         }).catch(error => {
+          if (newChatModels.get(draftKey) !== draft) return;
           draft.loading = false;
-          if (error.code === 'navigation-changed') {
-            if (newChatModels.get(draftKey) === draft) newChatModels.delete(draftKey);
-          } else draft.error = true;
-          if (browsingAgent === agentId && !remoteSelection) renderDashboard();
+          if (error.code === 'navigation-changed') newChatModels.delete(draftKey);
+          else draft.error = true;
+          repaint();
         });
       }
       const refreshDefaults = async () => {
-        if (draft.loading || draft.error || draft.selected || draft.refreshing) return;
+        if (!usesDefaults() || draft.loading || draft.error || draft.refreshing) return;
         draft.refreshing = true;
         try {
-          const result = await startupRequest(agentId, { action: 'new-chat-models', projectId: destination, ...(cwd ? { cwd } : {}) });
-          if (newChatModels.get(draftKey) !== draft || draft.selected) return;
+          const result = await loadDefaults(usesDefaults);
+          if (!usesDefaults()) return;
           const models = result.models ?? [], current = result.current ?? {};
           if (JSON.stringify([models, current]) === JSON.stringify([draft.models, draft.current])) return;
           draft.models = models; draft.current = current;
-          if (browsingAgent === agentId && !remoteSelection && !streamId && !management) renderDashboard();
+          repaint();
         } catch { /* The picker remains usable with the last known defaults. */ }
         finally { draft.refreshing = false; }
       };
       draft.refreshDefaults = refreshDefaults;
       const labelOf = () => draft.loading ? 'Loading model and effort…' : draft.error ? 'Retry loading model and effort' : `${draft.current.model ?? 'Default model'}${draft.current.thinking ? ` · ${draft.current.thinking}` : ''}`;
-      // One button per draft: repaints move it instead of replacing it, so an open picker keeps its anchor
-      // and a choice is shown on the button that is actually on screen.
-      const choose = draft.button ??= button(labelOf(), () => {
-        if (draft.error) { draft.refresh = true; renderDashboard(); return; }
+      // Keep the same anchor across repaints and folder changes after a choice.
+      const choose = draft.button ??= node('button');
+      choose.type = 'button';
+      choose.onclick = run(() => {
+        if (draft.error) { newChatModels.delete(draftKey); renderDashboard(); return; }
         void refreshDefaults();
         return openModelPicker(choose, {
-        load: async () => ({ models: draft.models, current: draft.current }),
-        apply: async choice => { draft.current = { ...draft.current, ...choice }; draft.selected = true; draft.pendingChoice = { ...draft.current }; choose.textContent = choose.title = labelOf(); return { current: draft.current }; },
-      });
+          load: async () => {
+            // A restored submission already has a choice; fetch its catalogue only if the user opens the picker.
+            draft.models ??= (await loadDefaults()).models ?? [];
+            return { models: draft.models, current: draft.current };
+          },
+          apply: async choice => {
+            draft.current = { ...draft.current, ...choice };
+            if (newChatModels.get(draftKey) === draft) newChatModels.delete(draftKey);
+            newChatModelChoices.set(choiceKey, draft);
+            choose.textContent = choose.title = labelOf();
+            return { current: draft.current };
+          },
+        });
       });
       choose.textContent = choose.title = labelOf();
       choose.disabled = draft.loading;
@@ -1360,10 +1558,10 @@ export async function mountWorkspace({ request, notice, markdown }) {
               throw Error('Delivery is still unconfirmed. The message was not resent.');
             } finally { retry.disabled = false; }
           });
-          row.append(node('small', 'Acceptance unconfirmed'), retry);
+          row.append(retry);
         }
         return row;
-      } }) };
+      }, guard: { holds, defer } }) };
     }
     fragment.append(localHistory.viewport.element);
     if (stream.activity) {
@@ -1386,7 +1584,8 @@ export async function mountWorkspace({ request, notice, markdown }) {
     recoveryTimer = setTimeout(() => {
       if (revision === navigationRevision && target === JSON.stringify([browsingAgent, projectId, remoteSelection?.streamId])) void refreshRemote();
     }, state.delay + 1);
-    connection(false);
+    // One failed read is a blink, not a lost agent: the dot turns red only when the second one in a row fails too.
+    if (state.failures >= 2) connection(false);
   }
   function refreshRecovered(target, revision) {
     if (revision !== navigationRevision) return;
@@ -1494,12 +1693,56 @@ export async function mountWorkspace({ request, notice, markdown }) {
   // Receipts of messages sent but not yet in the agent's history stand in the list at the time they were sent.
   const shownMessages = (selection, messages, pending) => {
     const receipts = pending ?? acceptedMessages.get(JSON.stringify(['remote', selection.agentId, selection.streamId])) ?? [];
-    const staged = new Set(receipts.map(receipt => receipt.id));
-    messages = messages.filter(message => message.accepted !== false || !staged.has(message.id));
+    const staged = new Set(receipts.map(receipt => receipt.messageId ?? receipt.id));
+    messages = messages.filter(message => message.role !== 'user' || !staged.has(message.id));
     if (!selection.detached && selection.liveActivity?.textAt) return withLive(chronological([...messages, ...pendingMessages(receipts)]), selection.liveActivity);
     const { sorted } = splitReceipts(receipts, selection.detached ? 0 : visibleLiveText(selection.liveText)?.length ?? 0);
     return sorted.length ? chronological([...messages, ...pendingMessages(sorted)]) : messages;
   };
+  const submissionLookup = (agentId, streamId, id, mode) => peerRequest(agentId, 'messages', { action: 'submission-status', streamId, id, ...(mode === 'idle' ? { mode } : {}) });
+  function updateIdleReceipt(receipt, status) {
+    receipt.queued = status === 'queued';
+    receipt.unconfirmed = status === 'unknown';
+    receipt.refused = status === 'rejected';
+    receipt.sending = false;
+    receipt.retryable = receipt.unconfirmed || receipt.refused;
+    if (status === 'accepted') receipt.deliveryStatus = 'accepted';
+  }
+  function retainIdleAttempt(project, agentId, streamId, receipt) {
+    if (!receipt.payload) return;
+    const prefix = `remote:${project}:${agentId}:${streamId}:idle:`;
+    const existing = [...attempts].find(([key, value]) => key.startsWith(prefix) && value.id === receipt.id);
+    const { previousIds, sentAt, floor, payload } = receipt;
+    const value = { ...existing?.[1], id: receipt.id, text: receipt.text, mode: 'idle', queued: true, attachments: payload.attachments, receipt: { previousIds, sentAt, floor } };
+    attempts.set(existing?.[0] ?? `${prefix}${receipt.id}`, value);
+    sessionStorage.setItem('workspace.pending', JSON.stringify([...attempts]));
+  }
+  let checkingIdle = false;
+  async function checkIdleReceipts() {
+    const selection = remoteSelection;
+    if (checkingIdle || !selection || document.hidden) return;
+    const { agentId, streamId } = selection;
+    const key = JSON.stringify(['remote', agentId, streamId]);
+    const queued = acceptedMessages.get(key)?.filter(item => item.queued && !item.retrying);
+    if (!queued?.length) return;
+    checkingIdle = true;
+    let changed = false;
+    try {
+      for (const receipt of queued) {
+        if (remoteSelection !== selection) break;
+        let result;
+        try { result = await submissionLookup(agentId, streamId, receipt.id, 'idle'); } catch { continue; }
+        if (!receipt.queued || !['accepted', 'rejected', 'unknown'].includes(result?.status)) continue;
+        updateIdleReceipt(receipt, result.status);
+        if (result.status === 'accepted') reconcileDelivered(agentId, streamId, receipt);
+        changed = true;
+      }
+    } finally {
+      checkingIdle = false;
+      if (changed && remoteSelection === selection) { selection.signature = undefined; void showRemote(selection, true).catch(() => {}); }
+    }
+  }
+  setInterval(() => { void checkIdleReceipts(); }, 5000);
   function retryIcon(fn) {
     const control = button('↻', fn);
     control.title = 'Retry message';
@@ -1514,12 +1757,13 @@ export async function mountWorkspace({ request, notice, markdown }) {
     const receipt = acceptedMessages.get(key)?.find(item => item.id === id);
     if (!receipt?.retryable || receipt.retrying || (!receipt.unconfirmed && !receipt.refused)) return;
     receipt.retrying = true; control.disabled = true;
+    const submittedProject = projectId;
     // Never let an acknowledgement from this action clear or repopulate the composer.
     receipt.keepDraft = true;
     const redraw = () => { if (remoteSelection === selection) { selection.signature = undefined; void showRemote(selection, true).catch(() => {}); } };
     try {
       const result = await retrySubmission({ payload: receipt.payload, refused: receipt.refused,
-        lookup: () => peerRequest(agentId, 'messages', { action: 'submission-status', streamId, id }),
+        lookup: () => submissionLookup(agentId, streamId, id, receipt.mode),
         send: async payload => {
           if (remoteSelection !== selection || selection.conversation?.readOnly || selection.stale) throw Error('Chat changed. The message was not resent.');
           // Once a new send starts, the old refusal no longer proves anything about its outcome.
@@ -1529,21 +1773,33 @@ export async function mountWorkspace({ request, notice, markdown }) {
         },
       });
       if (result?.refused) { receipt.refused = true; throw Error(SEND_REFUSALS[result.refused] ?? SEND_REFUSALS.rejected); }
+      if (result?.queued === true) { updateIdleReceipt(receipt, 'queued'); retainIdleAttempt(submittedProject, agentId, streamId, receipt); return; }
       if (result?.accepted !== true) throw Error('Delivery is still unconfirmed.');
-      receipt.unconfirmed = false;
+      applyDeliveryReceipt(receipt, result);
       reconcileDelivered(agentId, streamId, receipt);
       if (remoteSelection === selection) notice('');
-    } finally { receipt.retrying = false; control.disabled = false; redraw(); }
+    } finally { receipt.retrying = false; receipt.sending = false; control.disabled = false; redraw(); }
   }
   const definiteRefusal = error => error?.code === 'PRE_DELIVERY_REJECTED' || ((error?.status === 409 || error?.status === undefined) && (error?.message === 'Input was not delivered.' || error?.message === 'Input was not delivered. Wait for the external order to settle, or stop it, before sending an operator follow-up.'));
+  function applyDeliveryReceipt(receipt, delivery, { authoritative = false } = {}) {
+    receipt.sending = false;
+    receipt.queued = false;
+    receipt.unconfirmed = false;
+    receipt.retryable = false;
+    receipt.refused = false;
+    if (typeof delivery?.messageId === 'string') receipt.messageId = delivery.messageId;
+    if (authoritative) receipt.observedStatus = true;
+    if ((authoritative || !receipt.observedStatus) && messageStatusBadge(delivery?.deliveryStatus)) receipt.deliveryStatus = delivery.deliveryStatus;
+    receipt.deliveryStatus ??= 'accepted';
+  }
   function pendingRow(message, selection) {
     const row = node('article', undefined, 'message user ui-chat-message pending-receipt'); row.dataset.pending = 'true';
     const parts = splitReply(message.text);
     if (parts.quote) { const quote = node('button', undefined, 'message-quote'); quote.type = 'button'; quote.setAttribute('aria-expanded', 'false'); quote.append(node('span', parts.quote, 'message-quote-text')); row.append(quote); }
     if (parts.body) row.append(node('p', parts.body));
-    const { previews, note } = message.pendingReceipt;
+    const { previews, status } = message.pendingReceipt;
     if (previews?.length) { const pictures = node('div', undefined, 'tui-receipt-images'); for (const preview of previews) { const image = node('img'); image.src = preview.url; image.alt = preview.name; pictures.append(image); } row.append(pictures); }
-    row.append(node('small', note, 'tui-receipt'));
+    row.append(renderMessageStatus(status));
     if (message.pendingReceipt.retryable) {
       const retry = retryIcon(() => retryRemoteReceipt(selection, message.pendingReceipt.id, retry));
       retry.disabled = message.pendingReceipt.retrying || selection.stale === true || selection.conversation?.readOnly === true;
@@ -1639,15 +1895,35 @@ export async function mountWorkspace({ request, notice, markdown }) {
     conversation.messages = chronological(conversation.messages); // display order
     selection.before = conversation.before;
     const receiptKey = JSON.stringify(['remote', selection.agentId, selection.streamId]);
-    const accepted = acceptedMessages.get(receiptKey) ?? [];
-    // Only the agent's own read proves delivery (see receipts.js); a cached page never does.
-    const { pending: unsettled, delivered } = settleReceipts(accepted.filter(receipt => !receipt.refused), conversation.messages, { authoritative: !warmPage });
-    const pendingAccepted = [...unsettled, ...accepted.filter(receipt => receipt.refused)];
+    let accepted = acceptedMessages.get(receiptKey);
+    if (!accepted) {
+      const prefix = `remote:${projectId}:${selection.agentId}:${selection.streamId}:idle:`;
+      accepted = [...(storedReceipts.get(receiptKey) ?? []), ...[...attempts].filter(([key, attempt]) => key.startsWith(prefix) && attempt.queued === true).map(([, attempt]) => ({
+        id: attempt.id, text: attempt.text, mode: 'idle', queued: true, previousIds: [], ...(attempt.receipt ?? {}),
+        payload: { action: 'send', streamId: selection.streamId, id: attempt.id, text: attempt.text, mode: 'idle', ...(attempt.attachments?.length ? { attachments: attempt.attachments } : {}) },
+      }))];
+    }
+    if (!warmPage && !conversation.stale && Array.isArray(conversation.submissionStatuses)) {
+      const updates = new Map(conversation.submissionStatuses.filter(item => item && messageStatusBadge(item.status)).map(item => [item.id, item]));
+      for (const receipt of accepted) if (updates.has(receipt.id)) {
+        const update = updates.get(receipt.id);
+        applyDeliveryReceipt(receipt, { deliveryStatus: update.status, messageId: update.messageId }, { authoritative: true });
+      }
+    }
+    // A queued receipt must first leave the queue (or match its exact ID):
+    // another identical message in the transcript is not proof of dispatch.
+    const blocked = receipt => (receipt.refused || receipt.queued) && !conversation.messages.some(message =>
+      message.role === 'user' && message.id === (receipt.messageId ?? receipt.id) && message.accepted !== false);
+    const { pending: unsettled, delivered } = settleReceipts(accepted.filter(receipt => !blocked(receipt)), selection.history ?? [], { authoritative: !warmPage && !conversation.stale });
+    const pendingAccepted = [...unsettled, ...accepted.filter(blocked)];
     // The agent's history contains these exact submissions: delivered even if the HTTP
     // answer failed. Drop the unresolved attempt and draft so the composer does not
     // keep (and re-offer) a message that is already in the chat.
     for (const receipt of delivered) { reconcileDelivered(selection.agentId, selection.streamId, receipt); for (const preview of receipt.previews ?? []) URL.revokeObjectURL(preview.url); }
-    if (!warmPage) acceptedMessages.set(receiptKey, pendingAccepted);
+    if (!warmPage && !conversation.stale) {
+      acceptedMessages.set(receiptKey, pendingAccepted);
+      if (storedReceipts.has(receiptKey) || pendingAccepted.some(row => row.retainStatus)) cacheStatusReceipts(receiptKey, pendingAccepted);
+    }
     const signature = JSON.stringify([conversation, pendingAccepted]);
     if (selection.signature !== signature) {
       selection.signature = signature;
@@ -1685,28 +1961,39 @@ export async function mountWorkspace({ request, notice, markdown }) {
       selection.loadEarlier = loadEarlier;
       const earlier = conversation.before ? button('Load earlier messages', loadEarlier) : null;
       selection.earlier = earlier;
-      if (!selection.viewport) selection.viewport = createHistoryViewport({ render: renderMessage, scroller: body, onEarlier: loadEarlier });
+      if (!selection.viewport) selection.viewport = createHistoryViewport({ render: renderMessage, scroller: body, onEarlier: loadEarlier, guard: { holds, defer } });
       if (earlier) fragment.append(earlier);
       // Do not detach the history while streaming: a hovered/focused message
       // toolbar must stay attached until the operator finishes using it.
       const viewportSlot = document.createComment('history');
       fragment.append(viewportSlot);
-      if (selection.detached) fragment.append(button('Jump to latest messages', async () => { selection.history = undefined; selection.before = undefined; selection.detached = false; selection.signature = undefined; await showRemote(selection); }));
+      if (selection.detached) fragment.append(button('Jump to latest messages', () => jumpToLatest(selection)));
       // Chronology: a message sent while the agent works is queued behind the live
       // thinking/tool/text already on screen (steer lands after the running tool).
-      if (conversation.activity?.thinking) fragment.append(renderLiveThinking(conversation.activity.thinking, expanded));
+      // Live rows are replaced on every delta; a row the reader is selecting (to copy it) stays and is repainted once the selection ends.
+      const liveRow = (key, make) => { const current = [...body.children].find(child => child.dataset?.live === key); if (current && holds(current)) { held = true; const keep = document.createComment('live'); keep.keep = current; return keep; } const row = make(); row.dataset.live = key; return row; };
+      let held = false;
+      if (conversation.activity?.thinking) fragment.append(liveRow('thinking', () => renderLiveThinking(conversation.activity.thinking, expanded)));
       // Running tool calls are NOT drawn in the chat: they belong to the Agents panel (the chat holds what a person reads).
       const liveText = conversation.activity ? visibleLiveText(conversation.activity.text) ?? '' : '';
       selection.liveActivity = conversation.activity;
       selection.liveText = conversation.activity?.text;
+      let liveIndex = 0;
       if (!selection.detached && !conversation.activity?.textAt) for (const part of liveRows(liveText, splitReceipts(pendingAccepted ?? acceptedMessages.get(JSON.stringify(['remote', selection.agentId, selection.streamId])) ?? [], liveText.length).afterLive)) {
         if (part.receipt) { fragment.append(pendingRow(pendingMessages([part.receipt])[0], selection)); continue; }
-        const row = node('article', undefined, 'message assistant ui-chat-message bubble'); row.append(chatMarkdown(part.text)); fragment.append(row);
+        fragment.append(liveRow(`text:${liveIndex++}`, () => { const row = node('article', undefined, 'message assistant ui-chat-message bubble'); row.append(chatMarkdown(part.text)); return row; }));
       }
+      // A live row that is gone from the new state (the answer moved into the history, the turn ended) but is still being selected stays until the selection ends.
+      const keptLive = new Set([...fragment.childNodes].map(child => child.keep ?? child));
+      for (const child of [...body.children]) if (child.dataset?.live && !keptLive.has(child) && holds(child)) { held = true; const keep = document.createComment('live'); keep.keep = child; fragment.append(keep); }
+      if (held) defer(`live:${selection.agentId}:${selection.streamId}`, () => [...body.children].some(child => child.dataset?.live && holds(child)), () => { if (remoteSelection === selection) { selection.signature = undefined; void showRemote(selection, true).catch(() => {}); } });
       if (conversation.activity) fragment.append(node('p', Object.entries(conversation.activity.tools ?? {}).filter(([, count]) => count).map(([name, count]) => `${name} ×${count}`).join(' · ') || 'Target is working…', 'workspace-context tui-working'));
+      // Stale nodes go first: a kept (selected) row must never be moved past them, because moving a node in the DOM drops the selection in it.
+      const wanted = new Set([...fragment.childNodes].map(child => child === viewportSlot ? selection.viewport.element : child.keep ?? child));
+      for (const child of [...body.childNodes]) if (!wanted.has(child)) child.remove();
       let nextChild = body.firstChild;
       for (const child of [...fragment.childNodes]) {
-        const desired = child === viewportSlot ? selection.viewport.element : child;
+        const desired = child === viewportSlot ? selection.viewport.element : child.keep ?? child; // a held live row is never detached (that would drop the selection)
         if (desired !== nextChild) body.insertBefore(desired, nextChild);
         nextChild = desired.nextSibling;
       }
@@ -1720,6 +2007,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
     }
     if (conversation.unread && agent?.features?.includes('read-markers')) await peerRequest(selection.agentId, 'messages', { action: 'mark-read', streamId: selection.streamId });
   }
+  async function jumpToLatest(selection) { selection.history = undefined; selection.before = undefined; selection.detached = false; selection.signature = undefined; await showRemote(selection); selection.viewport?.scrollToEnd(); queueToEnd(); }
   // After a send the chat is NOT opened anew: a new selection rebuilds the history view (scroll position gone, the view lands on an
   // older message), forgets the outline (the rail shrinks to the loaded messages) and re-reads everything. The open chat is re-read in
   // place and the reader who just sent goes to the end, where the answer arrives.
@@ -2001,7 +2289,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
       if (name !== 'reply' && name !== 'copy') return;
       return liveMessage(remoteSelection ? remoteSelection.liveActivity : localHistory?.activity);
     }
-    return (remoteSelection ? (remoteSelection.history ?? []) : (localHistory?.messages ?? [])).find(message => message.id === id);
+    return (remoteSelection ? (remoteSelection.history ?? (name === 'react' ? remoteSelection.conversation?.messages : undefined) ?? []) : (localHistory?.messages ?? [])).find(message => message.id === id);
   };
   const actOnMessage = async (name, message) => {
     const selection = remoteSelection, agentId = selection?.agentId, chatId = selection ? selection.streamId : localHistory?.id;
@@ -2025,17 +2313,31 @@ export async function mountWorkspace({ request, notice, markdown }) {
       input.focus();
     }
   };
-  // React: the emoji hangs on the message (idempotent; the same emoji again, or a click on the chip, takes it back). The agent answers like to a reply.
+  // React: the emoji hangs on the message (idempotent; the same emoji again, or a click on the chip, takes it back).
   const react = async (message, emoji, remove) => {
-    const selection = remoteSelection, agentId = selection?.agentId, chatId = selection ? selection.streamId : localHistory?.id;
+    const selection = remoteSelection, local = localHistory, agentId = selection?.agentId, chatId = selection ? selection.streamId : local?.id;
     const input = { streamId: chatId, messageId: message.id, emoji, ...(remove ? { remove: true } : {}) };
     const result = agentId ? await peerRequest(agentId, 'messages', { action: 'react', ...input }) : await request(`/api/workspace/streams/${chatId}/react`, input);
+    // A late response must not repaint another chat or show its notice there.
+    if (selection ? remoteSelection !== selection : localHistory !== local || remoteSelection) return;
     if (result?.refused) throw Error('This chat cannot take reactions.');
-    // Show it at once; the agent's live event replaces the message with the same content. A NEW object: the viewport caches what it drew per object.
-    const updated = { ...message, reactions: result?.reactions ?? message.reactions };
-    const swap = list => { const at = list?.findIndex(item => item.id === message.id) ?? -1; if (at >= 0) list[at] = updated; };
-    if (agentId) { swap(selection.history); swap(selection.conversation?.messages); selection.viewport?.update(shownMessages(selection, chronological(selection.history))); }
-    else if (localHistory) { swap(localHistory.messages); localHistory.viewport.update(localHistory.messages); }
+    // Patch only reactions on the current message; a refresh may already have supplied newer content.
+    const swap = list => {
+      const at = list?.findIndex(item => item.id === message.id) ?? -1;
+      if (at < 0 || !Array.isArray(result?.reactions)) return false;
+      list[at] = { ...list[at], reactions: result.reactions }; // The viewport caches rendered message objects by reference.
+      return true;
+    };
+    if (selection) {
+      // A reaction can itself emit history.reset. While the fresh page loads,
+      // use the displayed page without restoring the cleared append-order window.
+      const displayed = selection.conversation?.messages;
+      const painted = selection.history ?? displayed;
+      const changed = swap(painted);
+      if (displayed !== painted) swap(displayed);
+      swap(selection.stream?.view?.messages);
+      if (changed) selection.viewport?.update(shownMessages(selection, chronological(painted)));
+    } else if (local && swap(local.messages)) local.viewport.update(withLive(local.messages, local.activity));
     if (result?.deliveryUnknown) notice('Reaction saved, but agent delivery could not be confirmed. It will not be sent again automatically.');
   };
   const closePicker = () => { for (const open of body.querySelectorAll('.reaction-picker')) open.remove(); };
@@ -2090,14 +2392,14 @@ export async function mountWorkspace({ request, notice, markdown }) {
     const chip = event.target?.closest?.('[data-reaction-choice], [data-message-reaction]');
     if (chip && body.contains(chip)) {
       const id = chip.closest('[data-history-id]')?.dataset.historyId ?? chip.closest('[data-message-id]')?.dataset.messageId;
-      const message = id ? messageForAction(id) : undefined; if (!message) return;
-      const emoji = chip.dataset.reactionChoice ?? chip.dataset.messageReaction, remove = reactionsOf(message).includes(emoji);
+      const message = id ? messageForAction(id, 'react') : undefined; if (!message) return;
+      const emoji = chip.dataset.reactionChoice ?? chip.dataset.messageReaction, remove = chip.dataset.messageReaction !== undefined || reactionsOf(message).includes(emoji);
       event.preventDefault(); closePicker(); chip.disabled = true;
       void react(message, emoji, remove).catch(error => notice(error?.message || 'That did not work.')).finally(() => { chip.disabled = false; });
       return;
     }
     const trigger = event.target?.closest?.('[data-message-action]'); if (!trigger || !body.contains(trigger)) return;
-    if (trigger.dataset.messageAction === 'react') { const id = trigger.closest('[data-history-id]')?.dataset.historyId ?? trigger.closest('[data-message-id]')?.dataset.messageId; const message = id ? messageForAction(id) : undefined; if (message) { event.preventDefault(); openPicker(trigger, message); } return; }
+    if (trigger.dataset.messageAction === 'react') { const id = trigger.closest('[data-history-id]')?.dataset.historyId ?? trigger.closest('[data-message-id]')?.dataset.messageId; const message = id ? messageForAction(id, 'react') : undefined; if (message) { event.preventDefault(); openPicker(trigger, message); } return; }
     const id = trigger.closest('[data-history-id]')?.dataset.historyId ?? trigger.closest('[data-message-id]')?.dataset.messageId;
     const message = id ? messageForAction(id, trigger.dataset.messageAction) : undefined; if (!message) return;
     event.preventDefault(); trigger.disabled = true;
@@ -2326,16 +2628,19 @@ export async function mountWorkspace({ request, notice, markdown }) {
       const agentId = remoteSelection?.agentId ?? browsingAgent ?? 'local';
       const source = agentSnapshots.get(agentId);
       popup(event, [['Appearance', () => openAppearance(message => notice(message))],
+        ['Ruhend / Dormant', () => dormantDialog(undefined, '', { centralOnly: true })],
         ['Spracheingabe / Speech input', () => openSpeechSettings(message => notice(message))],
+        ['Fällige Aufgaben / Due tasks', () => openDue()],
         ...(source?.features?.includes('workspace-settings-v1') ? [['Global settings', () => protocolSettings('global', undefined, agentId)]] : []),
         ...(source?.features?.includes('stream-lifecycle-v1') ? [['Archived / deleted items', () => restoreRemoteChats(agentId, source)]] : []),
         ...(capabilities.credentials === 1 ? [['Credentials', credentialsDialog]] : []),
         ...(capabilities['agent-hub'] === 1 ? [['Agents', agentsDialog]] : [])]);
       return;
     }
-    const items = [['Appearance', () => openAppearance(message => notice(message))], ['Spracheingabe / Speech input', () => openSpeechSettings(message => notice(message))], ['Global settings', () => settingsDialog('global')], ['Archived / deleted items', () => dialog('Restore items', list => {
+    const items = [['Appearance', () => openAppearance(message => notice(message))], ['Ruhend / Dormant', () => dormantDialog(undefined, '', { centralOnly: true })], ['Spracheingabe / Speech input', () => openSpeechSettings(message => notice(message))], ['Global settings', () => settingsDialog('global')], ['Archived / deleted items', () => dialog('Restore items', list => {
       for (const [kind, values] of [['projects', state.projects], ['streams', state.streams]]) for (const value of values.filter(v => v.archived || v.deleted)) list.append(button(`Restore ${value.title}`, async () => { await change(kind, value.id, { archived: false, deleted: false }); list.close(); }));
     })]];
+    items.push(['Fällige Aufgaben / Due tasks', () => openDue()]);
     if (capabilities.credentials === 1) items.push(['Credentials', credentialsDialog]);
     if (capabilities['agent-hub'] === 1) items.push(['Agents', agentsDialog]);
     popup(event, items);
@@ -2551,6 +2856,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
       let remoteId = remoteSelection?.streamId ?? (id.startsWith('remote:') ? id.split(':')[2] : null);
       const baseKey = `remote:${projectId}:${agentId}:${remoteId ?? 'new'}`;
       const detachedIdle = submittedMode === 'idle' && canControlTurn(submittedFeatures);
+      const trackedIdle = detachedIdle && submittedFeatures.includes('idle-submission-v1') && !/^\s*\/(?:reload|compact)(?:\s|$)/.test(text);
       let key = baseKey;
       if (detachedIdle && remoteId) {
         const existing = [...attempts].find(([k, a]) => k.startsWith(`${baseKey}:idle:`) && a.text === text && a.mode === submittedMode && (a.imageDraftIdentity ?? '') === imageDraftIdentity);
@@ -2560,7 +2866,12 @@ export async function mountWorkspace({ request, notice, markdown }) {
       let attempt = attempts.get(key);
       if (attempt && remoteId) {
         let status;
-        try { status = await peerRequest(agentId, 'messages', { action: 'submission-status', streamId: remoteId, id: attempt.id }); } catch { /* Older peers or unknown outcomes require explicit review. */ }
+        try { status = await submissionLookup(agentId, remoteId, attempt.id, attempt.mode); } catch { /* Older peers or unknown outcomes require explicit review. */ }
+        if (status?.status === 'queued') {
+          if (attempt.text === text && attempt.mode === submittedMode && (attempt.imageDraftIdentity ?? '') === imageDraftIdentity && draftRevision === submittedDraftRevision) clearSentDraft(submittedDraft, typed);
+          return;
+        }
+        if ((attempt.queued || attempt.idleSubmitted) && status?.status !== 'accepted' && status?.status !== 'rejected') throw Error('Delivery is still unconfirmed. The message was not resent.');
         if (status?.status === 'accepted') {
           attempts.delete(key); sessionStorage.setItem('workspace.pending', JSON.stringify([...attempts]));
           if (detachedIdle) { const prior = acceptedMessages.get(JSON.stringify(['remote', agentId, remoteId]))?.find(item => item.id === attempt.id); if (prior) prior.unconfirmed = false; }
@@ -2584,6 +2895,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
         sessionStorage.setItem('workspace.pending', JSON.stringify([...attempts]));
       }
       attempts.set(key, attempt); sessionStorage.setItem('workspace.pending', JSON.stringify([...attempts])); send.disabled = true;
+      let consumeModelChoice;
       try {
         if (!remoteId) {
           const agent = agentRoster.find(agent => agent.id === agentId);
@@ -2603,8 +2915,13 @@ export async function mountWorkspace({ request, notice, markdown }) {
             attempts.set(key, attempt);
           }
           if (attempt.cwd === undefined) { attempt.cwd = cwd; sessionStorage.setItem('workspace.pending', JSON.stringify([...attempts])); }
-          const draft = newChatModels.get(JSON.stringify([agentId, destination, cwd]));
-          const choice = draft?.selected ? { ...draft.current } : null;
+          const choiceKey = newChatModelChoiceKey(agentId, destination);
+          const picked = newChatModelChoices.get(choiceKey)?.current;
+          const choice = picked ? { ...picked } : null;
+          if (picked) consumeModelChoice = () => {
+            // Do not clear a newer selection made while this submission was in flight.
+            if (newChatModelChoices.get(choiceKey)?.current === picked) newChatModelChoices.delete(choiceKey);
+          };
           if (attempt.modelChoice !== undefined && JSON.stringify(attempt.modelChoice) !== JSON.stringify(choice)) {
             // A changed choice must not reuse a possibly-created stream with a different configuration.
             attempt = { id: crypto.randomUUID(), creationKey: crypto.randomUUID(), text, cwd, imageDraftIdentity: attempt.imageDraftIdentity, mode: submittedMode };
@@ -2653,6 +2970,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
               const kept = drafts.get(submittedDraft); if (kept) { drafts.set(chatDraft, kept); drafts.delete(submittedDraft); }
               mediaDrafts.move(submittedDraft, chatDraft);
               if (activeDraftKey === submittedDraft) activeDraftKey = undefined;
+              consumeModelChoice?.();
               if (folderChoice?.agentId === agentId) { folderChoice = undefined; renderFolder(); }
               notice(handoverMessage(outcome, attempt.modelChoice, current));
               if (navigationRevision === submittedNavigation) await reopenAfterSend(agentId, remoteId);
@@ -2664,13 +2982,13 @@ export async function mountWorkspace({ request, notice, markdown }) {
         }
         const previousIds = remoteSelection?.agentId === agentId && remoteSelection.streamId === remoteId ? (remoteSelection.history ?? []).map(message => message.id) : [];
         const receiptKey = JSON.stringify(['remote', agentId, remoteId]);
-        const receipts = acceptedMessages.get(receiptKey) ?? [];
+        const receipts = acceptedMessages.get(receiptKey) ?? [...(storedReceipts.get(receiptKey) ?? [])];
         let receipt = receipts.find(item => item.id === attempt.id);
         if (receipt?.retrying) return;
         if (!receipt && text.trim() !== '/reload' && !/^\/compact(?:\s|$)/.test(text.trim())) {
           // The draft previews are released once the send is done; the receipt keeps its own copies so the sent images stay visible.
           const sameChat = remoteSelection?.agentId === agentId && remoteSelection.streamId === remoteId;
-          receipt = { id: attempt.id, text, mode: submittedMode, ...(detachedIdle ? { submittedRevision, draftRevision: submittedDraftRevision } : {}), previousIds, liveAtSend: sameChat ? visibleLiveText(remoteSelection.liveText)?.length ?? 0 : 0, sentAt: Date.now() + serverOffsetMs, floor: newestTime(remoteSelection?.agentId === agentId && remoteSelection.streamId === remoteId ? remoteSelection.history : []), unconfirmed: true, previews: submittedImages.map(item => ({ url: URL.createObjectURL(item.file), name: item.file.name })) };
+          receipt = { id: attempt.id, text, mode: submittedMode, ...(submittedFeatures.includes('message-receipts-v1') ? { exactIdentity: true } : {}), ...(submittedFeatures.includes('submission-status-display-v1') ? { retainStatus: true } : {}), ...(detachedIdle ? { submittedRevision, draftRevision: submittedDraftRevision } : {}), previousIds, liveAtSend: sameChat ? visibleLiveText(remoteSelection.liveText)?.length ?? 0 : 0, sentAt: Date.now() + serverOffsetMs, floor: newestTime(remoteSelection?.agentId === agentId && remoteSelection.streamId === remoteId ? remoteSelection.history : []), sending: true, unconfirmed: true, previews: submittedImages.map(item => ({ url: URL.createObjectURL(item.file), name: item.file.name })) };
           receipts.push(receipt);
         }
         acceptedMessages.set(receiptKey, receipts);
@@ -2683,11 +3001,29 @@ export async function mountWorkspace({ request, notice, markdown }) {
         if (submittedImages.length && !attempt.attachments) {
           attempt.imageDraftIdentity = imageDraftIdentity;
           const uploaded = [];
-          for (const item of submittedImages) uploaded.push(await uploadDraftImage(item, chunk => peerRequest(agentId, 'messages', { action: 'media-chunk', streamId: remoteId, chunk })));
+          try {
+            for (const item of submittedImages) uploaded.push(await uploadDraftImage(item, chunk => peerRequest(agentId, 'messages', { action: 'media-chunk', streamId: remoteId, chunk })));
+          } catch (error) {
+            // No prompt was dispatched. Drop this optimistic bubble and leave
+            // the original attachments in the draft for the next send.
+            if (receipt) {
+              acceptedMessages.set(receiptKey, (acceptedMessages.get(receiptKey) ?? []).filter(row => row !== receipt));
+              for (const preview of receipt.previews ?? []) URL.revokeObjectURL(preview.url);
+              const selection = remoteSelection;
+              if (selection?.agentId === agentId && selection.streamId === remoteId) void showRemote(selection, true).catch(() => {});
+            }
+            throw error;
+          }
           attempt.attachments = uploaded;
         }
         const payload = { action: 'send', streamId: remoteId, id: attempt.id, text, ...(attempt.attachments?.length ? { attachments: attempt.attachments } : {}), ...(canControlTurn(submittedFeatures) && attempt.mode ? { mode: attempt.mode } : {}), ...(submittedFeatures.includes('run-control-v1') || submittedFeatures.includes('generation-control-v1') ? { controlRef: submittedControlRef } : {}) };
-        if (receipt) { receipt.payload = payload; receipt.retryable = false; receipt.refused = false; receipt.unconfirmed = true; }
+        if (receipt) { receipt.payload = payload; receipt.retryable = false; receipt.refused = false; receipt.sending = true; receipt.unconfirmed = true; }
+        if (trackedIdle) {
+          // Record the attempt before sending: the gateway could enqueue it and
+          // then lose the acknowledgement or restart without a readable receipt.
+          attempt.idleSubmitted = true;
+          sessionStorage.setItem('workspace.pending', JSON.stringify([...attempts]));
+        }
         const deliveryRequest = peerRequest(agentId, 'messages', payload);
         let delivery;
         try {
@@ -2705,17 +3041,18 @@ export async function mountWorkspace({ request, notice, markdown }) {
           }
           delivery = await deliveryRequest;
         } catch (error) {
-          if (receipt) { receipt.refused = definiteRefusal(error); receipt.retryable = true; }
+          if (receipt && !receipt.observedStatus) { receipt.sending = false; receipt.refused = definiteRefusal(error); receipt.retryable = true; }
+          if (detachedIdle && definiteRefusal(error)) delete attempt.idleSubmitted;
           if (remoteSelection?.agentId === agentId && remoteSelection.streamId === remoteId) { remoteSelection.signature = undefined; void showRemote(remoteSelection, true).catch(() => {}); }
           throw error;
         } finally { if (detachedIdle) idleInFlight.delete(attempt.id); }
         if (delivery?.refused) {
-          if (receipt) { receipt.refused = true; receipt.retryable = true; }
+          if (receipt) { receipt.sending = false; receipt.refused = true; receipt.retryable = true; }
           if (remoteSelection?.agentId === agentId && remoteSelection.streamId === remoteId) { remoteSelection.signature = undefined; void showRemote(remoteSelection, true).catch(() => {}); }
           attempts.delete(key); sessionStorage.setItem('workspace.pending', JSON.stringify([...attempts]));
           throw Error(SEND_REFUSALS[delivery.refused] ?? SEND_REFUSALS.rejected);
         }
-        if (delivery?.output) notice(delivery.output);
+        if (delivery?.output && delivery.operation !== 'prompt') notice(delivery.output);
         if (delivery?.operation === 'compact') notice('Kompaktiert …');
         else if (delivery?.operation === 'reload' && delivery.completion !== 'completed') {
           // Admitted, not finished. The notice ends by itself as soon as the chat is listed again.
@@ -2724,9 +3061,20 @@ export async function mountWorkspace({ request, notice, markdown }) {
           void watchReload({ list: () => peerRequest(agentId, 'streams', { action: 'list' }), streamId: remoteId, cancelled: () => errorBox.textContent !== waiting })
             .then(result => { if (errorBox.textContent !== waiting) return; notice(result === 'back' ? '' : 'Reload unbestätigt.'); if (result === 'back' && remoteSelection?.agentId === agentId && remoteSelection.streamId === remoteId) { remoteSelection.signature = undefined; void showRemote(remoteSelection, true).catch(() => {}); } });
         }
-        else if (receipt) receipt.unconfirmed = false;
+        else if (receipt) {
+          if (delivery?.queued === true) {
+            updateIdleReceipt(receipt, 'queued');
+            // Keep the identity through refresh so the same input cannot be
+            // enqueued again while the native owner is still working.
+            retainIdleAttempt(submittedProject, agentId, remoteId, receipt);
+          } else {
+            applyDeliveryReceipt(receipt, delivery);
+            if (receipt.retainStatus) cacheStatusReceipts(receiptKey, acceptedMessages.get(receiptKey) ?? []);
+          }
+        }
         if (detachedIdle && remoteSelection?.agentId === agentId && remoteSelection.streamId === remoteId) { remoteSelection.signature = undefined; void showRemote(remoteSelection, true).catch(() => {}); }
-        attempts.delete(key);
+        if (delivery?.queued !== true) attempts.delete(key);
+        consumeModelChoice?.();
         // The folder choice belongs to this submission until it is delivered: a retry after a failed or
         // unconfirmed first message stays the SAME attempt (same creation key, same chat, same folder).
         if (!detachedIdle && folderChoice?.agentId === agentId) { folderChoice = undefined; renderFolder(); }

@@ -9,9 +9,12 @@ import { privateFile } from './rpc-broker.mjs';
 import { lineReader, isAnswerableDialog } from './wire-events.mjs';
 import { constants } from 'node:fs';
 import { open } from 'node:fs/promises';
+import { currentBootId, fromEarlierBoot } from './owner-socket-recovery.mjs';
+
+const HANDSHAKE_MS = 2000;
 
 export class PersistentRpc extends EventEmitter {
- pending = new Map(); dialogs = new Map(); persistent = true;
+ pending = new Map(); dialogs = new Map(); persistent = true; closed = true;
  constructor({ directory, descriptor, ...options }) {
   super(); this.directory = directory; this.options = options; this.cwd = descriptor?.cwd ?? options.cwd;
   this.key = descriptor?.key ?? randomUUID().replaceAll('-', '').slice(0, 16); this.id = descriptor?.id;
@@ -33,7 +36,8 @@ export class PersistentRpc extends EventEmitter {
    const registry = path.join(this.directory, 'rpc'); await mkdir(registry, { recursive: true, mode: 0o700 });
    const registryInfo = await lstat(registry);
    if (!registryInfo.isDirectory() || registryInfo.isSymbolicLink() || registryInfo.uid !== process.getuid() || registryInfo.mode & 0o077) throw Error('Unsafe broker registry');
-   const admission = { version: 1, key: this.key, id: this.id, cwd: this.cwd, starting: true, ...(this.options.resume ? { resume: this.options.resume } : {}), ...(this.creationKey ? { creationKey: this.creationKey } : {}) };
+   const bootId = await currentBootId();
+   const admission = { version: 1, bootId, key: this.key, id: this.id, cwd: this.cwd, starting: true, ...(this.options.resume ? { resume: this.options.resume } : {}), ...(this.creationKey ? { creationKey: this.creationKey } : {}) };
    const manifest = path.join(registry, this.key + '.json'), temporary = manifest + '.tmp';
    await writeFile(temporary, JSON.stringify(admission), { flag: 'wx', mode: 0o600 }); await rename(temporary, manifest);
    const diagnostic = await open(path.join(this.directory, 'rpc-diagnostics.log'), constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
@@ -59,6 +63,7 @@ export class PersistentRpc extends EventEmitter {
    });
   }
   const endpoint = path.join(this.directory, `.r${this.key}`); await privateFile(endpoint, true);
+  if (this.detached || this.nativeExited) throw Error('PI broker unavailable');
   const peer = net.createConnection(endpoint); this.peer = peer; peer.setEncoding('utf8');
   peer.on('error', () => {});
   peer.on('data', lineReader({ maxBytes: 16 * 1024 * 1024, onInvalid: () => peer.destroy(), onRecord: record => {
@@ -82,22 +87,30 @@ export class PersistentRpc extends EventEmitter {
   } }));
   peer.on('close', () => {
    if (this.peer !== peer) return;
+   const wasConnected = !this.closed;
    this.closed = true;
    for (const request of this.pending.values()) { clearTimeout(request.timer); request.reject(Error('PI broker disconnected; outcome unknown; do not retry automatically')); }
    this.pending.clear();
    if (this.nativeExited) this.emit('exit');
    else {
-    this.emit('interrupted');
+    if (wasConnected) this.emit('interrupted');
     // Transport loss is NOT process exit. Keep the owner reserved in service's
     // map, reconnect only to this broker, and never respawn/replay a prompt.
     this.scheduleReconnect();
    }
   });
-  await new Promise((resolve, reject) => { peer.once('connect', resolve); peer.once('error', reject); });
-  this.closed = false;
-  const hello = await this.request('hello');
-  if (descriptor && !this.starting && hello.state.sessionId !== descriptor.id) { peer.destroy(); throw Error('PI broker session identity changed'); }
-  this.starting = false;
+  let hello;
+  try {
+   await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { peer.destroy(); reject(Error('PI broker connection timed out')); }, HANDSHAKE_MS);
+    peer.once('connect', () => { clearTimeout(timer); resolve(); });
+    peer.once('error', error => { clearTimeout(timer); reject(error); });
+   });
+   hello = await this.request('hello', undefined, {}, HANDSHAKE_MS);
+   if (this.detached || this.nativeExited || peer.destroyed) throw Error('PI broker unavailable');
+   if (descriptor && !this.starting && hello.state.sessionId !== descriptor.id) throw Error('PI broker session identity changed');
+  } catch (error) { peer.destroy(); throw error; }
+  this.closed = false; this.starting = false;
   this.id = hello.state.sessionId; this.sessionFile = hello.state.sessionFile; this.busy = hello.busy;
   this.dialogs = new Map(hello.dialogs.filter(isAnswerableDialog).map(dialog => [dialog.id, dialog]));
   return hello.state;
@@ -108,34 +121,39 @@ export class PersistentRpc extends EventEmitter {
    this.retry = undefined;
    if (this.detached || this.nativeExited) return;
    const attachment = this.open({ id: this.id }); this.attached = attachment;
-   attachment.then(() => this.emit('event', { type: 'session_info_changed' }), () => this.scheduleReconnect());
+   attachment.then(() => {
+    this.emit('reconnected');
+    this.emit('event', { type: 'session_info_changed' });
+   }, () => this.scheduleReconnect());
   }, 500);
  }
- request(type, data, extra = {}) {
-  if (this.closed || !this.peer || this.peer.destroyed || this.pending.size >= 32 || this.peer.writableLength > 1024 * 1024) return Promise.reject(Error('PI broker unavailable'));
+ request(type, data, extra = {}, timeoutMs = 30000) {
+  if ((this.closed && type !== 'hello') || !this.peer || this.peer.destroyed || this.pending.size >= 32 || this.peer.writableLength > 1024 * 1024) return Promise.reject(Error('PI broker unavailable'));
   const id = randomUUID();
   return new Promise((resolve, reject) => {
-   const timer = setTimeout(() => { this.pending.delete(id); reject(Error('PI broker timed out; outcome unknown; do not retry automatically')); }, 30000);
+   // An idle prompt can legitimately outlive a transport deadline. Only its
+   // actual dispatch has a timeout (owned by RpcOwner); keep the broker receipt.
+   const timer = type === 'prompt' && data?.streamingBehavior === 'idle' ? undefined
+    : setTimeout(() => { this.pending.delete(id); reject(Error('PI broker timed out; outcome unknown; do not retry automatically')); }, timeoutMs);
    this.pending.set(id, { resolve, reject, timer }); this.peer.write(JSON.stringify({ type, id, data, ...extra }) + '\n');
   });
  }
  async ready() {
   await this.attached;
-  const hello = await this.request('hello'), state = hello.state;
-  this.id = state.sessionId; this.sessionFile = state.sessionFile;
-  this.busy = hello.busy;
+  const { state, busy } = await this.request('hello', undefined, {}, HANDSHAKE_MS);
+  this.id = state.sessionId; this.sessionFile = state.sessionFile; this.busy = busy;
   return state;
  }
- async command(type, data = {}) {
+ async command(type, data = {}, timeoutMs) {
   await this.attached;
   if (type === 'get_state') {
-   const hello = await this.request('hello'); this.busy = hello.busy;
+   const hello = await this.request('hello', undefined, {}, timeoutMs); this.busy = hello.busy;
    // The reservation is authoritative in the broker, including when a prompt
    // acknowledgement was lost before native streaming began. Callers must not
    // infer idle from the native get_state response alone.
    return { ...hello.state, isStreaming: hello.state.isStreaming || hello.busy, brokerBusy: hello.busy };
   }
-  return this.request(type, data);
+  return this.request(type, data, {}, timeoutMs);
  }
  async snapshot() { const state = await this.command('get_state'); const entries = await this.command('get_entries'); return { ...entries, busy: this.busy, sessionFile: state.sessionFile, dialogs: [...this.dialogs.values()] }; }
  respondToDialog(id, answer) { return this.request('dialog', undefined, { dialog: id, answer }); }
@@ -189,25 +207,33 @@ export class PersistentRpc extends EventEmitter {
  }
 }
 
-export async function recoverRpc(directory) {
- await mkdir(path.join(directory, 'rpc'), { recursive: true, mode: 0o700 });
- const registry = await lstat(path.join(directory, 'rpc'));
+export async function recoverRpc(directory, { onRetired = () => {} } = {}) {
+ const bootId = await currentBootId();
+ const registryPath = path.join(directory, 'rpc');
+ await mkdir(registryPath, { recursive: true, mode: 0o700 });
+ const registry = await lstat(registryPath);
  if (!registry.isDirectory() || registry.isSymbolicLink() || registry.uid !== process.getuid() || registry.mode & 0o077) throw Error('Unsafe PI broker registry');
- const workers = [];
- for (const name of await readdir(path.join(directory, 'rpc'))) {
-  if (!/^[a-f0-9]{16}\.json$/.test(name)) continue;
+ const names = (await readdir(registryPath)).filter(name => /^[a-f0-9]{16}\.json$/.test(name));
+ const workers = await Promise.all(names.map(async name => {
   try {
-   const file = path.join(directory, 'rpc', name); await privateFile(file);
+   const file = path.join(registryPath, name); await privateFile(file);
    const descriptor = JSON.parse(await readFile(file, 'utf8'));
-   if (descriptor.version !== 1 || descriptor.key !== name.slice(0, -5) || !/^[a-zA-Z0-9_-]{1,128}$/.test(descriptor.id) || !path.isAbsolute(descriptor.cwd)) continue;
+   if (descriptor.version !== 1 || descriptor.key !== name.slice(0, -5) || !/^[a-zA-Z0-9_-]{1,128}$/.test(descriptor.id) || !path.isAbsolute(descriptor.cwd)) return;
+   if (fromEarlierBoot(descriptor.bootId, bootId)) {
+    // The old broker cannot run on this boot. Keep its receipt so the
+    // selected session stays listed across further gateway restarts as well.
+    // No files need to be removed or renamed for recovery to succeed.
+    onRetired(descriptor.id);
+    return;
+   }
    const worker = new PersistentRpc({ directory, descriptor });
-   try { await worker.ready(); } catch {
-    // Reserve identity even when the endpoint cannot be reached. This is not
-    // a saved/unowned session and must never offer a second writer.
+   try { await worker.attached; } catch {
+    // Reserve identity even when the endpoint cannot be reached. Never open a second writer.
     worker.closed = true; worker.scheduleReconnect();
    }
-   workers.push(worker);
-  } catch { /* No respawn, unlink or prompt replay for an unreachable owner. */ }
- }
- return workers;
+   if (worker.nativeExited) { onRetired(descriptor.id); return; }
+   return worker;
+  } catch { /* No respawn or prompt replay during recovery. */ }
+ }));
+ return workers.filter(Boolean);
 }

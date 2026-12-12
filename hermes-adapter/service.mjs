@@ -2,7 +2,7 @@ import { realpath, readdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { createEventLog } from '../pi-adapter/event-log.mjs';
 import { connectorState, operationJournal, ID, UUID } from './state.mjs';
-import { createProjection, dialogs, message } from './projection.mjs';
+import { createProjection, dialogs, message, hermesRowId } from './projection.mjs';
 import { createReactions } from './reactions.mjs';
 import { executeSlash, isSlashCommand } from './slash-command.mjs';
 import { noMcpTools } from './mcp-config.mjs';
@@ -18,7 +18,11 @@ export async function createHermesService({ gateway, directory, roots, sharedSes
  const allowedRoots = await Promise.all(roots.map(root => realpath(root)));
  for (const root of allowedRoots) if (!(await stat(root)).isDirectory()) throw Error('Hermes root must be a directory');
  const bindings = await connectorState(directory), journal = await operationJournal(directory);
- const log = createEventLog(), projection = createProjection(log), attached = new Map(), repairs = new Map();
+ const log = createEventLog(), writes = new Set(), attached = new Map(), repairs = new Map();
+ const projection = createProjection(log, { onMessageStatus(id, messageId, status) {
+  const write = bindings.rememberCompletion(id, messageId, status).catch(() => {});
+  writes.add(write); void write.then(() => writes.delete(write));
+ } });
  const sendLocks = new Map();
  const sendExclusive = (id, fn) => { const task = (sendLocks.get(id) ?? Promise.resolve()).then(fn); const tail = task.catch(() => {}); sendLocks.set(id, tail); void tail.then(() => { if (sendLocks.get(id) === tail) sendLocks.delete(id); }); return task; };
  const shared = new Set(sharedSessions); let stopped = false;
@@ -152,7 +156,11 @@ export async function createHermesService({ gateway, directory, roots, sharedSes
    const value = projection.get(id), snapshot = structuredClone(value.snapshot), stream = log.head(id);
    const liveText = value.liveText, liveThinking = value.thinking, executions = [...value.tools.values()].map(({ input, output, ...tool }) => tool);
    const page = await transcript(id, input.before);
-   page.messages = page.messages.map(row => reactions.overlay(id, row));
+   const storedStatuses = bindings.sessions[id]?.messageStatuses;
+   page.messages = page.messages.map(row => {
+    const deliveryStatus = row.role === 'user' ? value.messageStatuses.get(row.id) ?? storedStatuses?.[row.id] ?? 'accepted' : undefined;
+    return reactions.overlay(id, deliveryStatus ? { ...row, deliveryStatus } : row);
+   });
    return bounded({ id, title: snapshot.info?.title ?? 'Hermes session', projectId: null, ...page, controlRef: snapshot.execution_generation, busy: snapshot.running === true, busyUnknown: snapshot.pending?.some(p => p.status === 'unknown') === true,
     liveText, liveThinking, dialogs: dialogs(snapshot), stream, activity: snapshot.running ? { text: liveText, thinking: liveThinking, executions, tools: {} } : null });
   }
@@ -206,7 +214,9 @@ export async function createHermesService({ gateway, directory, roots, sharedSes
     const receipt = await request(steer ? 'session.steer' : 'prompt.submit', params);
     if (steer && receipt.status !== 'queued') throw Error('Hermes steer was not confirmed');
     if (!steer && !(input.mode === 'followUp' ? ['streaming', 'queued'] : ['streaming', 'queued', 'steered', 'redirected']).includes(receipt.status)) throw Error('Hermes submit outcome requires reconciliation');
-    return { accepted: true, ...(receipt.admission_id ? { admissionId: receipt.admission_id } : {}) };
+    const messageId = hermesRowId(receipt.user_row_id);
+    const deliveryStatus = steer || receipt.status === 'steered' || receipt.status === 'redirected' ? 'steer-queued' : receipt.status === 'queued' ? 'follow-up-queued' : undefined;
+    return { accepted: true, ...(messageId ? { messageId } : {}), ...(deliveryStatus ? { deliveryStatus } : {}), ...(receipt.admission_id ? { admissionId: receipt.admission_id } : {}) };
    });
   });
   if (input.action === 'stop') {
@@ -230,6 +240,6 @@ export async function createHermesService({ gateway, directory, roots, sharedSes
  return {
   features: FEATURES, log, projection,
   async dispatch(capability, input, operationId) { await profileValidation; if (validatedProfile !== gateway.profileId) throw Error('Hermes profile not validated'); return bounded(await dispatch(capability, input, operationId)); },
-  async stop() { stopped = true; await mcpTools.stop(); await reactions.stop(); gateway.off('event', onEvent); gateway.off('ready', ready); gateway.off('disconnected', disconnected); await gateway.stop(); },
+  async stop() { stopped = true; await mcpTools.stop(); await reactions.stop(); gateway.off('event', onEvent); gateway.off('ready', ready); gateway.off('disconnected', disconnected); await gateway.stop(); await Promise.all(writes); },
  };
 }

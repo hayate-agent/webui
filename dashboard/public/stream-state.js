@@ -1,3 +1,5 @@
+import { messageStatusBadge } from './message-status.js';
+
 /** Client-side streaming state (protocol stream-delta-v1).
  *
  * A conversation view starts from one bounded GET page carrying
@@ -13,13 +15,18 @@ export function visibleLiveText(text) {
  return typeof text === 'string' ? text.replace(/NO_REPLY/g, '').trim() ? text.replace(/(?:\s*NO_REPLY\s*)+/g, ' ').trim() : '' : '';
 }
 
-export function createStreamState({ fetchChanges, reload, onUpdate = () => {}, onError = () => {}, onMaintenance = () => {}, now = Date.now }) {
- let view, repairing = false, repairAgain = false, queued = [];
+/** How long a finished answer waits for its durable entry before it is dropped (the entry normally follows within seconds; a lost one is repaired by the next read). */
+export const ENDED_HOLD_MS = 20000;
+
+export function createStreamState({ fetchChanges, reload, onUpdate = () => {}, onError = () => {}, onMaintenance = () => {}, now = Date.now, timers = globalThis }) {
+ let endedTimer, view, repairing = false, repairAgain = false, queued = [];
  const touch = () => onUpdate(view);
  function apply(envelope) {
   const data = envelope.data ?? {};
   switch (envelope.kind) {
    case 'text.delta':
+    // Text that follows an ended message is the NEXT message: it replaces the ended one (still shown until its durable entry arrived).
+    if (view.activity.ended) { view.activity.text = ''; delete view.activity.textAt; view.activity.ended = false; }
     if (!view.activity.text && Number.isFinite(data.at) && data.at > 0) view.activity.textAt = data.at;
     view.activity.text = (view.activity.text + (data.delta ?? '')).slice(-MAX_LIVE_TEXT); view.activity.busy = true; break;
    case 'thinking.delta': view.activity.thinking = (view.activity.thinking + (data.delta ?? '')).slice(-MAX_LIVE_TEXT); view.activity.busy = true; break;
@@ -37,10 +44,23 @@ export function createStreamState({ fetchChanges, reload, onUpdate = () => {}, o
    case 'turn.status':
     view.activity.busy = data.busy === true; view.activity.waiting = data.waiting ?? null;
     if (Object.hasOwn(data, 'controlRef')) view.controlRef = data.controlRef;
-    if (!data.busy) { view.activity.text = ''; delete view.activity.textAt; view.activity.thinking = ''; view.activity.executions = []; view.dialogs = []; }
+    // The turn ends right after the last message.end, usually BEFORE the durable entry of the answer: a finished answer waits for it (bounded).
+    if (!data.busy) { if (!view.activity.ended) { view.activity.text = ''; delete view.activity.textAt; } view.activity.thinking = ''; view.activity.executions = []; view.dialogs = []; }
     break;
    case 'maintenance.status': onMaintenance(data); break;
-   case 'message.end': view.activity.text = ''; delete view.activity.textAt; view.activity.thinking = ''; break;
+   case 'message.end':
+    view.activity.thinking = '';
+    // The durable entry of an ANSWER is written asynchronously and arrives later (seconds, on a busy agent): until then the finished text
+    // stays where it is. Clearing it here made the answer vanish and come back a few seconds later. It goes away when its entry arrives, when
+    // the next text starts, or when the turn ends. Anything else (tool result, user row) leaves no text.
+    if (data.role === 'assistant' && view.activity.text) {
+     view.activity.ended = true;
+     const target = view; timers.clearTimeout(endedTimer);
+     endedTimer = timers.setTimeout(() => { if (view === target && target.activity.ended) { target.activity.text = ''; delete target.activity.textAt; target.activity.ended = false; touch(); } }, ENDED_HOLD_MS);
+     endedTimer?.unref?.();
+    }
+    else { view.activity.text = ''; delete view.activity.textAt; view.activity.ended = false; }
+    break;
    case 'entry.appended': {
     const message = data.message; if (!message?.id) break;
     const index = view.messages.findIndex(item => item.id === message.id);
@@ -48,7 +68,15 @@ export function createStreamState({ fetchChanges, reload, onUpdate = () => {}, o
     if (view.messages.length > 256) view.messages.splice(0, view.messages.length - 256);
     // A commentary append follows message.end and an asynchronous durable write.
     // New text may have streamed meanwhile; progress/notice entries do not own it.
-    if (message.role === 'assistant' && !data.preserveLive && !message.progress && !message.notice) { view.activity.text = ''; delete view.activity.textAt; view.activity.thinking = ''; }
+    if (message.role === 'assistant' && !data.preserveLive && !message.progress && !message.notice) { view.activity.text = ''; delete view.activity.textAt; view.activity.ended = false; view.activity.thinking = ''; }
+    // A commentary that was made durable replaces the ended text it came from (same words), never newer text.
+    else if (message.role === 'assistant' && view.activity.ended && String(message.text ?? '').trim() === view.activity.text.trim()) { view.activity.text = ''; delete view.activity.textAt; view.activity.ended = false; }
+    break;
+   }
+   case 'message.status': {
+    if (!messageStatusBadge(data.status) || typeof data.messageId !== 'string') break;
+    const index = view.messages.findIndex(item => item.id === data.messageId && item.role === 'user');
+    if (index >= 0) view.messages[index] = { ...view.messages[index], accepted: true, deliveryStatus: data.status };
     break;
    }
    case 'usage.update': if (data.usage && typeof data.usage === 'object') view.usage = data.usage; break;
@@ -97,7 +125,7 @@ export function createStreamState({ fetchChanges, reload, onUpdate = () => {}, o
  return {
   /** Starts from a GET page. Returns the normalized view object (mutated in place). */
   reset(session, page) {
-   queued = [];
+   queued = []; timers.clearTimeout(endedTimer);
    view = { session, epoch: page.stream?.epoch, seq: page.stream?.seq ?? 0, title: page.title, messages: [...(page.messages ?? [])], usage: page.usage, dialogs: [...(page.dialogs ?? [])].slice(-8),
     activity: { busy: !!(page.busy && !page.busyUnknown), text: page.liveText ?? page.activity?.text ?? '', textAt: page.activity?.textAt, thinking: page.liveThinking ?? page.activity?.thinking ?? '', executions: [...(page.liveTools ?? page.activity?.executions ?? [])].map(tool => tool.status === 'running' && tool.startedAt === undefined ? { ...tool, startedAt: tool.durationMs !== undefined ? now() - tool.durationMs : now() } : tool), waiting: null } };
    return view;
@@ -115,6 +143,6 @@ export function createStreamState({ fetchChanges, reload, onUpdate = () => {}, o
   },
   /** After reconnecting: fetch only what was missed. */
   resync() { return repair(); },
-  clear() { view = undefined; queued = []; },
+  clear() { timers.clearTimeout(endedTimer); view = undefined; queued = []; },
  };
 }
