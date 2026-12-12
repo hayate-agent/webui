@@ -4,7 +4,7 @@
 // `work-list-v1` AND there is something to show, and polls only while the chat is open and the tab is visible.
 import { stageButtonClass } from './ui/button-class.js';
 import { iconAction } from './icon-action.js';
-import { isMainThread, visibleWork, cardState, stepState, panelSections, orderOfRun, isLegacyChatOrder, summary } from './work-order.js';
+import { isMainThread, visibleWork, cardState, stepState, panelSections, orderOfRun, isLegacyChatOrder, summary, headerCount, dispatchChecklists, stepLabel } from './work-order.js';
 import { layoutKey } from './layout-state.js';
 import { whenText, finishedRuns } from './work-time.js';
 export { isMainThread, visibleWork, summary };
@@ -83,12 +83,11 @@ export function createWorkPanel({ fetchWork, supported, showDetail, controlOrder
   const bar = el('div', 'work-panel-bar'), title = el('span', 'work-panel-title', 'Agents'), count = el('span', 'work-panel-count');
   const toggle = el('button', stageButtonClass, 'Hide'); toggle.type = 'button';
   const create = el('button', stageButtonClass, 'New job'); create.type = 'button';
-  const tabs = el('nav', 'work-panel-tabs'); tabs.setAttribute('aria-label', 'Agents views');
   const detailRoot = el('div', 'work-panel-inline'); detailRoot.hidden = true;
   create.onclick = () => { closeDetail(); tab = 'jobs'; render(); detailRoot.hidden = false; detail = jobs?.create(key, detailRoot, closeDetail); };
   bar.append(title, count, toggle);
   // Wide screens: a hidden panel takes no room at all; its symbol in the dock shows it again. Narrow screens keep the bar above the chat.
-  const body = el('div', 'work-panel-body'); element.append(bar, tabs, body, detailRoot);
+  const body = el('div', 'work-panel-body'); element.append(bar, body, detailRoot);
   // Narrow screens have no room beside the chat: the panel starts folded (bar with the count only) and sits above the chat.
   let detail, detailId;   // the open detail view of one run (kept up to date by every poll)
   // Order commands per chat+order: pending while sent (buttons stay disabled across re-renders), then a short note for some seconds.
@@ -113,6 +112,7 @@ export function createWorkPanel({ fetchWork, supported, showDetail, controlOrder
     group.append(el('summary', 'work-panel-heading', `${label} (${count})`)); body.append(group);
     return group;
   }
+  const views = () => ['agents', ...(key !== undefined && (jobs?.supported(key) || last.some(record => record.backgroundJob === true)) ? ['jobs'] : []), ...(key !== undefined && crons?.supported(key) ? ['crons'] : [])];
   async function loadCrons(notice = '') {
     const owner = key;
     cronNotice = notice;
@@ -132,16 +132,13 @@ export function createWorkPanel({ fetchWork, supported, showDetail, controlOrder
     const seen = observation({ now: Date.now(), okAt, failures }), stale = seen.stale && last.length > 0;
     element.dataset.stale = stale ? 'true' : 'false';
     element.classList.toggle('is-collapsed', collapsed); toggle.textContent = collapsed ? 'Show' : 'Hide';
-    count.textContent = stale ? 'no answer' : summary(last) || (active.length ? `${active.length} open` : ''); count.title = stale ? staleNotice(seen.since) : count.textContent;
-    body.replaceChildren(); tabs.replaceChildren(); tabs.hidden = collapsed;
+    count.textContent = stale ? 'no answer' : headerCount(last, views().includes(tab) ? tab : 'agents'); count.title = stale ? staleNotice(seen.since) : count.textContent;
+    body.replaceChildren();
     detailRoot.classList.toggle('is-collapsed', collapsed);
+    // The views (Agents, Jobs, Crons) are switched in the dock, not in a bar of the panel; a view that is not offered any more falls back to Agents.
+    if (!views().includes(tab)) tab = 'agents';
+    element.dataset.view = tab;
     if (collapsed) return;
-    for (const [id, label, enabled] of [['agents', 'Agents', true], ['jobs', 'Jobs', !create.hidden || jobCards.length], ['crons', 'Crons', crons?.supported(key)]]) {
-      if (!enabled) continue;
-      const button = el('button', stageButtonClass, label); button.type = 'button'; button.setAttribute('aria-pressed', String(tab === id));
-      button.onclick = () => { if (tab === id) return; closeDetail(); tab = id; cron = undefined; render(); if (id === 'crons') void loadCrons(); };
-      tabs.append(button);
-    }
     if (stale) { const note = el('div', 'work-panel-stale', staleNotice(seen.since)); note.setAttribute('role', 'status'); body.append(note); }
     const section = (heading, records, parent = body) => {
       if (!records.length) return;
@@ -238,24 +235,67 @@ export function createWorkPanel({ fetchWork, supported, showDetail, controlOrder
         card.append(list); parent.append(card);
       }
     };
+    // One dispatch = one checklist of its sub-tasks (step · role · model), instead of one card per worker run.
+    const checklist = ({ dispatchId, steps, plan }, parent = body) => {
+      const card = el('section', 'work-card work-dispatch'); card.dataset.dispatchId = dispatchId;
+      // Live or not is decided by the real worker runs only: a planned step that never got a run cannot keep a dispatch "active".
+      const running = steps.some(step => !step.planned && ['active', 'queued', 'pending'].includes(step.state));
+      const earlier = plan?.completedEarlier ?? 0;
+      const done = steps.filter(step => step.state === 'returned').length + earlier;
+      card.dataset.state = running ? 'active' : steps.some(step => step.state === 'failed') ? 'failed' : steps.some(step => step.state === 'interrupted') ? 'interrupted' : 'returned';
+      if (stale) card.dataset.stale = 'true';
+      const head = el('div', 'work-card-head'), lines = el('span', 'work-card-lines'), meta = el('span', 'work-card-meta');
+      const mode = plan?.mode === 'parallel' ? 'parallel' : plan?.mode === 'sequential' ? 'sequential' : '';
+      meta.append(el('span', 'work-card-model', mode ? `Dispatcher · ${mode}` : 'Dispatcher'), el('span', 'work-card-state', `${done}/${steps.length + earlier} sub-tasks done`));
+      lines.append(meta, el('span', 'work-card-goal', plan?.title || `Dispatch ${dispatchId.slice(0, 8)}`));
+      if (plan?.title) lines.title = `Dispatch ${dispatchId}`;
+      const mark = statusIcon(card.dataset.state); head.append(mark, lines); card.append(head);
+      const list = el('ol', 'work-card-tasks work-dispatch-steps'); list.setAttribute('aria-label', 'Dispatcher sub-tasks');
+      if (earlier) list.append(el('li', 'work-task-more', `+${earlier} earlier ${earlier === 1 ? 'step' : 'steps'} done`));
+      for (const step of steps) {
+        const look = step.state === 'returned' ? 'completed' : step.state === 'active' ? 'running' : step.state === 'queued' ? 'pending' : step.state;
+        const row = el('li', 'work-task work-dispatch-step'); row.dataset.state = look; row.dataset.role = step.role; row.dataset.workId = step.id;
+        const words = STATE_TEXT[look] ?? look;
+        const symbol = statusIcon(look); symbol.setAttribute('role', 'img'); symbol.removeAttribute('aria-hidden'); symbol.setAttribute('aria-label', words);
+        // "Step 2" (sequential, by plan position) or "Part 2" (parallel member), then what the step does, then role · model.
+        const name = `${step.parallel ? 'Part' : 'Step'} ${(Number.isSafeInteger(step.index) ? step.index : step.step) + 1}`;
+        const label = el('span', 'work-task-label', step.title ? `${name}: ${step.title}` : name), role = el('span', 'work-dispatch-role', stepLabel(step) || step.role);
+        row.title = [name, words, stepLabel(step), step.title ?? step.record?.goal].filter(Boolean).join(' · ');
+        if (step.planned) row.dataset.planned = 'true';
+        if (!step.record) { const quiet = el('span', 'work-dispatch-open'); quiet.title = row.title; quiet.append(symbol, label, role); row.append(quiet); list.append(row); continue; }
+        // A real button: Enter and Space open the step's detail, like the head of every other run.
+        const open = el('button', 'work-dispatch-open'); open.type = 'button'; open.title = row.title; open.onclick = () => select(step.record);
+        open.append(symbol, label, role); row.append(open); list.append(row);
+      }
+      card.append(list); parent.append(card);
+    };
     if (tab === 'agents') {
-      const main = live.filter(record => ['main', 'turn'].includes(record.source));
-      body.append(el('div', 'work-panel-heading', 'Main thread'));
-      if (main.length) section('', main); else body.append(el('div', 'work-panel-idle', 'No active chat turn'));
-      const workers = live.filter(record => ['worker', 'router', 'subagent'].includes(record.source));
-      body.append(el('div', 'work-panel-heading', 'Dispatcher & worker runs'));
-      if (workers.length) section('', workers.sort((a, b) => Number(b.source === 'router') - Number(a.source === 'router'))); else body.append(el('div', 'work-panel-idle', 'No active Dispatcher or Worker runs'));
-      const pastRuns = past.filter(record => record.source !== 'job-run');
-      section('', pastRuns, accordion('Past runs', pastRuns.length));
-      section('', openJobs, accordion('Open jobs', openJobs.length));
+      const main = live.filter(isMainThread);
+      const dispatches = dispatchChecklists(last.filter(record => !record.backgroundJob));
+      const grouped = new Set(dispatches.flatMap(group => group.steps.flatMap(step => step.attempts)));
+      const liveDispatches = dispatches.filter(group => group.steps.some(step => live.includes(step.record)));
+      // Sections without content are not rendered at all. Every other live run (also one with an unknown source) is listed under the
+      // workers, so nothing the header counts can be missing below; a dispatch sub-task is listed in its checklist instead.
+      const workers = live.filter(record => !isMainThread(record) && record.source !== 'job-run' && !grouped.has(record));
+      const pastRuns = past.filter(record => record.source !== 'job-run' && !grouped.has(record));
+      const pastDispatches = dispatches.filter(group => !liveDispatches.includes(group));
+      // Main is always the first thing: an idle chat that only has open jobs still shows an idle Main, so the jobs never pass for current work.
+      if (main.length) { body.append(el('div', 'work-panel-heading', 'Main thread')); section('', main); }
+      else { body.append(el('div', 'work-panel-heading', 'Main thread')); body.append(el('div', 'work-panel-idle', 'No active chat turn')); }
+      for (const group of liveDispatches) checklist(group);
+      if (workers.length) { body.append(el('div', 'work-panel-heading', 'Dispatcher & worker runs')); section('', workers.sort((a, b) => Number(b.source === 'router') - Number(a.source === 'router'))); }
+      if (pastDispatches.length) { const group = accordion('Past dispatches', pastDispatches.length); for (const item of pastDispatches) checklist(item, group); }
+      if (pastRuns.length) section('', pastRuns, accordion('Past runs', pastRuns.length));
+      if (openJobs.length) section('', openJobs, accordion('Open jobs', openJobs.length));
     } else if (tab === 'jobs') {
       if (!create.hidden) body.append(create);
       const current = openJobs.filter(record => ['running', 'queued'].includes(record.jobState));
       const planned = openJobs.filter(record => record.jobState === 'scheduled');
+      let shown = false;
       for (const [heading, records] of [['Current', [...current, ...live.filter(record => record.source === 'job-run')]], ['Open', openJobs.filter(record => !current.includes(record) && !planned.includes(record))], ['Planned', planned], ['History', [...jobCards.filter(record => !openJobs.includes(record)), ...past.filter(record => record.source === 'job-run')]]]) {
-        body.append(el('div', 'work-panel-heading', heading));
-        if (records.length) section('', records); else body.append(el('div', 'work-panel-idle', 'None'));
+        if (records.length) { shown = true; section(heading, records); }
       }
+      if (!shown) body.append(el('div', 'work-panel-idle', 'No jobs'));
     } else {
       if (cronError) body.append(el('div', 'work-panel-stale', 'Could not load schedules.'));
       if (cronNotice) { const status = el('div', 'work-panel-idle', cronNotice); status.setAttribute('role', 'status'); body.append(status); }
@@ -263,8 +303,7 @@ export function createWorkPanel({ fetchWork, supported, showDetail, controlOrder
       const open = schedules.filter(item => !current.includes(item) && (!item.enabled || item.occurrences?.some(run => ['waiting', 'blocked'].includes(run.state))));
       const planned = schedules.filter(item => item.enabled && !current.includes(item) && !open.includes(item));
       for (const [heading, records] of [['Current', current], ['Open', open], ['Planned', planned]]) {
-        body.append(el('div', 'work-panel-heading', heading));
-        if (!records.length) body.append(el('div', 'work-panel-idle', 'None'));
+        if (records.length) body.append(el('div', 'work-panel-heading', heading));
         for (const item of records) {
           const button = el('button', stageButtonClass, item.name); button.type = 'button'; button.setAttribute('aria-expanded', String(cron === item.name));
           button.onclick = () => { cron = cron === item.name ? undefined : item.name; render(); }; body.append(button);
@@ -276,10 +315,10 @@ export function createWorkPanel({ fetchWork, supported, showDetail, controlOrder
           }
         }
       }
-      body.append(el('div', 'work-panel-heading', 'History'));
       const history = schedules.flatMap(item => (item.occurrences ?? []).filter(run => ['completed', 'stopped'].includes(run.state)).map(run => ({ ...run, name: item.name }))).sort((a, b) => b.at - a.at);
+      if (history.length) body.append(el('div', 'work-panel-heading', 'History'));
       for (const item of history) body.append(el('div', 'work-panel-idle', `${item.name} · ${item.state} · ${new Date(item.at).toLocaleString()}`));
-      if (!history.length) body.append(el('div', 'work-panel-idle', 'No recorded runs'));
+      if (!schedules.length && !history.length && !cronError && !cronNotice) body.append(el('div', 'work-panel-idle', 'No schedules'));
     }
   };
   const render = () => { draw(); onChange?.(); };
@@ -311,12 +350,19 @@ export function createWorkPanel({ fetchWork, supported, showDetail, controlOrder
       const seen = observation({ now: Date.now(), okAt, failures }), { active } = visibleWork(last);
       const running = last.some(record => record.state === 'active' && (record.source === 'worker' || record.tasks?.some(task => task.state === 'running')));
       const status = seen.stale && last.length > 0 ? 'stale' : running ? 'running' : active.length ? 'open' : undefined;
-      return { key, records: last, collapsed, hidden: element.hidden, detail: detailId, status, summary: summary(last), finished: finishedRuns(last).length };
+      return { key, records: last, collapsed, hidden: element.hidden, detail: detailId, view: tab, views: views(), status, summary: summary(last), finished: finishedRuns(last).length };
     },
     setCollapsed,
+    /** Show one view of the panel (the dock's Agents, Jobs and Crons symbols): opens the panel when it is folded. */
+    showView(id) {
+      if (!views().includes(id)) return;
+      if (tab !== id) { closeDetail(); tab = id; cron = undefined; }
+      if (collapsed) setCollapsed(false); else render();
+      if (id === 'crons') void loadCrons();
+    },
     /** Folded as the DEFAULT of a chat without a choice of its own (nothing is stored: the operator's later choice wins). */
     foldByDefault() { if (key !== undefined && !collapsed && layout?.get(layoutKey(key)) === undefined) { collapsed = true; render(); return true; } return false; },
     /** The list of every finished run (the dock's "older runs" symbol). */
-    showFinished() { closeDetail(); tab = 'agents'; expanded.add('Past runs'); setCollapsed(false); body.querySelector('details[open]')?.scrollIntoView({ block: 'nearest' }); },
+    showFinished() { closeDetail(); tab = 'agents'; expanded.add('Past runs'); expanded.add('Past dispatches'); setCollapsed(false); body.querySelector('details[open]')?.scrollIntoView({ block: 'nearest' }); },
   };
 }

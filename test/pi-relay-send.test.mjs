@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { EventEmitter, once } from 'node:events';
+import { EventEmitter } from 'node:events';
 import { createServer } from 'node:http';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import os from 'node:os';
@@ -23,7 +23,7 @@ async function harness(handler, chats = {}) {
   await writeFile(stateFile, JSON.stringify({ endpoint: 'https://relay.example', id: randomUUID(), token: randomBytes(32).toString('base64url'), capabilities: ['projects', 'streams', 'messages'], expiresAt: Date.now() + 60000 }));
   await writeFile(stateFile + '.chats.json', JSON.stringify({ version: 1, sessions: chats }));
   const client = await startRelayClient({ endpoint: 'https://relay.example', stateFile, adapterOrigin: `http://127.0.0.1:${local.address().port}`, WebSocketClass: FakeWS, mcpTools: createMcpTools({ configFile: '/nonexistent/mcp.json', env: {} }) });
-  const ask = async (capability, input) => { const reply = once(ws, 'response'); ws.emit('message', Buffer.from(JSON.stringify({ type: 'request', id: randomUUID(), capability, input })), false); return (await reply)[0]; };
+  const ask = async (capability, input) => { const id = randomUUID(); const reply = new Promise(resolve => { const receive = frame => { if (frame.id === id) { ws.off('response', receive); resolve(frame); } }; ws.on('response', receive); }); ws.emit('message', Buffer.from(JSON.stringify({ type: 'request', id, capability, input })), false); return reply; };
   return { ask, seen, close: async () => { await client.stop?.(); local.closeAllConnections?.(); local.close(); await rm(dir, { recursive: true, force: true }); } };
 }
 
@@ -58,6 +58,33 @@ test('an unknown outcome (PI vanished mid-command, a hostile reason) stays "unkn
     const second = await h.ask('messages', { action: 'send', streamId: 'live-1', id, text: 'hello' });
     assert.equal(second.ok, false); assert.equal(posts, 1, 'the second attempt never reached PI');
   } finally { await h.close(); }
+});
+
+test('idle send acknowledges queue admission, checks the exact receipt and retries only a definite rejection', async () => {
+ let status = 'queued', posts = 0;
+ const input = { action: 'send', streamId: 'live-1', id: randomUUID(), text: 'wait', mode: 'idle' };
+ const h = await harness((req, res) => {
+  if (req.method === 'GET') {
+   assert.equal(req.url, `/api/pi/sessions/live-1/idle-submission?id=${input.id}`);
+   return res.end(JSON.stringify({ status }));
+  }
+  posts++; res.statusCode = 202; res.end(JSON.stringify({ queued: true }));
+ });
+ try {
+  assert.deepEqual((await h.ask('messages', input)).result, { queued: true });
+  assert.deepEqual(h.seen.at(-1), ['POST', '/api/pi/sessions/live-1/prompt', { text: 'wait', mode: 'idle', submissionId: input.id }]);
+  const lookup = () => h.ask('messages', { action: 'submission-status', streamId: input.streamId, id: input.id });
+  assert.deepEqual((await lookup()).result, { status: 'queued' });
+  assert.equal((await h.ask('messages', input)).ok, false);
+  status = 'unknown'; assert.equal((await h.ask('messages', input)).ok, false);
+  assert.equal(posts, 1);
+  status = 'rejected';
+  const retried = await Promise.all([h.ask('messages', input), h.ask('messages', input)]);
+  assert.equal(retried.filter(reply => reply.ok).length, 1, 'overlapping retries cannot both forward to PI');
+  assert.equal(posts, 2);
+  status = 'accepted'; assert.deepEqual((await lookup()).result, { status: 'accepted' });
+  assert.equal((await h.ask('messages', input)).ok, false); assert.equal(posts, 2);
+ } finally { await h.close(); }
 });
 
 test('arbitrary slash input crosses messages/send unchanged, exactly once', async () => {
@@ -118,6 +145,14 @@ test('live to saved to live replaces the cached writable ghost without losing th
   } finally { await h.close(); }
 });
 
+test('a disconnected RPC owner is shown as readable, not as a writable or missing chat', async () => {
+  const h = await harness((req, res) => res.end(JSON.stringify({ sessions: [{ id: 'reserved', owner: 'rpc', name: 'Work', readOnly: true, connected: false }] })), { reserved: { status: 'active' } });
+  try {
+    const { streams } = (await h.ask('streams', { action: 'list' })).result;
+    assert.deepEqual(streams.map(s => [s.id, s.readOnly, s.unavailable]), [['reserved', true, false]]);
+  } finally { await h.close(); }
+});
+
 test('a chat whose PI process is gone stays on the dashboard as a saved session (the choice made for its live id still counts)', async () => {
   const h = await harness((req, res) => res.end(JSON.stringify({ sessions: [{ id: 'disk_xyz', nativeId: '019f-gone', owner: 'disk', name: 'Deployment', cwd: '/x', updatedAt: Date.now() - 3600000 }, { id: 'disk_other', nativeId: '019f-other', owner: 'disk', name: 'Never chosen', cwd: '/x', updatedAt: Date.now() }, { id: 'disk_removed', nativeId: '019f-removed', owner: 'disk', name: 'Removed', cwd: '/x', updatedAt: Date.now() }] })),
     { '019f-gone': { status: 'active' }, '019f-removed': { status: 'deleted' } });
@@ -135,11 +170,12 @@ test('a long-finished session does not come back through an old choice made for 
     { id: 'disk_chosen', nativeId: '019f-chosen', owner: 'disk', name: 'Old but chosen here', cwd: '/x', updatedAt: now - 40 * day },
     { id: 'disk_recent', nativeId: '019f-recent', owner: 'disk', name: 'Ended an hour ago', cwd: '/x', updatedAt: now - 3600000 },
     // released by the gateway a minute ago to make room for a new chat; its file is 40 days old
-    { id: 'disk_released', nativeId: '019f-released', owner: 'disk', name: 'Released for room', cwd: '/x', updatedAt: now - 40 * day, releasedAt: now - 60000 }] })),
-    { '019f-old': { status: 'active' }, 'disk_chosen': { status: 'active' }, '019f-recent': { status: 'active' }, '019f-released': { status: 'active' } });
+    { id: 'disk_released', nativeId: '019f-released', owner: 'disk', name: 'Released for room', cwd: '/x', updatedAt: now - 40 * day, releasedAt: now - 60000 },
+    { id: 'disk_reboot', nativeId: '019f-reboot', owner: 'disk', name: 'From previous boot', cwd: '/x', updatedAt: now - 40 * day, fromPreviousBoot: true }] })),
+    { '019f-old': { status: 'active' }, 'disk_chosen': { status: 'active' }, '019f-recent': { status: 'active' }, '019f-released': { status: 'active' }, '019f-reboot': { status: 'active' } });
   try {
     const streams = (await h.ask('streams', { action: 'list' })).result.streams;
-    assert.deepEqual(streams.map(item => item.id).sort(), ['disk_chosen', 'disk_recent', 'disk_released'], 'a chat released by the gateway keeps its dashboard choice however old its file is');
+    assert.deepEqual(streams.map(item => item.id).sort(), ['disk_chosen', 'disk_reboot', 'disk_recent', 'disk_released'], 'known stopped brokers keep their dashboard choice however old the file is');
   } finally { await h.close(); }
 });
 

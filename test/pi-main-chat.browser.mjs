@@ -36,11 +36,11 @@ const backend = createServer(async (req, res) => {
   if (input.action === 'pi-chats' && input.operation === 'set') { setStatuses.push(input.status); if (input.status === 'active') added = true; else archived = true; return out({ updated: true }); }
   if (capability === 'streams' && reloadAdmittedAt && Date.now() - reloadAdmittedAt < 3000) return out({ streams: [...chats, { id: 'session', title: 'Existing PI conversation', projectId: null, unavailable: true }] });
   if (capability === 'streams') return out({ streams: [...chats, ...(!archived ? [{ id: 'session', title: 'Existing PI conversation', projectId: null }] : []), ...(added ? [{ id: 'chosen', title: 'Chosen PI session', projectId: null }] : [])], features: ['pi-host-v1', 'pi-live-v1', 'standalone-chats', 'idempotent-stream-create', 'pi-chat-bindings', 'chat-fork-v1'] });
-  if (input.action === 'read' && delivered) return out({ id: 'session', title: 'Existing PI conversation', messages: [{ id: 'delivered-followup', role: 'user', text: 'Continue in the same session' }] });
+  if (input.action === 'read' && delivered) return out({ id: 'session', title: 'Existing PI conversation', messages: [{ id: 'delivered-followup', role: 'user', text: 'Continue in the same session', deliveryStatus: 'completed' }] });
   if (input.action === 'read') return out({ id: 'session', title: 'Existing PI conversation', busy: false, ...(globalThis.working ? { busy: true, activity: { text: 'Running the test suite', thinking: '', tools: {}, executions: [{ id: 'live', name: 'bash', arguments: '{"command":"npm test","timeout":60}', status: 'running' }] } } : {}), usage: input.before ? undefined : { tokens: globalThis.usedTokens ?? 90000, contextWindow: 200000, percent: (globalThis.usedTokens ?? 90000) / 2000, model: 'claude-test', thinkingLevel: 'high', totals: { input: 1200, output: 340, cacheRead: 50000, cacheWrite: 0, cost: 0.123 } }, before: input.before ? null : 'call', messages: rolled ? [{ id: 'latest', role: 'assistant', text: 'New output after context window rolled' }] : input.before ? [{ id: 'old', role: 'user', text: 'Earlier question' }] : [{ id: 'call', role: 'assistant', timestamp: '2026-11-20T10:15:00.000Z', text: 'Inspecting your project\n\n## Findings\n\n- First finding\n- Second finding\n\n```js\nconst answer = 42;\n```\n\n| Item | Status |\n| --- | --- |\n| Build | Ready |', thinking: 'Checking project dependencies first' }, { id: 'pic', role: 'user', timestamp: '2026-11-20T10:16:00.000Z', text: 'look', images: [{ mimeType: 'image/png', bytes: 20480 }] }] });
   if (input.action === 'submission-status') return out({ status: input.streamId === 'session-0' ? 'accepted' : 'unknown' });
  if (input.action === 'send' && input.text === '/reload') { reloadAdmittedAt = Date.now(); return out({ accepted: true, operation: 'reload', completion: 'reconnect-required' }); }
- if (input.action === 'send') { submitted = input; if (input.text === 'Delayed followup acknowledgement') await new Promise(resolve => { releaseSend = resolve; }); if (!input.mode) { res.statusCode = 409; return out({ error: 'PI busy: choose steer or followUp explicitly' }); } return out({ disposition: 'started' }); }
+ if (input.action === 'send') { submitted = input; if (input.text === 'Delayed followup acknowledgement') await new Promise(resolve => { releaseSend = resolve; }); if (!input.mode) { res.statusCode = 409; return out({ error: 'PI busy: choose steer or followUp explicitly' }); } return out({ disposition: 'started', ...(input.mode === 'followUp' ? { deliveryStatus: 'follow-up-queued' } : {}) }); }
   if (input.action === 'pi' && input.route.endsWith('/abort')) { aborted = true; return out({ stopped: true }); }
  }
  if (req.url.includes('events')) { res.writeHead(200, { 'content-type': 'text/event-stream' }); return res.write(': ready\n\n'); }
@@ -186,7 +186,7 @@ try {
  assert.equal(await editor.inputValue(), '', 'successful send clears only submitted draft');
  await page.getByText('Continue in the same session', { exact: true }).waitFor();
  const followupRow = page.getByRole('article').filter({ hasText: 'Continue in the same session' });
-await followupRow.getByText('Follow-up eingereiht · wartet auf PI', { exact: true }).waitFor();
+ await followupRow.getByRole('img', { name: 'Follow-up wartet auf Zustellung' }).waitFor();
  // Chronology + TUI look: the queued message comes AFTER the running bash output, whose command is not JSON.
  await page.getByText('Running the test suite').waitFor({ timeout: 8000 });
  const styles = await page.evaluate(() => {
@@ -211,7 +211,8 @@ await followupRow.getByText('Follow-up eingereiht · wartet auf PI', { exact: tr
  await reloadNotice.waitFor({ state: 'hidden', timeout: 20000 });
  assert.equal(await page.getByRole('alert').filter({ hasText: 'Reload' }).count(), 0, 'no reload notice stays once PI is back');
 
- await page.waitForFunction(() => [...document.querySelectorAll('article')].filter(row => row.textContent.includes('Continue in the same session')).every(row => !row.textContent.includes('eingereiht')));
+ await followupRow.getByRole('img', { name: 'Der Agent meldet die Verarbeitung als abgeschlossen' }).waitFor();
+ assert.equal(await followupRow.locator('[data-message-status]').count(), 1, 'completion replaces the queue badge');
  assert.equal(await page.getByText('Continue in the same session', { exact: true }).count(), 1, 'native history replaces queued bubble without duplicate');
  delivered = false;
  await editor.fill('Delayed followup acknowledgement');
@@ -219,7 +220,7 @@ await followupRow.getByText('Follow-up eingereiht · wartet auf PI', { exact: tr
  await page.waitForTimeout(100);
  assert.equal(typeof releaseSend, 'function');
  const uncertain = page.getByRole('article').filter({ hasText: 'Delayed followup acknowledgement' });
- await uncertain.getByText('Zustellung unbestätigt · wird nicht automatisch erneut gesendet', { exact: true }).waitFor();
+ await uncertain.getByRole('img', { name: 'Wird gesendet', exact: true }).waitFor();
  assert.equal(await page.getByText('Delayed followup acknowledgement', { exact: true }).count(), 1, 'message is visible before delayed transport acknowledgement');
  await page.getByRole('button', { name: 'PI session 0', exact: true }).click();
  await editor.fill('New draft while another send completes');

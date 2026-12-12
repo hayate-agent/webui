@@ -8,6 +8,8 @@ const SHAPES = {
   chat: [['path', 'M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z']],
   agents: [['path', 'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2'], ['circle', { cx: 9, cy: 7, r: 4 }], ['path', 'M22 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8']],
   orders: [['path', 'M9 2h6a1 1 0 0 1 1 1v1H8V3a1 1 0 0 1 1-1zM16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2M12 11h4M12 16h4M8 11h.01M8 16h.01']],
+  jobs: [['rect', { x: 2, y: 7, width: 20, height: 14, rx: 2 }], ['path', 'M16 7V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2M2 13h20']],
+  crons: [['circle', { cx: 12, cy: 12, r: 9 }], ['path', 'M12 7v5l3 2']],
   runs: [['path', 'M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 7v5l4 2']],
   start: [['path', 'M7 4.5v15l12-7.5z']],
   stop: [['circle', { cx: 12, cy: 12, r: 9 }], ['rect', { x: 9, y: 9, width: 6, height: 6, rx: 1 }]],
@@ -15,6 +17,8 @@ const SHAPES = {
   done: [['circle', { cx: 12, cy: 12, r: 9 }], ['path', 'm8 12.5 3 3 5-6']],
   maximize: [['path', 'M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7']],
   restore: [['path', 'M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7']],
+  tasks: [['path', 'm9 11 3 3L22 4'], ['path', 'M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11']],
+  sort: [['path', 'M3 6h13M3 12h9M3 18h5M17 8v11M17 19l-3-3M17 19l3-3']],
   side: [['path', 'M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM9 3v18']],
 };
 export const DOCK_ICONS = Object.keys(SHAPES);

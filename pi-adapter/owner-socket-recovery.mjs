@@ -1,6 +1,6 @@
 import net from 'node:net';
 import { constants } from 'node:fs';
-import { lstat, open, realpath, unlink } from 'node:fs/promises';
+import { lstat, open, readFile, realpath, unlink } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -9,6 +9,25 @@ import path from 'node:path';
 const exec = promisify(execFile);
 const inUse = () => Object.assign(Error('EADDRINUSE: PI owner socket is already in use'), { code: 'EADDRINUSE' });
 const same = (a, b) => a.dev === b.dev && a.ino === b.ino;
+
+// Unlike a timestamp, this identity does not depend on the wall clock or PID reuse.
+const validBootId = id => typeof id === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id);
+let bootId;
+export function currentBootId() {
+  return bootId ??= (async () => {
+    try {
+      const value = (process.platform === 'linux'
+        ? await readFile('/proc/sys/kernel/random/boot_id', 'utf8')
+        : process.platform === 'darwin'
+          ? (await exec('/usr/sbin/sysctl', ['-n', 'kern.bootsessionuuid'], { timeout: 1000 })).stdout
+          : '').trim();
+      if (validBootId(value)) return value.toLowerCase();
+    } catch { /* Without positive proof, leave the reservation in place. */ }
+  })();
+}
+export function fromEarlierBoot(id, current) {
+  return validBootId(id) && validBootId(current) && id.toLowerCase() !== current.toLowerCase();
+}
 
 // Kernel-held locks serialize new implementations, and disappear on process death.
 export async function acquireOwnerLock(directory) {

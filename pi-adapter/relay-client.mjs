@@ -1,6 +1,7 @@
 import { WebSocket } from 'ws';
 import { chatBindings } from './chat-bindings.mjs';
-import { createMcpTools } from './mcp-tools.mjs';
+import { createMcpTools, mcpConfigFile } from './mcp-tools.mjs';
+import { centralWorkItemsConnector, jsonServers, CENTRAL_FEATURE } from './work-items-central.mjs';
 import { readFile, writeFile, mkdir, chmod, lstat, rename } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -33,9 +34,10 @@ export async function enrollRelay({ endpoint, code, name, stateFile }) {
 /** Uses the existing authenticated central AgentLink relay, not a public local port.
  * Only explicit PI routes cross the link. Productive requests are never replayed. */
 // What every PI host announces (neutral features; see docs/AGENT-PROTOCOL.md). One list for projects, activity and streams.
-const NEUTRAL_FEATURES = ['working-directory-v1', 'directory-create-v1', 'turn-control-v1', 'pi-live-v1', 'work-list-v1', 'work-step-v1', 'session-model-v1', 'reactions-v1'];
+const NEUTRAL_FEATURES = ['working-directory-v1', 'directory-create-v1', 'turn-control-v1', 'pi-live-v1', 'work-list-v1', 'work-step-v1', 'session-model-v1', 'reactions-v1', CENTRAL_FEATURE];
 
-export async function startRelayClient({ stateFile, endpoint, adapterOrigin, WebSocketClass = WebSocket, reconnectMs = 2000, mcpTools = createMcpTools() }) {
+export async function startRelayClient({ stateFile, endpoint, adapterOrigin, WebSocketClass = WebSocket, reconnectMs = 2000, mcpTools = createMcpTools(),
+ workItemsCentral = centralWorkItemsConnector({ servers: jsonServers(mcpConfigFile()) }) }) {
  const state = JSON.parse(await readFile(stateFile, 'utf8'));
  const url = new URL(endpoint), adapter = new URL(adapterOrigin);
  // The relay, not the legacy local deadline, decides whether the grant is valid.
@@ -81,6 +83,16 @@ export async function startRelayClient({ stateFile, endpoint, adapterOrigin, Web
  const scheduleSweep = () => { if (stopped) return; sweepTimer = setTimeout(() => { void closeUnwanted().finally(scheduleSweep); }, 30000); sweepTimer.unref?.(); };
  const firstSweep = setTimeout(() => { void closeUnwanted().finally(scheduleSweep); }, 3000); firstSweep.unref?.();
  const submissions = new Map();
+ const idlePath = (streamId, id) => `/api/pi/sessions/${streamId}/idle-submission?id=${encodeURIComponent(id)}`;
+ const idleStatus = async (input, submission) => {
+  if (submission?.status === 'accepted') return { status: 'accepted' };
+  if (submission?.inFlight) return { status: 'unknown' };
+  try { return await request(idlePath(input.streamId, input.id)); }
+  catch (error) {
+   if (error?.status === 404 || error?.status === 405) return { status: 'unknown' }; // Older adapter.
+   throw error; // A transient read failure must not overwrite a queued receipt.
+  }
+ };
  const eventAbort = new AbortController(); let eventRevision = 0, eventTimer, eventRetry, eventRetryDone;
  const invalidate = () => {
   if (eventTimer || stopped) return;
@@ -146,7 +158,7 @@ export async function startRelayClient({ stateFile, endpoint, adapterOrigin, Web
     let features = NEUTRAL_FEATURES;
     try {
       const advertised = await request('/api/pi/capabilities');
-      if (Array.isArray(advertised?.features)) features = [...features, ...advertised.features.filter(feature => ['new-chat-model-v1', 'async-chat-create-v1'].includes(feature))];
+      if (Array.isArray(advertised?.features)) features = [...features, ...advertised.features.filter(feature => ['new-chat-model-v1', 'async-chat-create-v1', 'idle-submission-v1'].includes(feature))];
     } catch (error) {
       if (error.status !== 404) throw error;
       // Older adapters retain session-model-v1; do not probe by spawning PI.
@@ -245,10 +257,10 @@ export async function startRelayClient({ stateFile, endpoint, adapterOrigin, Web
     // (read-only, with "Continue here") instead of vanishing. A choice made for the saved id itself wins.
     // Only for a session that ended RECENTLY: an old choice for the native id must not bring back every long-finished session (it stays
     // reachable through "Select PI sessions…", which chooses the saved id itself).
-    // A chat the gateway itself just released (to make room for a new one) is recent however old its file is.
-    const recent = session => Date.now() - Math.max(session.releasedAt ?? 0, session.updatedAt ?? session.mtime ?? 0) <= INHERIT_CHOICE_MS;
+    // A broker from a previous boot is known to have stopped, even if its chat had been idle for days.
+    const recent = session => session.fromPreviousBoot === true || Date.now() - Math.max(session.releasedAt ?? 0, session.updatedAt ?? session.mtime ?? 0) <= INHERIT_CHOICE_MS;
     const chosen = session => selected[session.id] ?? (session.nativeId ?? session.native ? (session.owner === 'disk' && !recent(session) ? undefined : selected[session.nativeId ?? session.native]) : undefined);
-    for (const session of result.sessions) knownChats.set(session.id, { id: session.id, projectId: null, title: session.name, readOnly: session.owner === 'disk', features: session.features ?? [], cwd: session.cwd, ...(session.nativeId ? { native: session.nativeId } : {}) });
+    for (const session of result.sessions) knownChats.set(session.id, { id: session.id, projectId: null, title: session.name, readOnly: session.owner === 'disk' || session.readOnly === true, features: session.features ?? [], cwd: session.cwd, ...(session.nativeId ? { native: session.nativeId } : {}) });
     for (const session of result.sessions) if (chosen(session)?.status !== 'active') knownChats.delete(session.id);
     for (const id of [...knownChats.keys()]) if (!result.sessions.some(session => session.id === id) && selected[id]?.status !== 'active') knownChats.delete(id);
     const connected = new Set(result.sessions.map(session => session.id));
@@ -309,6 +321,7 @@ export async function startRelayClient({ stateFile, endpoint, adapterOrigin, Web
   }
   if (frame.capability === 'messages' && input.action === 'submission-status' && /^[A-Za-z0-9_-]+$/.test(input.streamId) && UUID.test(input.id)) {
     const submission = submissions.get(input.streamId + ':' + input.id);
+    if (submission?.idle || (!submission && input.mode === 'idle')) return idleStatus(input, submission);
     return { status: submission?.status ?? 'unknown' };
   }
   if (frame.capability === 'messages' && input.action === 'media-chunk' && /^[A-Za-z0-9_-]+$/.test(input.streamId)) {
@@ -317,22 +330,24 @@ export async function startRelayClient({ stateFile, endpoint, adapterOrigin, Web
   if (frame.capability === 'messages' && input.action === 'send' && /^[A-Za-z0-9_-]+$/.test(input.streamId) && UUID.test(input.id)) {
     const key = input.streamId + ':' + input.id;
     const fingerprint = JSON.stringify({ text: input.text, mode: input.mode ?? null, attachments: input.attachments ?? [] });
-    if (submissions.has(key)) {
-      if (submissions.get(key).fingerprint !== fingerprint) throw Error('Message identity conflict');
-      throw Error('Already submitted; reconcile history before retry');
+    const idle = input.mode === 'idle' && !/^\s*\/(?:reload|compact)(?:\s|$)/.test(input.text ?? '');
+    const previous = submissions.get(key);
+    if (previous) {
+      if (previous.fingerprint !== fingerprint) throw Error('Message identity conflict');
+      if (previous.inFlight || !previous.idle || (await idleStatus(input, previous)).status !== 'rejected' || submissions.get(key) !== previous) throw Error('Already submitted; reconcile history before retry');
     }
-    if (submissions.size >= 4096) throw Error('Submission ledger full; reconcile before restarting bridge');
-    const submission = { status: 'unknown', fingerprint }; submissions.set(key, submission);
+    if (!previous && submissions.size >= 4096) throw Error('Submission ledger full; reconcile before restarting bridge');
+    const submission = { status: 'unknown', fingerprint, idle, inFlight: true }; submissions.set(key, submission);
     let result;
     // PI said the message never reached its session (rejected, busy, gone): the attempt is NOT unknown, so the same message can be sent again
     // (otherwise every retry would be answered "already submitted" and the operator could never get it through).
-    try { result = await request(`/api/pi/sessions/${input.streamId}/prompt`, { text: input.text, ...(input.attachments ? { attachments: input.attachments } : {}), ...(input.mode ? { mode: input.mode } : {}) }); }
+    try { result = await request(`/api/pi/sessions/${input.streamId}/prompt`, { text: input.text, ...(input.attachments ? { attachments: input.attachments } : {}), ...(input.mode ? { mode: input.mode } : {}), ...(idle ? { submissionId: input.id } : {}) }); }
     catch (error) {
       // Not an error of the relay: the answer names the reason and the browser shows it; the draft stays and can be sent again.
       if (error?.code === 'not-delivered') { submissions.delete(key); return { refused: error.why ?? 'rejected' }; }
       throw error;
-    }
-    submission.status = 'accepted';
+    } finally { submission.inFlight = false; }
+    if (result?.queued !== true) submission.status = 'accepted';
     return result;
   }
   // Dashboard tools (docs/DASHBOARD-TOOLS.md): list_sessions plus the MCP servers configured for PI on this host
@@ -345,6 +360,8 @@ export async function startRelayClient({ stateFile, endpoint, adapterOrigin, Web
     if (builtin) return { result: await builtin.run({ request, bindings }) };
     return { result: await mcpTools.call(input.tool, input.args ?? {}, { readOnly: input.readOnly === true }) };
   }
+  // Central Work Items of the dashboard's WebUI: redeem its enrollment code and add its MCP server to mcp.json (work-items-central.mjs).
+  if (frame.capability === 'messages' && input.action === 'work-items-central') return workItemsCentral(input);
   if (frame.capability === 'activity' && input.action === 'list') return { streams: [], features: NEUTRAL_FEATURES };
   // Neutral protocol (dashboard side): folders and stopping, translated to PI's own routes.
   if (frame.capability === 'streams' && input.action === 'directories') {

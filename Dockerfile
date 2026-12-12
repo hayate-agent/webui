@@ -15,6 +15,8 @@ WORKDIR /app
 COPY --from=build --chown=node:node /build/dist ./dist
 COPY --chown=node:node server ./server
 COPY --chown=node:node package.json LICENSE ./
+# Backend data directory (Work Items SQLite, instance ID); compose.yaml mounts a volume here.
+RUN mkdir -p /home/node/.local/state/hayate-webui && chown -R node:node /home/node/.local
 USER node
 EXPOSE 3210
 CMD ["node", "server/main.mjs"]

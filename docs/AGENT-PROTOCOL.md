@@ -102,11 +102,41 @@ Additional neutral contracts (old PI routes remain supported):
   on steer/stop; canonical Hermes uses its integer execution generation. Reads
   and turn-status deltas expose the ref. Stale or missing refs are refused rather
   than resolved to the newest turn. Pi/Hayate turn-control-v1 stays unchanged.
+- `idle-submission-v1`: Pi `messages / {action:'send', streamId, id, mode:'idle', …}`
+  may return `{queued:true}` before the owner can dispatch. This is not a delivery receipt.
+  `messages / {action:'submission-status', streamId, id, mode:'idle'}` reports
+  `queued`, `accepted`, `rejected` (definitely not dispatched), or `unknown`.
+  The adapter retains receipts for its process lifetime; an absent receipt after
+  restart is unknown, not permission to replay. Queue admission does not steer
+  an active turn. Explicit retries of a known rejection reuse the same input ID.
 - `run-control-v1`: reduced legacy-native control contract: steer and stop, no
   follow-up queue. Reads expose opaque `controlRef`; steer sends `{action:'send',
   mode:'steer', controlRef, ...}`, stop sends `{action:'stop', controlRef, ...}`.
   The agent must refuse a stale ref, never retarget the next run. Dialog generation
   may be an opaque native run ID (not a fabricated canonical integer generation).
+
+### Per-message delivery and outcome
+
+A send acknowledgement or a user row in `messages/read` may carry `deliveryStatus`:
+`accepted`, `steer-queued`, `follow-up-queued`, `idle-queued`, `processing`,
+`completed`, `incomplete`, `failed`, `cancelled`, or `unknown`. A `message.status`
+delta carries `{messageId, status}` and updates only that user row. These are
+connector receipts, separate from operator emoji reactions. `completed` means the
+native runtime reported successful processing, or for a tracked Hayate order,
+Core committed its independently assessed closure. It is not inferred from an
+assistant reply, an empty queue, or a busy-to-idle transition.
+
+A connector can supply a native row ID (`messageId`) on send, or later in a
+bounded `submissionStatuses` page (`{id, status, messageId?}`, where `id` is the
+WebUI submission ID). With `message-receipts-v1` the browser waits for exact
+correlation instead of replacing its pending bubble based on matching text.
+`submission-status-display-v1` lets the browser retain a bounded, tab-local
+presentation receipt when a submission has no transcript row yet. Neither form
+of status creates a native chat row or authorizes resubmission.
+Hermes transports do not all return receipts for individual steers; a run ending
+does not certify that an out-of-band steer was consumed. The optional Hermes
+platform plugin's delivery success is not a model outcome either. Older
+connectors omit unavailable statuses, and the UI retains the last confirmed state.
 
 The initial Hermes implementation is documented in [HERMES-ADAPTER.md](HERMES-ADAPTER.md).
 These contracts do not change the generic Board freshness/polling behavior.

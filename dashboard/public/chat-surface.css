@@ -137,7 +137,7 @@ body .workspace-content .tui-image{border:1px dashed var(--line);border-radius:6
 body .workspace-content .tui-working{margin:16px 0 4px;font-size:13px;color:var(--muted)}
 body .workspace-content .message.user.pending-receipt{margin:16px 0 12px;padding:8px 14px;border-radius:6px;white-space:normal}
 body .workspace-content .message.user.pending-receipt p{margin:0;white-space:pre-wrap}
-body .workspace-content .tui-receipt{display:block;margin:4px 0 0;font-size:12px;color:var(--muted)}
+body .message-status{display:inline-flex;align-items:center;justify-content:center;min-width:1.55rem;min-height:1.45rem;margin-block-start:4px;padding-inline:3px;border:1px solid var(--line);border-radius:999px;background:var(--panel);font-size:.77rem;line-height:1;vertical-align:middle;white-space:nowrap}
 body .workspace-content .message-retry{display:inline-grid;place-items:center;min-width:32px;min-height:32px;margin-top:2px;padding:0;border:1px solid var(--line);border-radius:6px;color:var(--muted);background:var(--panel);font-size:17px;line-height:1}
 body .workspace-content .message-retry:focus-visible{outline:2px solid currentColor;outline-offset:2px}
 body .workspace-content .message-retry:disabled{opacity:.55}
@@ -189,6 +189,10 @@ body .workspace-content .ui-chat-message.assistant.bubble{width:fit-content;max-
 body .workspace-content .ui-chat-message.assistant.bubble .body>:first-child{margin-top:0}
 body .workspace-content .ui-chat-message.assistant.bubble .body>:last-child{margin-bottom:0}
 body .workspace-content .ui-chat-message.has-reactions{margin-top:22px}
+/* A step of thinking on its own (what GPT models mostly send between tool calls) is the same bubble as an answer, only lighter and compact, so every model family looks alike. */
+body .workspace-content .ui-chat-message.assistant.bubble.thinking-only{margin:0 0 6px;padding:5px 14px;border-radius:14px 14px 14px 4px;background:color-mix(in srgb,var(--text) 4%,transparent)}
+body .workspace-content .ui-chat-message.assistant.bubble.thinking-only .tui-thinking{margin:0;padding-left:0;border-left:0}
+
 body .workspace-content .ui-chat-message.user .tui-time,body .workspace-content .ui-chat-message.bubble .tui-time{text-align:right}
 /* Beside the bubble only when the chat column has the room for the bar (bubbles then leave 104 px free); in a narrow column (side panel open, small window) the bar stays on the corner. */
 @container chat (min-width:600px){

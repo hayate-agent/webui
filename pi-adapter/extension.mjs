@@ -145,7 +145,8 @@ export default function piWebUIConnector(pi) {
             if (command === 'rename' && typeof data.name === 'string' && data.name.length <= 300) { pi.setSessionName(data.name); return {}; }
             if (command === 'prompt' && typeof data.text === 'string' && (data.text.trim() || data.images?.length) && data.text.length <= 100000) {
               if (data.mode !== undefined && !['steer', 'followUp', 'idle'].includes(data.mode)) throw Error('Invalid delivery mode');
-              if ((!ctx.isIdle() || promptReserved) && !data.mode && !data.text.startsWith('/')) throw Error('Busy: choose steer or followUp explicitly');
+              const busy = !ctx.isIdle() || promptReserved;
+              if (busy && !data.mode && !data.text.startsWith('/')) throw Error('Busy: choose steer or followUp explicitly');
               // Native PI dispatches extension commands, skills and templates.
               // The bridge must not reject input merely because it starts with /.
               const images = validatePromptImages(data.images);
@@ -164,7 +165,8 @@ export default function piWebUIConnector(pi) {
               if (!extensionCommand) promptReserved = true;
               try { pi.sendUserMessage(content, { ...(data.mode ? { deliverAs: data.mode } : {}), expandPromptTemplates: true }); }
               catch { throw unknownOutcome(); }
-              return { accepted: true };
+              const deliveryStatus = busy && !extensionCommand && ['steer', 'followUp'].includes(data.mode) ? data.mode === 'steer' ? 'steer-queued' : 'follow-up-queued' : undefined;
+              return { accepted: true, ...(deliveryStatus ? { deliveryStatus } : {}) };
             }
             throw Error('Unsupported command');
           }).then(data => { if (socket === peer) send({ type: 'response', id: record.id, success: true, data }); }, error => {

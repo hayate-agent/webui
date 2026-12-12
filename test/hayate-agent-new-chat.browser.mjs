@@ -11,7 +11,7 @@ const calls = [], choices = new Map(); let failCreates = 0, failSends = 0, failD
 let defaultModel = { model: 'a/one', thinking: 'low' };
 let holdDefaults = false, releaseDefaults, defaultsStarted;
 const defaultsWaiting = new Promise(resolve => { defaultsStarted = resolve; });
-const NEW = ['idempotent-stream-create', 'standalone-chats', 'timeline-outline-v1', 'fork-streams', 'working-directory-v1', 'turn-control-v1', 'session-model-v1', 'new-chat-model-v1'];
+const NEW = ['idempotent-stream-create', 'standalone-chats', 'timeline-outline-v1', 'fork-streams', 'working-directory-v1', 'turn-control-v1', 'session-model-v1', 'new-chat-model-v1', 'async-chat-create-v1'];
 const OLD = ['idempotent-stream-create', 'standalone-chats', 'timeline-outline-v1', 'fork-streams', 'pi-live-v1'];
 const backend = createServer(async (req, res) => {
  res.setHeader('content-type', 'application/json');
@@ -33,12 +33,21 @@ const backend = createServer(async (req, res) => {
   if (capability === 'projects') return out({ projects: agent === 'solo' ? [{ id: 'p1', title: 'Only project' }] : [], features });
   if (capability === 'activity') return out({ streams: [] });
   if (capability === 'streams' && input.action === 'directories') { if (failDirectories > 0) { failDirectories--; res.writeHead(502); return res.end('{"error":"transient"}'); } return out(input.path ? { directory: input.path, parent: '/work', entries: [{ name: 'sub', path: input.path + '/sub' }] } : { roots: ['/work'], defaultCwd: '/work/base' }); }
-  if (capability === 'streams' && input.action === 'new-chat-models') { if (failDefaults > 0) { failDefaults--; res.writeHead(502); return res.end('{"error":"transient"}'); } if (holdDefaults) { holdDefaults = false; defaultsStarted(); await new Promise(resolve => { releaseDefaults = resolve; }); } return out({ models: [{ ref: 'a/one', reasoning: ['low', 'high'] }, { ref: 'b/two', reasoning: ['low', 'high'] }], current: defaultModel }); }
+  if (capability === 'streams' && input.action === 'new-chat-models') {
+   assert.equal(input.async, true);
+   if (failDefaults > 0) { failDefaults--; res.writeHead(502); return res.end('{"error":"transient"}'); }
+   if (holdDefaults) {
+    holdDefaults = false; defaultsStarted(); await new Promise(resolve => { releaseDefaults = resolve; });
+    return out({ status: 'starting', retryAfterMs: 250 });
+   }
+   return out({ status: 'ready', models: [{ ref: 'a/one', reasoning: ['low', 'high'] }, { ref: 'b/two', reasoning: ['low', 'high'] }], current: defaultModel });
+  }
   // This scenario exercises a confirmed apply; accepted-only handover is covered by new-chat-model-outcome.browser.mjs.
   if (capability === 'messages' && input.action === 'model') { const current = { model: input.model ?? null, thinking: input.thinking ?? null }; choices.set(`${agent}:${input.streamId}`, current); return out({ accepted: true, current }); }
   if (capability === 'messages' && input.action === 'models') return out({ models: [], current: choices.get(`${agent}:${input.streamId}`) ?? { model: 'a/one', thinking: 'low' } });
   if (capability === 'streams' && input.action === 'create') { if (failCreates > 0) { failCreates--; res.writeHead(502); return res.end('{"error":"transient"}'); } return out({ id: 'r1', title: input.title, projectId: null }); }
   if (capability === 'streams') return out({ streams: calls.some(c => c.agent === agent && c.action === 'create') ? [{ id: 'r1', title: 'Hallo', projectId: null }] : [], features });
+  if (input.action === 'send' && input.text === 'Queued by Hayate') return out({ accepted: true, deliveryStatus: 'idle-queued' });
   if (input.action === 'send' && input.text.startsWith('Pending idle')) { const response = idleResponse; await new Promise(resolve => { releaseIdle = resolve; }); if (response.error) { res.writeHead(502); return out(response); } return out(response); }
   if (input.action === 'send' && failSends > 0) { failSends--; res.writeHead(502); return res.end('{"error":"transient"}'); }
   if (input.action === 'send' || input.action === 'stop') return out({ accepted: true, stopped: true });
@@ -107,31 +116,53 @@ try {
  await model.click();
  await defaultsWaiting;
  await page.getByRole('option', { name: /b\/two/ }).click();
+ await page.getByRole('radio', { name: 'high' }).click();
  await page.keyboard.press('Escape');
- await page.getByText('b/two · low', { exact: true }).and(page.locator(':not(#app-tooltip)')).waitFor();
- releaseDefaults();
- await page.waitForTimeout(300);
- assert.equal(await model.textContent(), 'b/two · low', 'an in-flight refresh must not overwrite an explicit choice');
- await page.waitForFunction(() => document.querySelector('[aria-label="Choose working directory (optional)"]')?.textContent.includes('/work/sub'));
+ assert.equal(await model.textContent(), 'b/two · high');
  assert.ok(calls.filter(c => c.action === 'directories' && !c.path).length >= 2, 'transient directory failure is retried on a subsequent render');
+
+ // Changing to a new folder or revisiting one must not reload the model picker after an explicit selection.
+ const dialog = refreshDialog;
+ const requestsAfterChoice = defaultsReadCount();
+ const unexpectedPreviews = [];
+ const trackPostChoicePreview = request => {
+  if (new URL(request.url()).pathname !== '/api/workspace/agents/akira/request' || request.method() !== 'POST') return;
+  const { input } = request.postDataJSON();
+  if (input?.action === 'new-chat-models') unexpectedPreviews.push(input);
+ };
+ page.on('request', trackPostChoicePreview);
+ const confirmFolder = async cwd => {
+  await dialog.getByRole('button', { name: 'Use this folder' }).click();
+  await chooseFolder.filter({ hasText: `📁 ${cwd}` }).waitFor();
+  assert.equal(await model.textContent(), 'b/two · high', `explicit choice stays visible in ${cwd}`);
+  assert.equal(await model.isEnabled(), true, `model picker stays usable in ${cwd}`);
+ };
+ try {
+  await chooseFolder.click();
+  await dialog.getByRole('button', { name: 'sub/', exact: true }).click();
+  await confirmFolder('/work/sub/sub');
+ } finally { releaseDefaults(); } // The old folder's in-flight refresh must stop rather than poll again.
+ await chooseFolder.click();
+ await dialog.getByRole('button', { name: '/work/sub', exact: true }).click();
+ await confirmFolder('/work/sub');
+ await chooseFolder.click();
+ await dialog.getByRole('button', { name: 'sub/', exact: true }).click();
+ await confirmFolder('/work/sub/sub');
+ await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+ await model.click();
+ assert.equal(await page.getByRole('option', { name: /b\/two/ }).getAttribute('aria-selected'), 'true');
+ assert.equal(await page.getByRole('radio', { name: 'high' }).getAttribute('aria-checked'), 'true');
+ await page.keyboard.press('Escape');
  await page.getByLabel('Next project step').fill('Hallo');
- // The folder is optional: chosen beforehand with the composer's folder button, never forced by sending.
- await page.getByRole('button', { name: 'Choose working directory (optional)', exact: true }).click();
- const dialog = page.getByRole('dialog', { name: 'Choose working directory' });
- await dialog.waitFor({ timeout: 8000 });
- await dialog.getByRole('button', { name: '/work/sub', exact: true }).waitFor();
- assert.equal(await dialog.locator('.dir-picker-current').first().textContent(), '/work/sub');
- await dialog.getByRole('button', { name: 'Use this folder' }).click();
- await page.waitForFunction(() => document.querySelector('[aria-label="Choose working directory (optional)"]')?.textContent.includes('/work/sub'));
- await page.getByText('b/two · low', { exact: true }).and(page.locator(':not(#app-tooltip)')).waitFor();
  await page.getByRole('button', { name: 'Send ↑', exact: true }).click();
- await page.getByText('Hallo').first().waitFor({ timeout: 8000 });
+ await delivered(page);
+ page.off('request', trackPostChoicePreview);
+ assert.deepEqual(unexpectedPreviews, [], 'changing folders, returning to the tab, and reopening the picker do not request previews after a choice');
+ assert.equal(defaultsReadCount(), requestsAfterChoice);
  const created = calls.find(c => c.agent === 'akira' && c.action === 'create');
- for (let i = 0; i < 40 && !calls.some(c => c.action === 'new-chat-models' && c.cwd === '/work/sub'); i++) await new Promise(resolve => setTimeout(resolve, 50));
- assert.ok(calls.some(c => c.action === 'new-chat-models' && c.cwd === '/work/sub'), `defaults are requested for the chosen directory: ${JSON.stringify(calls.filter(c => c.action === 'new-chat-models'))}`);
- assert.ok(created, 'the chat was created'); assert.equal(created.cwd, '/work/sub', 'the chosen folder is sent');
+ assert.ok(created, 'the chat was created'); assert.equal(created.cwd, '/work/sub/sub', 'the chosen folder is sent');
  const modelCall = calls.find(c => c.agent === 'akira' && c.action === 'model');
- assert.equal(modelCall.model, 'b/two'); assert.equal(modelCall.thinking, 'low');
+ assert.equal(modelCall.model, 'b/two'); assert.equal(modelCall.thinking, 'high');
  assert.ok(calls.indexOf(created) < calls.indexOf(modelCall) && calls.indexOf(modelCall) < calls.findIndex(c => c.agent === 'akira' && c.action === 'send'), 'choice is applied before first message');
  assert.ok(calls.some(c => c.agent === 'akira' && c.capability === 'streams' && c.action === 'directories'), 'folders come from the neutral request');
  await page.getByRole('combobox', { name: 'PI delivery mode' }).waitFor({ state: 'visible', timeout: 8000 });   // steer / follow up offered once the chat is open
@@ -145,6 +176,15 @@ try {
  assert.equal(calls.find(c => c.agent === 'akira' && c.action === 'send' && c.text === 'Noch was')?.mode, 'steer', 'the delivery mode is sent');
  await delivered(page);
  assert.ok(!calls.some(c => String(c.route ?? '').startsWith('/api/pi/')), 'nothing is requested from /api/pi/*');
+
+ await page.getByRole('combobox', { name: 'PI delivery mode' }).click();
+ await page.getByRole('option', { name: 'Send when idle' }).click();
+ await page.getByLabel('Next project step').fill('Queued by Hayate');
+ await page.getByRole('button', { name: 'Send ↑', exact: true }).click();
+ const idleBadge = page.getByRole('article').filter({ hasText: 'Queued by Hayate' }).locator('[data-message-status="idle-queued"]');
+ await idleBadge.waitFor();
+ assert.equal(await idleBadge.textContent(), '⏳');
+ await delivered(page);
 
  // A pending idle send must not prevent a later steer in the same conversation.
  await page.getByRole('combobox', { name: 'PI delivery mode' }).click();
@@ -184,7 +224,7 @@ try {
  for (let i = 0; i < 40 && !calls.some(c => c.action === 'send' && c.text === 'Later followup'); i++) await new Promise(resolve => setTimeout(resolve, 100));
  assert.equal(calls.find(c => c.text === 'Later followup')?.mode, 'followUp');
  releaseIdle();
- await page.getByText('Zustellung abgelehnt · nicht gesendet').waitFor({ timeout: 8000 });
+ await page.getByRole('img', { name: 'Zustellung abgelehnt – nicht gesendet' }).waitFor({ timeout: 8000 });
  await delivered(page);
  // A lost response keeps the exact idle identity for a later explicit retry, even after another send.
  await page.getByRole('combobox', { name: 'PI delivery mode' }).click();
@@ -216,15 +256,17 @@ try {
  assert.ok(releaseIdle); assert.deepEqual(calls.filter(c => c.text === 'Pending idle unknown').map(c => c.id), [unknownId, unknownId]);
  releaseIdle(); await delivered(page);
 
- // 2) The folder is optional: sending WITHOUT a choice opens no dialog and sends no cwd (the agent uses its own cwd).
+ // 2) A new draft in the same tab starts with native defaults; sending it opens no folder dialog and sends no cwd.
  calls.length = 0;
- await start(page, 'Akira Test');
+ await page.getByRole('button', { name: 'New chat with Akira Test', exact: true }).click();
+ await model.filter({ hasText: /^a\/one · low$/ }).waitFor();
  await page.getByLabel('Next project step').fill('Hallo 2');
  await page.getByRole('button', { name: 'Send ↑', exact: true }).click();
  for (let i = 0; i < 40 && !calls.some(c => c.agent === 'akira' && c.action === 'create'); i++) await new Promise(resolve => setTimeout(resolve, 100));
  assert.equal(await dialog.count(), 0, 'sending never asks for a folder');
  assert.ok(calls.some(c => c.agent === 'akira' && c.action === 'create'), 'the chat is created right away');
  assert.equal(calls.find(c => c.agent === 'akira' && c.action === 'create')?.cwd, undefined, 'no choice: no cwd is sent');
+ assert.ok(!calls.some(c => c.agent === 'akira' && c.action === 'model'), 'the previous draft’s explicit choice is not applied');
  assert.ok(!calls.some(c => c.agent === 'akira' && c.action === 'directories' && c.path), 'no directory contents are browsed without a choice');
  await delivered(page);
 

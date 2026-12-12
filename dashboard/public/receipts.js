@@ -7,10 +7,10 @@ export function settleReceipts(receipts, messages, { authoritative }) {
   const unmatched = messages.filter(message => message.role === 'user');
   const pending = [], delivered = [];
   for (const receipt of receipts) {
-    const exact = unmatched.findIndex(message => message.id === receipt.id);
+    const exact = unmatched.findIndex(message => message.id === (receipt.messageId ?? receipt.id));
     // Native history can contain the staged user row before ingress accepted it.
     if (exact >= 0 && unmatched[exact].accepted === false) { pending.push(receipt); continue; }
-    const index = exact >= 0 ? exact : receipt.exactIdentity ? -1 : unmatched.findIndex(message => message.accepted !== false && message.text === receipt.text && !receipt.previousIds.includes(message.id));
+    const index = exact >= 0 ? exact : receipt.exactIdentity || receipt.messageId ? -1 : unmatched.findIndex(message => message.accepted !== false && message.text === receipt.text && !receipt.previousIds.includes(message.id));
     if (index < 0) { pending.push(receipt); continue; }
     unmatched.splice(index, 1);
     delivered.push(receipt);

@@ -1,4 +1,5 @@
 import { clock, messageTime } from './message-time.js';
+import { messageStatus, renderMessageStatus } from '../message-status.js';
 import { shownActions, reactionsOf, splitReply } from '../message-actions.js';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -122,7 +123,8 @@ export function Message({ message, expanded, actions = [] }) {
   // A step of thinking on its own (no answer text, no tool call) is a quiet line like in PI's TUI: no time row of its own (the time is its tooltip).
   const quiet = message.role === 'assistant' && !!message.thinking && !message.text && !message.error && !(message.toolCalls ?? []).length && !(message.images ?? []).length;
   const emojis = reactionsOf(message);
-  const bubble = !quiet && !notice && message.role !== 'toolResult' && !!message.text && !(message.toolCalls ?? []).length;
+  // Every kind of agent output is a bubble, whichever model family wrote it: an answer, and a step of thinking on its own (a lighter, compact one).
+  const bubble = quiet || !notice && message.role !== 'toolResult' && !!message.text && !(message.toolCalls ?? []).length;
   return <article className={`message ${message.role} ui-chat-message${notice ? ' command-notice' : ''}${quiet ? ' thinking-only' : ''}${bubble ? ' bubble' : ''}${emojis.length ? ' has-reactions' : ''}`} data-message-id={message.id} title={quiet && messageTime(message) ? clock(messageTime(message)) : undefined}>
     <span className="sr-only">{notice ? 'Command reply' : role}</span>
     {shownActions(actions, message).length ? <Actions actions={shownActions(actions, message)} /> : null}
@@ -149,6 +151,8 @@ export function renderChatMessage(message, expanded, markdown, actions = []) {
   const row = template.content.firstElementChild;
   row.querySelector('[data-markdown-slot]')?.replaceWith(markdown(message.text));
   row.querySelector('[data-user-markdown-slot]')?.replaceWith(markdown(splitReply(message.text).body, { live: false }));
+  const badge = renderMessageStatus(messageStatus(message));
+  if (badge) row.append(badge);
   return row;
 }
 // Live (not yet persisted) activity uses the very same markup as history.
@@ -166,6 +170,7 @@ export function renderLiveTool(tool, now = Date.now()) {
 }
 export function renderLiveThinking(text, expanded) {
   const template = document.createElement('template');
-  template.innerHTML = renderToStaticMarkup(<div className="tui-thinking"><Lines text={text} limit={THINKING_LINES} identity="live:thinking" expanded={expanded} rich /></div>);
+  // The live step looks exactly like a finished thinking-only message (a compact bubble).
+  template.innerHTML = renderToStaticMarkup(<article className="message assistant ui-chat-message thinking-only bubble" data-live="thinking"><span className="sr-only">Assistant</span><div className="tui-thinking"><Lines text={text} limit={THINKING_LINES} identity="live:thinking" expanded={expanded} rich /></div></article>);
   return template.content.firstElementChild;
 }

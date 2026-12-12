@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { jobOutcome } from '../dashboard/public/workspace-job-controls.js';
-import { visibleWork, isMainThread, summary, cardState, stepState, isOpenOrder } from '../dashboard/public/work-order.js';
+import { visibleWork, isMainThread, summary, cardState, stepState, isOpenOrder, headerCount } from '../dashboard/public/work-order.js';
 
 test('an active worker or Stop button does not turn order plan items into live steps', () => {
   const task = { state: 'running' };
@@ -83,4 +83,74 @@ test('Agents separates explicit jobs, live Main, and queued/running workers with
   assert.equal(orderOfRun({ kind: 'run', order: 'missing' }, records), undefined);
   const legacy = panelSections([{ id: 'a', source: 'turn', state: 'active', tasks: [] }]);
   assert.deepEqual(legacy.sections.map(s => s.heading), ['Running', 'Recently finished']);
+});
+
+test('dispatcher sub-tasks of one dispatch form an ordered checklist with role and model', async () => {
+  const { dispatchChecklists, stepLabel } = await import('../dashboard/public/work-order.js');
+  const d = 'c0ffee00-1111-2222-3333-444444444444';
+  const worker = (id, step, role, state, model) => ({ id, source: 'worker', dispatchId: d, step, role, state, model, tasks: [] });
+  const groups = dispatchChecklists([
+    worker('w3', 1, 'high', 'active', 'anthropic/claude-opus-5-5'),
+    worker('w2', 0, 'simple', 'returned', 'anthropic/claude-haiku-5-5'),
+    worker('w1', 0, 'simple', 'failed', 'anthropic/claude-haiku-5-5'), // an older attempt of step 0
+    { id: 'r', source: 'router', dispatchId: d, state: 'returned', tasks: [] },
+    { id: 'legacy', source: 'worker', dispatchId: d, state: 'active', tasks: [] },
+    worker('bad', 2, 'root', 'active', 'x'),
+  ]);
+  assert.equal(groups.length, 1);
+  assert.deepEqual(groups[0].steps.map(step => [step.id, step.step, stepLabel(step), step.state]), [
+    ['w2', 0, 'simple · claude-haiku-5-5', 'returned'], ['w3', 1, 'high · claude-opus-5-5', 'active']]);
+  assert.deepEqual(groups[0].steps[0].attempts.map(item => item.id), ['w2', 'w1'], 'an older attempt belongs to its step, not a loose card');
+  const [reordered] = dispatchChecklists([{ ...worker('old', 0, 'simple', 'failed', 'a/x'), updatedAt: 1 }, { ...worker('new', 0, 'medium', 'returned', 'a/y'), updatedAt: 2 }]);
+  assert.equal(reordered.steps[0].id, 'new', 'the newest attempt wins whatever the list order');
+  assert.deepEqual(reordered.steps[0].attempts.map(item => item.id).sort(), ['new', 'old']);
+  assert.equal(stepLabel({ role: 'medium' }), 'medium');
+  assert.deepEqual(dispatchChecklists(undefined), []);
+});
+test('a dispatch checklist shows what each step does and the planned steps that have not started yet', async () => {
+  const { dispatchChecklists, stepLabel } = await import('../dashboard/public/work-order.js');
+  const d = 'c0ffee00-1111-2222-3333-555555555555';
+  const plan = { title: 'Analysiere die Repos', mode: 'sequential', steps: [
+    { id: 0, index: 0, role: 'simple', title: 'Read the core repo', state: 'done' },
+    { id: 1, index: 1, role: 'high', title: 'Find the root cause', state: 'running' },
+    { id: 2, index: 2, role: 'medium', title: 'Fix it', state: 'pending' },
+    { id: 3, index: 3, role: 'root', title: 'bad', state: 'pending' }] };
+  const [group] = dispatchChecklists([
+    { id: 'w2', source: 'worker', dispatchId: d, step: 1, role: 'high', state: 'active', model: 'a/claude-opus-5-5', stepTitle: 'Find the   root cause', stepIndex: 1, updatedAt: 2, dispatchPlan: plan, tasks: [] },
+    { id: 'w1', source: 'worker', dispatchId: d, step: 0, role: 'simple', state: 'returned', model: 'a/claude-haiku-5-5', updatedAt: 1, tasks: [] },
+  ]);
+  assert.deepEqual(group.plan, { title: 'Analysiere die Repos', mode: 'sequential' });
+  const [long] = dispatchChecklists([{ id: 'w9', source: 'worker', dispatchId: d, step: 9, role: 'simple', state: 'active', tasks: [],
+    dispatchPlan: { title: 'L', mode: 'sequential', completedEarlier: 8, steps: [{ id: 9, index: 8, role: 'simple', title: 'next', state: 'running' }] } }]);
+  assert.equal(long.plan.completedEarlier, 8, 'archived steps are counted');
+  assert.deepEqual(group.steps.map(step => [step.index, step.title, stepLabel(step), step.state, step.planned === true]), [
+    [0, 'Read the core repo', 'simple · claude-haiku-5-5', 'returned', false],
+    [1, 'Find the root cause', 'high · claude-opus-5-5', 'active', false],
+    [2, 'Fix it', 'medium', 'pending', true]], 'the role the Dispatcher chose is visible before the step runs; invalid plan steps are dropped');
+  const [parallel] = dispatchChecklists([
+    { id: 'm1', source: 'worker', dispatchId: d, step: 0, role: 'simple', state: 'active', parallel: true, stepTitle: 'part A', tasks: [],
+      dispatchPlan: { title: 'T', mode: 'parallel', steps: [{ id: 0, index: 0, role: 'simple', title: 'part A', state: 'running' }, { id: 1, index: 1, role: 'medium', title: 'part B', state: 'running' }] } }]);
+  assert.equal(parallel.plan.mode, 'parallel');
+  assert.deepEqual(parallel.steps.map(step => [step.title, step.parallel, step.state]), [['part A', true, 'active'], ['part B', true, 'active']]);
+});
+test('the header counts only what the Agents tab lists: no job runs, no jobs, no orders; a run of any source is listed', () => {
+  const call = state => ({ id: state, label: 'bash', state });
+  const records = [
+    { id: 't', source: 'turn', state: 'active', tasks: [call('running')] },
+    { id: 'x', source: 'unknown-new', state: 'active', tasks: [call('running'), call('completed')] },
+    { id: 'j', source: 'job-run', state: 'active', tasks: [call('running')] },
+    { id: 'b', backgroundJob: true, state: 'active', tasks: [call('running')] },
+  ];
+  assert.equal(summary(records), 'Tool calls: 2 running · 1/3 done');
+  assert.equal(summary([{ id: 'n', source: 'turn', state: 'active' }]), '', 'a record without tasks does not break the count');
+});
+
+test('the header counts agent runs, never the open background jobs', () => {
+  const jobs = Array.from({ length: 5 }, (_, i) => ({ id: 'j' + i, backgroundJob: true, state: 'open', jobState: 'held', tasks: [] }));
+  assert.equal(headerCount(jobs, 'agents'), '', 'five held jobs and no run: nothing to count in Agents');
+  assert.equal(headerCount(jobs, 'jobs'), '5 open', 'the Jobs tab counts its own open jobs');
+  const runs = [{ id: 'm', source: 'turn', state: 'active', tasks: [] }, { id: 'w', source: 'worker', state: 'active', tasks: [] }, { id: 'r', source: 'job-run', state: 'active', tasks: [] }, ...jobs];
+  assert.equal(headerCount(runs, 'agents'), '2 active', 'Main + worker; the job run belongs to the Jobs tab');
+  assert.equal(headerCount([...runs, { id: 'c', source: 'worker', state: 'active', tasks: [{ state: 'running' }] }], 'agents'), 'Tool calls: 1 running · 0/1 done');
+  assert.equal(headerCount([{ id: 'o', kind: 'order', source: 'order', state: 'open', tasks: [] }], 'agents'), '', 'a legacy order is not an agent run');
 });

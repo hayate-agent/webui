@@ -1,13 +1,16 @@
 import { readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { createDashboard } from './server.mjs';
+import { startCentralWorkItems } from './work-items/index.mjs';
 const origin = process.env.HAYATE_DASHBOARD_ORIGIN ?? 'http://127.0.0.1:3210';
 const upstream = process.env.HAYATE_AGENT_URL;
 if (!upstream) throw Error('Set HAYATE_AGENT_URL to the existing agent API origin');
 const tls = origin.startsWith('https:') ? {
   key: await readFile(process.env.HAYATE_TLS_KEY_FILE), cert: await readFile(process.env.HAYATE_TLS_CERT_FILE),
 } : undefined;
-const dashboard = await createDashboard({ origin, upstream, tls, piUpstream: process.env.PI_WEBUI_ADAPTER_URL,
+// Central Work Items in this backend's data directory (HAYATE_WEBUI_DATA_DIR); HAYATE_WORK_ITEMS=0 turns them off.
+const workItems = process.env.HAYATE_WORK_ITEMS === '0' ? undefined : await startCentralWorkItems({ id: process.env.HAYATE_WEBUI_INSTANCE_ID, label: process.env.HAYATE_WEBUI_NAME || new URL(origin).host });
+const dashboard = await createDashboard({ origin, upstream, tls, piUpstream: process.env.PI_WEBUI_ADAPTER_URL, workItems,
   host: process.env.HAYATE_DASHBOARD_HOST ?? '127.0.0.1',
   upstreamServername: process.env.HAYATE_AGENT_TLS_NAME,
   upstreamOrigin: process.env.HAYATE_AGENT_ORIGIN,
@@ -26,5 +29,5 @@ const timer = tls ? setInterval(() => {
   })().catch(() => console.error('Dashboard TLS reload failed; retaining existing listener')).finally(() => { refreshing = undefined; });
 }, 30000) : undefined;
 timer?.unref();
-const stop = () => { if (stopping) return; clearInterval(timer); stopping = (async () => { await refreshing; await dashboard.stop(); process.exitCode = 0; })(); };
+const stop = () => { if (stopping) return; clearInterval(timer); stopping = (async () => { await refreshing; await dashboard.stop(); workItems?.stop(); process.exitCode = 0; })(); };
 process.once('SIGTERM', stop); process.once('SIGINT', stop);

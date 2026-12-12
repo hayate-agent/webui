@@ -5,6 +5,7 @@ import { createGzip, gzipSync, brotliCompressSync, constants as zlib } from 'nod
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { createSpeechService, speechFromEnvironment, SPEECH_PREFIX, boundedRequest } from './speech.mjs';
+import { createWorkItemsHttp, PREFIX as WORK_ITEMS_PREFIX, MACHINE_ROUTES as WORK_ITEMS_MACHINE } from './work-items/http.mjs';
 
 const assetRoot = fileURLToPath(new URL('../dist/public/', import.meta.url));
 const canonical = value => {
@@ -22,7 +23,7 @@ const loopback = host => ['127.0.0.1', '[::1]', 'localhost'].includes(host);
 
 /** Standalone presentation process. All projects, work and credentials remain on
  * the configured agent API. No Core imports, secret vault or agent runtime. */
-export async function createDashboard({ origin, upstream, piUpstream, host = '127.0.0.1', port, tls, upstreamServername, upstreamOrigin, ca, assets = assetRoot, speech = speechFromEnvironment() }) {
+export async function createDashboard({ origin, upstream, piUpstream, host = '127.0.0.1', port, tls, upstreamServername, upstreamOrigin, ca, assets = assetRoot, speech = speechFromEnvironment(), workItems }) {
   const publicURL = canonical(origin), backend = canonical(upstream);
   const apiOrigin = canonical(upstreamOrigin ?? upstream);
   const piBackend = piUpstream ? canonical(piUpstream) : undefined;
@@ -39,6 +40,15 @@ export async function createDashboard({ origin, upstream, piUpstream, host = '12
     const local = loopback(host) && loopback(publicURL.hostname);
     if (response.status !== 200 || status.authenticated !== true || (status.required !== true && !(local && status.required === false))) throw Object.assign(Error('Authentication required for speech input'), { status: 401 });
   };
+  // Central Work Items (server/work-items): answered here, in the WebUI backend. The operator is the signed-in WebUI
+  // session; the connected agents are that operator's roster on the agent API.
+  const workItemsHttp = workItems && createWorkItemsHttp({ service: workItems.service, origin: publicURL.origin, operator: async req => {
+    await authorizeSpeech(req);
+    const response = await boundedRequest(new URL('/api/workspace/agents', backend), { ca, servername: upstreamServername ?? apiOrigin.hostname, timeout: 5000,
+      headers: { host: apiOrigin.host, ...(req.headers.cookie ? { cookie: req.headers.cookie } : {}) }, max: 1024 * 1024 });
+    if (response.status !== 200) return [];
+    try { const agents = JSON.parse(response.bytes.toString()).agents; return Array.isArray(agents) ? agents : []; } catch { return []; }
+  } });
   const appName = async req => {
     if (!req.headers.cookie) return undefined;
     try {
@@ -99,12 +109,19 @@ export async function createDashboard({ origin, upstream, piUpstream, host = '12
       if (!oidcCallback && !shellLaunch && req.headers['sec-fetch-site'] && !['same-origin', 'none'].includes(req.headers['sec-fetch-site'])) return refuse(403);
     }
     if (url.pathname.startsWith('/api/')) {
-      if (!device && !['GET', 'HEAD', 'POST', 'DELETE'].includes(req.method)) return refuse(405);
-      const machine = req.method === 'POST' && ['/api/agent-link/v1/enroll', '/api/agent-link/v1/leave'].includes(url.pathname)
+      // PUT only for the operator settings of the Work Items due-task dispatch; everything else keeps the narrow method set.
+      const dueSettings = req.method === 'PUT' && url.pathname === '/api/workspace/work-items/due';
+      if (!device && !dueSettings && !['GET', 'HEAD', 'POST', 'DELETE'].includes(req.method)) return refuse(405);
+      const machine = req.method === 'POST' && ['/api/agent-link/v1/enroll', '/api/agent-link/v1/leave', ...(workItemsHttp ? WORK_ITEMS_MACHINE : [])].includes(url.pathname)
         && !req.headers.origin && !req.headers.cookie && !req.headers['sec-fetch-site'];
       if (!['GET', 'HEAD'].includes(req.method) && !machine && !device && (req.headers.origin !== publicURL.origin || req.headers['x-hayate-webui'] !== '1')) return refuse(403);
       if (url.pathname === SPEECH_PREFIX || url.pathname.startsWith(SPEECH_PREFIX + '/')) {
         await speechService.handle(req, res, url, () => authorizeSpeech(req)); return;
+      }
+      if (workItemsHttp && (url.pathname === WORK_ITEMS_PREFIX || url.pathname.startsWith(WORK_ITEMS_PREFIX + '/'))) {
+        // Agent tokens are only accepted on the machine routes; browser routes need the operator session.
+        if (WORK_ITEMS_MACHINE.includes(url.pathname) && !machine) return refuse(403);
+        await workItemsHttp(req, res, url); return;
       }
       const isPi = url.pathname.startsWith('/api/pi/');
       if (isPi && !piBackend) return refuse(404);
