@@ -30,9 +30,12 @@ const backend = createServer(async (req, res) => {
  if (req.url === '/api/workspace/agents') return out({ agents: [{ id: 'h', name: 'Hayate agent', capabilities: ['projects', 'streams', 'messages', 'activity'] }, { id: 'p', name: 'PI host', capabilities: ['projects', 'streams', 'messages', 'activity'] }] });
  if (req.url.startsWith('/api/workspace/agents/') && req.url.endsWith('/request')) {
   let raw = ''; for await (const chunk of req) raw += chunk; const { capability, input } = JSON.parse(raw);
-  if (capability === 'projects') return out({ projects: [], features: [] });
+  if (capability === 'projects') return out({ projects: req.url.includes('/h/') ? [{ id: 'folder', title: 'A project with a title that wraps', parentId: null }] : [], features: [] });
   if (capability === 'activity') return out({ streams: [] });
-  if (capability === 'streams') return out({ streams: req.url.includes('/h/') ? chats : [{ id: 'q1', title: 'Quiet PI chat', projectId: null, createdAt: NOW - 90 * H, updatedAt: NOW - 70 * H }], features: [] });
+  if (capability === 'streams') return out({ streams: req.url.includes('/h/') ? chats : [
+   { id: 'q1', title: 'Quiet PI chat', projectId: null, createdAt: NOW - 90 * H, updatedAt: NOW - 70 * H },
+   { id: 'q2', title: 'A conversation with a title long enough to wrap across lines', projectId: null, updatedAt: NOW },
+  ], features: [] });
   if (input.action === 'read') return out({ id: input.streamId, title: 'chat', busy: false, messages: [], before: null });
   return out({});
  }
@@ -50,6 +53,28 @@ async function drag(page, source, target, position) {
  await page.mouse.move(at.x + 2, at.y, { steps: 3 }); await page.mouse.move(at.x, at.y, { steps: 2 });
  await page.mouse.up();
 }
+async function checkAlignment(row, titleSelector, actionSelector, label, { wraps = false } = {}) {
+ const { textY, lines, icons } = await row.evaluate((element, { titleSelector, actionSelector }) => {
+  const title = element.querySelector(titleSelector);
+  const range = document.createRange(); range.selectNodeContents(title);
+  const rect = range.getBoundingClientRect();
+  const centerY = box => (box.top + box.bottom) / 2;
+  return {
+   textY: centerY(rect), lines: range.getClientRects().length,
+   icons: [...element.querySelectorAll(actionSelector)].map(control => {
+    const icon = control.matches('svg') ? control : control.querySelector('svg');
+    return { buttonY: centerY(control.getBoundingClientRect()), iconY: icon && centerY(icon.getBoundingClientRect()), hidden: icon?.getAttribute('aria-hidden') };
+   }),
+  };
+ }, { titleSelector, actionSelector });
+ if (wraps) assert.ok(lines > 1, `${label}: fixture must exercise wrapping`);
+ assert.ok(icons.length, `${label}: no controls found`);
+ for (const { buttonY, iconY, hidden } of icons) {
+  assert.ok(Math.abs(buttonY - textY) <= 1.5, `${label}: action center ${buttonY} differs from title center ${textY}`);
+  assert.equal(hidden, 'true', `${label}: action uses a decorative SVG`);
+  assert.ok(Math.abs(iconY - buttonY) <= 1, `${label}: icon is centered within its control`);
+ }
+}
 const browser = await chromium.launch({ headless: true });
 try {
  const page = await browser.newPage({ viewport: { width: 1180, height: 820 } }); const errors = []; page.on('pageerror', error => errors.push(error.message));
@@ -65,9 +90,38 @@ try {
  const area = group.locator('.workspace-dormant');
  assert.equal(await area.count(), 1); assert.match(await area.locator('summary').textContent(), /Ruhend \/ Dormant · 2/);
  assert.equal(await area.evaluate(element => element.open), false, 'the dormant area is folded');
- await area.locator('summary').click();
+ const summary = area.locator('summary');
+ await summary.press('Enter');
  assert.deepEqual(await dormantTitles(), ['Delta', 'Echo'], 'dormant chats keep the sort order and stay reachable');
  assert.equal(await other.locator('.workspace-dormant').count(), 1, 'the other agent: its one old chat rests too');
+ const checkSidebar = async (target, width) => {
+  const hayate = target.locator('[data-agent-id="h"]');
+  await checkAlignment(target.locator('[data-stream-id="q2"]'), 'button:first-child', 'button:last-child', `${width}px wrapped chat`, { wraps: true });
+  await checkAlignment(hayate.locator('.workspace-dormant .workspace-stream-row').first(), 'button:first-child', 'button:last-child', `${width}px dormant chat`);
+  await checkAlignment(hayate.locator('.workspace-agent-header'), 'button:first-child', 'button:not(:first-child)', `${width}px agent header`);
+  await checkAlignment(hayate.locator('details[data-project-id="folder"] > summary'), 'button:first-child', 'button:not(:first-child)', `${width}px project`, { wraps: true });
+  await checkAlignment(hayate.locator('.workspace-dormant > summary'), 'span', 'svg', `${width}px dormant header`);
+ };
+ await checkSidebar(page, 1180);
+ const projectToggle = group.getByRole('button', { name: 'Expand or collapse A project with a title that wraps' });
+ assert.equal(await projectToggle.getAttribute('aria-expanded'), 'true', 'the project starts expanded');
+ await projectToggle.press('Space');
+ await page.waitForFunction(() => document.querySelector('[data-project-id="folder"] .workspace-disclosure')?.getAttribute('aria-expanded') === 'false');
+ await projectToggle.press('Enter');
+ await page.waitForFunction(() => document.querySelector('[data-project-id="folder"] .workspace-disclosure')?.getAttribute('aria-expanded') === 'true');
+ const mobile = await browser.newPage({ viewport: { width: 320, height: 740 }, isMobile: true, hasTouch: true, reducedMotion: 'reduce' });
+ await mobile.goto(origin);
+ // The legacy header can mount before workspace startup finishes; use the workspace drawer toggle.
+ await mobile.locator('.workspace-screen > header').getByRole('button', { name: 'Conversations', exact: true }).click();
+ await mobile.locator('[data-agent-id="h"] .workspace-dormant > summary').click();
+ await checkSidebar(mobile, 320);
+ await mobile.getByRole('button', { name: 'Settings for Delta' }).click();
+ const pin = mobile.getByRole('menuitem', { name: 'Pin to top', exact: true });
+ await pin.waitFor({ timeout: 5000 });
+ await mobile.keyboard.press('Escape');
+ await pin.waitFor({ state: 'hidden', timeout: 5000 });
+ assert.ok(await mobile.locator('aside').isVisible(), 'the chat menu does not close the drawer');
+ await mobile.close();
 
  // 2. The sort icon: every mode, saved per agent on the server.
  await chooseSort(group, 'Oldest activity');

@@ -54,6 +54,15 @@ try {
  assert.ok(box.stage.right <= box.chat.left + 1, `the chat is beside the dashboard ${JSON.stringify(box)}`);
  assert.ok(box.chat.height > 300, `the chat keeps a usable height ${box.chat.height}`);
  assert.ok(box.composer.left >= box.stage.right - 1, 'the composer belongs to the chat column');
+ // The title and other controls may wrap, but the version label stays on the arrows’ row.
+ for (const width of [1180, 320]) {
+  await page.setViewportSize({ width, height: 820 });
+  const position = await stage.locator('.dashboard-stage-position').boundingBox();
+  for (const name of ['Previous dashboard version', 'Next dashboard version']) {
+   const arrow = await stage.getByRole('button', { name }).locator('svg[aria-hidden=true]').boundingBox();
+   assert.ok(Math.abs((arrow.y + arrow.height / 2) - (position.y + position.height / 2)) <= 1, `${width}px: ${name} is centered on the version label`);
+  }
+ }
  // Narrow screen: not enough room for two columns, the dashboard sits above the chat.
  await page.setViewportSize({ width: 760, height: 820 }); await page.waitForTimeout(200);
  box = await geometry();
@@ -99,12 +108,11 @@ try {
  // then the dashboard updates before the answer is even finished.
  live.text = 'Working on it\n\n```openui\nroot = Stack([Metric("Open tickets", 9'; announce();
  await page.waitForTimeout(800);
- assert.equal(await stage.locator('[data-metric="Tickets total"]').count() + await stage.locator('[data-metric="Open tickets"]').count() > 0, true);
- assert.notEqual(await stage.locator('[data-metric="Open tickets"]').textContent().catch(() => ''), '9', 'a half-written block is not shown');
+ assert.equal(await stage.locator('[data-metric="Tickets total"]').textContent({ timeout: 5000 }), '77', 'a half-written block does not replace the current dashboard');
  // A shorter closing line does not close a longer fence: still half written.
  live.text = 'Working\n\n````openui\nroot = Stack([Metric("Open tickets", 8)])\n```\n'; announce();
  await page.waitForTimeout(800);
- assert.notEqual(await stage.locator('[data-metric="Open tickets"]').textContent().catch(() => ''), '8', 'a shorter fence does not close the block');
+ assert.equal(await stage.locator('[data-metric="Tickets total"]').textContent({ timeout: 5000 }), '77', 'a shorter fence does not close the block');
  live.text = 'Working on it\n\n```openui\nroot = Stack([Metric("Open tickets", 9)])\n```\n\nstill writing'; announce();
  await page.waitForFunction(() => document.querySelector('.dashboard-stage [data-metric="Open tickets"]')?.textContent === '9', undefined, { timeout: 10000 });
  live.text = undefined; announce();

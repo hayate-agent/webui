@@ -82,6 +82,11 @@ export async function mountWorkspace({ request, notice, markdown }) {
   const run = fn => (...args) => Promise.resolve().then(() => fn(...args)).catch(e => notice(e.message));
   const button = (text, fn) => { const e = node('button', text); e.type = 'button'; e.title = text; e.onclick = run(fn); return e; };
   const withClass = (element, classes) => { element.classList.add(...classes.split(' ')); return element; };
+  const workspaceIconButton = (icon, label, fn, classes = iconButtonClass) => {
+    const control = withClass(button('', fn), `workspace-icon-button ${classes}`);
+    control.setAttribute('aria-label', label); control.title = label; control.append(dockIcon(icon));
+    return control;
+  };
   let state, projectId, streamId, events, visible = false;
   let remoteSelection, remoteRefreshing = false, browsingAgent, resyncStream = false;
   let localHistory;
@@ -194,8 +199,9 @@ export async function mountWorkspace({ request, notice, markdown }) {
   async function newAgentChat(id) {
     agentPicker.value = id; await agentPicker.onchange(); input.focus();
   }
-  // Mutations: WebSocket command with opId + ack, POST fallback with the same
-  // opId (one server ledger). Older backends keep the plain POST.
+  // Chat sends use REST; the live socket carries status independently.
+  // Other mutations can use a WebSocket command with a same-opId POST fallback.
+  // Older backends keep the plain POST.
   let commands, transport; const readsInFlight = new Map();
   const peerRequest = (agentId, capability, input) => {
     // These are status reads (creation is independently idempotent by key).
@@ -232,7 +238,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
   };
   const panel = node('section', undefined, 'workspace-screen'); panel.hidden = true;
   const heading = node('header'); const headingText = node('h1', 'New chat');
-  const menu = button('⋮', event => globalMenu(event)); menu.setAttribute('aria-label', 'Workspace settings');
+  const menu = workspaceIconButton('more-vertical', 'Workspace settings', event => globalMenu(event));
   const agentLabel = node('label', 'Agent'); agentLabel.className = 'agent-picker';
   const agentPicker = createSelect({ label: 'Active agent' }); agentLabel.append(agentPicker.element);
   const projectLabel = node('label', 'Project (optional)'); projectLabel.className = 'agent-picker';
@@ -753,6 +759,25 @@ export async function mountWorkspace({ request, notice, markdown }) {
   } });
   let rediscoverTimer, restoreRevision, rosterGeneration = 0;
   const rosterRequest = () => capabilities['agent-hub'] === 1 ? request('/api/workspace/agents').then(result => result.agents) : Promise.resolve([]);
+  let rosterReady = false, rosterRefresh, rosterDirty = false, rosterRetryTimer;
+  let rosterRetryDelay = 1000;
+  function invalidateRoster() {
+    if (capabilities['agent-hub'] !== 1) return;
+    rosterDirty = true;
+    if (!rosterReady || rosterRefresh) return;
+    clearTimeout(rosterRetryTimer);
+    rosterRefresh = (async () => {
+      do {
+        rosterDirty = false;
+        if (await refreshAgents(undefined, 5000, true)) rosterRetryDelay = 1000;
+        else if (!rosterDirty) {
+          rosterRetryTimer = setTimeout(invalidateRoster, rosterRetryDelay);
+          rosterRetryDelay = Math.min(rosterRetryDelay * 2, 30000);
+        }
+      } while (rosterDirty);
+    })().finally(() => { rosterRefresh = undefined; if (rosterDirty) invalidateRoster(); });
+    void rosterRefresh.catch(() => {});
+  }
   function askAgainLater(generation, retry, delay) {
     clearTimeout(rediscoverTimer);
     rediscoverTimer = setTimeout(() => {
@@ -786,20 +811,28 @@ export async function mountWorkspace({ request, notice, markdown }) {
     const missing = agents.filter(agent => { const snapshot = agentSnapshots.get(agent.id); return snapshot?.unavailable || snapshot?.incomplete; });
     if (missing.length) askAgainLater(generation, () => discoverRoster(missing, generation, Math.min(delay * 2, 60000)), delay);
   }
-  async function refreshAgents(load = rosterRequest(), delay = 5000) {
-    const generation = ++rosterGeneration;
-    clearTimeout(rediscoverTimer);
+  let rosterRead = 0, lastRoster;
+  async function refreshAgents(load = rosterRequest(), delay = 5000, live = false) {
+    const read = ++rosterRead;
     let roster;
     try { roster = await load; }
-    catch { if (generation === rosterGeneration) askAgainLater(generation, () => refreshAgents(rosterRequest(), Math.min(delay * 2, 60000)), delay); return false; }
-    if (generation !== rosterGeneration) return false;
+    catch {
+      if (read === rosterRead && !live) askAgainLater(rosterGeneration, () => refreshAgents(rosterRequest(), Math.min(delay * 2, 60000)), delay);
+      return false;
+    }
+    if (read !== rosterRead) return false;
+    const signature = JSON.stringify(roster);
+    if (live && signature === lastRoster) return true;
+    lastRoster = signature;
+    const generation = ++rosterGeneration;
+    clearTimeout(rediscoverTimer);
     agentRoster = [...(unifiedLocal ? [{ id: 'local', name: state.agent }] : []), ...roster].map(agent => ({ ...agent, features: agentSnapshots.get(agent.id)?.features ?? agent.features }));
     agentPicker.setOptions([...(unifiedLocal ? [] : [{ value: 'local', label: capabilities['local-agent'] === false ? 'Choose an agent' : state.agent, disabled: capabilities['local-agent'] === false }]), ...agentRoster.map(agent => ({ value: agent.id, label: agent.name }))]);
     agentPicker.value = browsingAgent ?? 'local';
     // Paint the roster now. A slow or offline peer must not delay the sidebar or deep-link navigation.
     renderTree();
     if (restoreRevision !== undefined) { const pending = restoreRevision; restoreRevision = undefined; if (pending === navigationRevision) void run(() => navigation.restore())(); }
-    void discoverRoster(agentRoster, generation).catch(() => {});
+    void discoverRoster(agentRoster.filter(agent => agent.connected !== false), generation).catch(() => {});
     scheduleWorkItemsSync(5000);
     return true;
   }
@@ -895,7 +928,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
   setInterval(() => { if (!document.hidden) renderTree(); }, 60000);
   function renderTree() {
     if (drag) { redrawAfterDrag = true; return; }
-    const signature = JSON.stringify({ state: sidebarState(state), hiddenAgents: [...hiddenAgents], pinned: pinnedKeys(), chatOrder: [preferences.value.sort, preferences.value.order, preferences.value.dormant], dormantNow: dormantMark(), agents: agentRoster.map(({ id, name, features }) => ({ id, name, features })), order: agentOrder(), snapshots: [...agentSnapshots].map(([id, source]) => [id, sidebarState(source)]), query: $('search').value, projectId, streamId, remoteSelection: remoteSelection && { agentId: remoteSelection.agentId, streamId: remoteSelection.streamId }, browsingAgent });
+    const signature = JSON.stringify({ state: sidebarState(state), hiddenAgents: [...hiddenAgents], pinned: pinnedKeys(), chatOrder: [preferences.value.sort, preferences.value.order, preferences.value.dormant], dormantNow: dormantMark(), agents: agentRoster.map(({ id, name, features, connected }) => ({ id, name, features, connected })), order: agentOrder(), snapshots: [...agentSnapshots].map(([id, source]) => [id, sidebarState(source)]), query: $('search').value, projectId, streamId, remoteSelection: remoteSelection && { agentId: remoteSelection.agentId, streamId: remoteSelection.streamId }, browsingAgent });
     if (signature === treeSignature) return;
     treeSignature = signature;
     const scrollTop = tree.scrollTop, scrollLeft = tree.scrollLeft;
@@ -914,7 +947,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
     })), actionRowClass));
     const groups = [
       ...(!unifiedLocal && capabilities['local-agent'] !== false && !hiddenAgents.has('local') ? [{ id: 'local', build: () => renderAgentTree(state, undefined, state.agent) }] : []),
-      ...agentRoster.filter(agent => !hiddenAgents.has(agent.id)).map(agent => ({ id: agent.id, build: () => renderAgentTree(agentSnapshots.get(agent.id) ?? { projects: [], streams: [] }, agent.id, agent.name) })),
+      ...agentRoster.filter(agent => !hiddenAgents.has(agent.id)).map(agent => ({ id: agent.id, build: () => renderAgentTree(agentSnapshots.get(agent.id) ?? { projects: [], streams: [] }, agent.id, agent.name, agent.connected) })),
     ];
     const saved = agentOrder(), rank = id => { const at = saved.indexOf(id); return at < 0 ? saved.length : at; };
     groups.sort((a, b) => rank(a.id) - rank(b.id));
@@ -1169,13 +1202,14 @@ export async function mountWorkspace({ request, notice, markdown }) {
       root.append(intro, ...(own ? [own.wrapper] : []), central.wrapper, save, status);
     });
   }
-  function renderAgentTree(source, agentId, name) {
+  function renderAgentTree(source, agentId, name, connected) {
     const fragment = node('section', undefined, 'workspace-agent-group'); fragment.dataset.agentId = agentId ?? 'local';
     const choose = () => { agentPicker.value = agentId ?? 'local'; agentPicker.onchange(); };
     const header = node('div', undefined, 'workspace-agent-header workspace-agent-heading-row');
     const label = button(name, choose); label.className = 'workspace-agent-heading';
-    const add = button('+', () => newAgentChat(agentId ?? 'local')); add.setAttribute('aria-label', `New chat with ${name}`); add.title = `New chat with ${name}`;
-    const more = button('⋮', event => popup(event, [
+    if (connected === false) label.append(node('span', ' · Offline', 'workspace-agent-connection'));
+    const add = workspaceIconButton('plus', `New chat with ${name}`, () => newAgentChat(agentId ?? 'local'));
+    const more = workspaceIconButton('more-vertical', `${canBindSessions(source.features) ? 'Actions' : 'Settings'} for agent ${name}`, event => popup(event, [
       ...(agentId && canBindSessions(source.features) ? [[source.features?.includes('session-bindings-v1') ? 'Select sessions…' : 'Select PI sessions…', () => selectPiSessions(agentId)]] : []),
       ...(canOpenWorkList(agentId ?? 'local') ? [[`${workListLabel(agentId ?? 'local')}…`, () => openOrders(agentId ?? 'local', name)]] : []),
       ...(controls.canManageHermesMcpServer(agentId ?? 'local') ? [['MCP server…', () => hermesMcpServerDialog(agentId ?? 'local', name)]] : []),
@@ -1187,16 +1221,15 @@ export async function mountWorkspace({ request, notice, markdown }) {
       ...((agentId ?? 'local') === 'local' && !unifiedLocal ? capabilities['local-mcp-oauth-v1'] === 1 : source.features?.includes('mcp-oauth-v1')) ? [['MCP sign-in…', () => mcpOAuthDialog(agentId ?? 'local', name)]] : [],
       ['New chat', () => newAgentChat(agentId ?? 'local')],
       ['Hide agent from sidebar', () => setAgentHidden(agentId ?? 'local', true)],
-    ])); more.setAttribute('aria-label', `${canBindSessions(source.features) ? 'Actions' : 'Settings'} for agent ${name}`);
-    label.classList.add(...headingButtonClass.split(' ')); add.classList.add(...iconButtonClass.split(' ')); more.classList.add(...iconButtonClass.split(' '));
+    ]));
+    label.classList.add(...headingButtonClass.split(' '));
     // Sort icon: the order of this agent's chats (stored per operator on the server, so it is the same on every device).
     const sorting = sortOf(preferences.value, agentId), sortLabel = SORT_MODES.find(item => item.value === sorting)?.label ?? '';
-    const sortButton = button('', event => popup(event, [
+    const sortButton = workspaceIconButton('sort', `Sort chats of ${name}`, event => popup(event, [
       ...SORT_MODES.map(mode => [`${mode.value === sorting ? '✓' : '\u2003'} ${mode.label}`, () => chooseSort(agentId, mode.value, source)]),
       ['Ruhend / Dormant…', () => dormantDialog(agentId, name)],
     ]));
-    sortButton.append(dockIcon('sort')); sortButton.dataset.sortButton = ''; sortButton.setAttribute('aria-label', `Sort chats of ${name}`); sortButton.title = `Sort: ${sortLabel}`;
-    sortButton.classList.add(...iconButtonClass.split(' '));
+    sortButton.dataset.sortButton = ''; sortButton.title = `Sort: ${sortLabel}`;
     header.append(label, add, sortButton, more); fragment.append(header);
     // Drag the agent (with its chats) to another place in the list: drop it on another agent.
     header.draggable = true;
@@ -1250,7 +1283,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
       select.classList.add(...rowButtonClass.split(' '));
       if (agentId) { select.addEventListener('pointerenter', () => prefetchRemote(agentId, stream.id)); select.addEventListener('focus', () => prefetchRemote(agentId, stream.id)); }
       select.setAttribute('aria-current', String(stream.id === (remoteSelection?.streamId ?? streamId)));
-      const more = button('⋮', event => agentId ? remoteStreamMenu(stream, event, agentId, source) : streamMenu(stream, event)); more.setAttribute('aria-label', `Settings for ${title}`); more.classList.add(...iconButtonClass.split(' '));
+      const more = workspaceIconButton('more-vertical', `Settings for ${title}`, event => agentId ? remoteStreamMenu(stream, event, agentId, source) : streamMenu(stream, event));
       element.append(select, more); element.oncontextmenu = event => { event.preventDefault(); if (agentId) remoteStreamMenu(stream, event, agentId, source); else streamMenu(stream, event); };
       element.draggable = true;
       element.ondragstart = event => {
@@ -1302,11 +1335,12 @@ export async function mountWorkspace({ request, notice, markdown }) {
         const members = ordered(streams.filter(s => s.projectId === project.id && matches(s) && notPinned(s) && !resting.has(s.id)));
         const summary = node('summary');
         const label = button(`${members.some(s => s.unread) ? '● ' : ''}${project.title}`, () => { browsingAgent = agentId; peerState = agentId ? source : undefined; return selectProject(project.id); });
-        const toggle = button(details.open ? '▾' : '▸', () => {});
-        toggle.className = `workspace-disclosure ${disclosureClass}`; toggle.setAttribute('aria-label', `Expand or collapse ${project.title}`);
-        toggle.onclick = event => { event.preventDefault(); details.open = !details.open; sessionStorage.setItem(key, String(details.open)); };
-        details.ontoggle = () => { toggle.textContent = details.open ? '▾' : '▸'; toggle.setAttribute('aria-expanded', String(details.open)); };
-        label.classList.add(...rowButtonClass.split(' ')); summary.append(label, toggle);
+        const toggle = workspaceIconButton('chevron-right', `Expand or collapse ${project.title}`, () => {}, `workspace-disclosure ${disclosureClass}`);
+        const updateExpanded = () => toggle.setAttribute('aria-expanded', String(details.open));
+        toggle.onclick = event => { event.preventDefault(); details.open = !details.open; updateExpanded(); sessionStorage.setItem(key, String(details.open)); };
+        details.ontoggle = updateExpanded; updateExpanded();
+        const more = workspaceIconButton('more-vertical', `Settings for ${project.title}`, event => agentId ? protocolProjectMenu(project, event, agentId, source) : projectMenu(project, event));
+        label.classList.add(...rowButtonClass.split(' ')); summary.append(label, toggle, more);
         if (agentId) {
           chatDropTarget(summary, project.id);
           summary.ondrop = event => {
@@ -1314,10 +1348,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
             event.preventDefault(); event.stopPropagation();
             const dropped = JSON.parse(raw); if (dropped.agentId === agentId) void moveRemoteStream(agentId, dropped.streamId, project.id);
           };
-          const more = button('⋮', event => protocolProjectMenu(project, event, agentId, source)); more.setAttribute('aria-label', `Settings for ${project.title}`); more.classList.add(...iconButtonClass.split(' ')); summary.append(more);
-        }
-        if (!agentId) {
-          const more = button('⋮', event => projectMenu(project, event)); more.setAttribute('aria-label', `Settings for ${project.title}`); summary.append(more);
+        } else {
           chatDropTarget(summary, project.id);
           summary.ondrop = run(async event => { event.preventDefault(); await change('streams', event.dataTransfer.getData('application/x-hayate-stream'), { projectId: project.id }); });
         }
@@ -1352,7 +1383,8 @@ export async function mountWorkspace({ request, notice, markdown }) {
       const key = `workspace.dormant.${ownerOf(agentId)}`, openId = remoteSelection?.agentId === agentId ? remoteSelection.streamId : agentId ? undefined : streamId;
       dormantArea.open = sessionStorage.getItem(key) === 'true' || dormant.some(item => item.id === openId);
       dormantArea.addEventListener('toggle', () => { try { sessionStorage.setItem(key, String(dormantArea.open)); } catch { /* A blocked store only forgets the state. */ } });
-      const summary = node('summary', `Ruhend / Dormant · ${dormant.length}`); summary.title = `No activity for ${hours} h or more`;
+      const summary = node('summary'); summary.title = `No activity for ${hours} h or more`;
+      summary.append(dockIcon('chevron-right'), node('span', `Ruhend / Dormant · ${dormant.length}`));
       dormantArea.append(summary, ...dormant.map(row));
     }
     // The pinned chats of this agent, first, in the operator's order. They are shown whatever their project (the project list below keeps them too only when not pinned).
@@ -2094,6 +2126,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
     const socketURL = new URL('/api/workspace/live', location.href); socketURL.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
     let invalidating = false, changedAgain = false;
     const synchronize = async (event = {}) => {
+      if (event.resync || event.transport === 'fallback') invalidateRoster();
       // Streaming selection: deltas arrive on the socket and are never re-read.
       // With a negotiated stream, invalidations are only sent when an event
       // could not be delivered (or the roster changed). Each one is repaired by
@@ -2116,7 +2149,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
       selection.stream?.receive(frame.envelope);
     };
     if (capabilities['browser-commands-v1'] === 1) commands = createCommandChannel({ serverOffsetMs, transport: { command: frame => transport?.command(frame) ?? false }, post: frame => request(`/api/workspace/agents/${frame.agentId}/request`, { opId: frame.opId, capability: frame.capability, input: frame.input }) });
-    transport = createLiveTransport({ socketURL: socketURL.href, revisionURL: '/api/workspace/revision', onChange: synchronize, onEvent, onAck: frame => commands?.receive(frame), onClose: () => commands?.disconnected() });
+    transport = createLiveTransport({ socketURL: socketURL.href, revisionURL: '/api/workspace/revision', onChange: synchronize, onEvent, onRoster: invalidateRoster, onAck: frame => commands?.receive(frame), onClose: () => commands?.disconnected() });
     transport.start();
     window.addEventListener('pagehide', () => transport.stop());
     window.addEventListener('pageshow', () => transport.start());
@@ -3086,7 +3119,9 @@ export async function mountWorkspace({ request, notice, markdown }) {
   void initialRoster.catch(() => {});
   await showWorkspace(true);
   const rosterLoaded = await refreshAgents(initialRoster);
+  rosterReady = true;
+  if (rosterDirty) invalidateRoster();
   await run(() => navigation.restore())();
-  if (!rosterLoaded) restoreRevision = navigationRevision;
+  if (!rosterLoaded && !lastRoster) restoreRevision = navigationRevision;
   return true;
 }
