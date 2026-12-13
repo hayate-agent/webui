@@ -82,6 +82,19 @@ idle-session release still exits PI. Terminal PI processes are never reparented.
 
 The private bridge directory contains `rpc/<identity>.json`, `.r<identity>` sockets,
 `rpc-locks/` and `rpc-diagnostics.log` (fixed reason codes, no prompt content).
+
+Each admission carries a spawn fence: the broker durably marks it `spawned`, under
+its per-key `rpc-locks/broker-<identity>` lock, before native PI can exist. A broker
+that dies earlier (for example `MODULE_NOT_FOUND` because its release was removed)
+provably owns no PI, so its admission is retired and the creation reports a definite
+`startup-failed`; retrying the same identity starts one chat and sends no prompt.
+Unfenced (older) or marked admissions keep the conservative `owner-unavailable`.
+
+A gateway started from a native software-updates release publishes
+`software-updates/leases/webui-<pid>.json` naming that release. The Hayate update
+owner keeps leased releases and restarts a live gateway left on an older release.
+`webui-service.mjs` compares physical paths, so launching it through the `current`
+symlink works without `--preserve-symlinks-main`.
 Unreachable descriptors are deliberately retained: inspect the process before any
 manual recovery. A broken broker transport is not proof that PI exited. A broker
 crash or host reboot is not transparent recovery; persisted history remains available

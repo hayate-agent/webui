@@ -8,10 +8,10 @@ test('a receipt is ordered by its send time, never before the newest message the
   assert.equal(receiptOrder({}), 0);
 });
 
-test('receipts become list entries that carry the note and previews', () => {
-  const [entry] = pendingMessages([{ id: 'r1', text: 'hi', mode: 'steer', sentAt: 10, floor: 0, previews: [{ url: 'blob:x', name: 'a.png' }] }]);
+test('receipts become list entries that carry the admitted status and previews', () => {
+  const [entry] = pendingMessages([{ id: 'r1', text: 'hi', mode: 'steer', deliveryStatus: 'steer-queued', sentAt: 10, floor: 0, previews: [{ url: 'blob:x', name: 'a.png' }] }]);
   assert.equal(entry.id, 'pending:r1'); assert.equal(entry.role, 'user'); assert.equal(entry.order, 10);
-  assert.match(entry.pendingReceipt.note, /Steuerung angenommen/); assert.equal(entry.pendingReceipt.previews.length, 1);
+  assert.equal(entry.pendingReceipt.status, 'steer-queued'); assert.equal(entry.pendingReceipt.previews.length, 1);
   assert.deepEqual(pendingMessages(undefined), []);
 });
 

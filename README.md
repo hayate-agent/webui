@@ -30,6 +30,13 @@ to that API's canonical HTTPS origin. The upstream connection URL may be an
 internal service address, but its certificate remains verified against the
 configured canonical name. No identity or access-token logic is copied here. No permissive CORS or remote HTTP.
 
+## Separate frontend and API gateway
+
+The existing combined startup is still supported. For independently built and
+operated services under one public browser origin, see the
+[split deployment guide](docs/SPLIT-DEPLOYMENT.md). For desktop and mobile apps,
+see the [native client contract v1](docs/NATIVE-CLIENT-V1.md).
+
 ## Connect PI, Hermes and browsers
 
 **Step-by-step guide for operators:** [Connect an agent to the WebUI](docs/CONNECT-AGENTS.md)

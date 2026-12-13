@@ -9,12 +9,27 @@ ARG HAYATE_WEBUI_COMMITS=
 ENV HAYATE_WEBUI_REVISION=$HAYATE_WEBUI_REVISION HAYATE_WEBUI_COMMITS=$HAYATE_WEBUI_COMMITS
 RUN npm run build
 
-FROM node:24-bookworm-slim
+FROM node:24-bookworm-slim AS runtime
 ENV NODE_ENV=production
 WORKDIR /app
-COPY --from=build --chown=node:node /build/dist ./dist
-COPY --chown=node:node server ./server
 COPY --chown=node:node package.json LICENSE ./
-USER node
 EXPOSE 3210
+
+FROM runtime AS frontend
+COPY --from=build --chown=node:node /build/dist/public ./dist/public
+COPY --chown=node:node server/frontend-main.mjs server/frontend.mjs server/lifecycle.mjs server/listener.mjs server/web-assets.mjs server/bounded-http.mjs ./server/
+USER node
+CMD ["node", "server/frontend-main.mjs"]
+
+FROM runtime AS gateway
+ENV HAYATE_WEBUI_MODE=api-only
+COPY --chown=node:node server ./server
+# Backend data directory (Work Items SQLite, instance ID); compose.yaml mounts a volume here.
+RUN mkdir -p /home/node/.local/state/hayate-webui && chown -R node:node /home/node/.local
+USER node
 CMD ["node", "server/main.mjs"]
+
+# Keep the existing default image and invocation compatible.
+FROM gateway AS combined
+ENV HAYATE_WEBUI_MODE=combined
+COPY --from=build --chown=node:node /build/dist ./dist

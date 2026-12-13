@@ -54,6 +54,10 @@ export async function createPiService({ directory, roots, port = 0, executable =
     return home && allowed.some(root => home === root || !path.relative(root, home).startsWith('..') && !path.isAbsolute(path.relative(root, home))) ? home : allowed[0];
   };
   const media = createMediaStore();
+  // Retain identities for this adapter lifetime. Evicting a receipt would let
+  // a repeated request dispatch the same input again.
+  const idleSubmissions = new Map(), pendingIdle = new Map();
+  const submissionId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
   // Legacy configurations predate sessionRoots. Both readers must use the same
   // standard history root, otherwise live RPC owners can never find their files.
   const historyRoots = sessionRoots.length ? sessionRoots : [path.join(homedir(), '.pi', 'agent', 'sessions')];
@@ -72,7 +76,7 @@ export async function createPiService({ directory, roots, port = 0, executable =
   // check, so concurrent requests can never exceed the limit; the caller releases it (pendingCreations--) when its creation ends.
   // Own use clock per chat (every request for it and every event it emits) merged with the catalog's file times, and holds that keep a
   // chat out of the release (a fork in progress pins its source).
-  const lastUse = new Map(), pinned = new Map(), releasedAt = new Map();
+  const lastUse = new Map(), pinned = new Map(), releasedAt = new Map(), previousBoot = new Set();
   const usedAt = worker => Math.max(lastUse.get(worker.id) ?? 0, catalog.activity(worker.id) ?? 0);
   const reserveSlot = async () => {
     const full = () => children.size + pendingCreations >= MAX_WORKERS;
@@ -130,18 +134,30 @@ export async function createPiService({ directory, roots, port = 0, executable =
   // mutations or as evidence that an owner is idle/available.
   const remotePages = new Map();
   const children = new Set();
+  const readTimeoutMs = 3000; // A history read must have time to fall back before the relay times out.
   const list = () => {
-    const live = [...owners.list(), ...[...workers.values()].map(worker => ({ id: worker.id, cwd: worker.cwd, name: 'PI · browser session', owner: 'rpc', features: ['image-prompt-v1'], connected: !worker.closed }))];
+    const live = [...owners.list(), ...[...workers.values()].map(worker => ({ id: worker.id, cwd: worker.cwd, name: 'PI · browser session', owner: 'rpc', features: ['image-prompt-v1'], connected: !worker.closed, ...(worker.closed ? { readOnly: true } : {}) }))];
     const active = new Set(live.map(session => session.id));
     const saved = catalog.list(), savedNames = new Map(saved.filter(session => session.name !== 'PI session').map(session => [session.nativeId, session.name]));
     const at = session => catalog.activity(session.id);
     // RPC owners have no registered title. Recover the native persisted name,
     // including after gateway restart; never let the generic live row hide it.
-    return [...live.map(session => ({ ...session, name: names.get(session.id) ?? (session.owner === 'rpc' ? savedNames.get(session.id) : undefined) ?? session.name, ...(at(session) !== undefined ? { updatedAt: at(session) } : {}) })), ...saved.filter(session => !active.has(session.nativeId)).map(session => releasedAt.has(session.nativeId) ? { ...session, releasedAt: releasedAt.get(session.nativeId) } : session)];
+    return [...live.map(session => ({ ...session, name: names.get(session.id) ?? (session.owner === 'rpc' ? savedNames.get(session.id) : undefined) ?? session.name, ...(at(session) !== undefined ? { updatedAt: at(session) } : {}) })), ...saved.filter(session => !active.has(session.nativeId)).map(session => {
+      const released = releasedAt.get(session.nativeId);
+      return { ...session, ...(released !== undefined ? { releasedAt: released } : {}), ...(previousBoot.has(session.nativeId) ? { fromPreviousBoot: true } : {}) };
+    })];
   };
   const broadcast = value => {
     const bytes = `data: ${JSON.stringify(value)}\n\n`;
     for (const response of streams) { if (response.writableLength > 1024 * 1024) response.destroy(); else response.write(bytes); }
+  };
+  const watchConnection = worker => {
+    const changed = () => {
+      broadcast({ type: 'sessions', sessions: list() });
+      log.append(worker.id, 'history.reset', { reason: 'owner-connection' });
+    };
+    worker.on('interrupted', changed);
+    worker.on('reconnected', changed);
   };
   owners.events.on('diagnostic', value => console.error(JSON.stringify({ component: 'pi-owner-server', ...value })));
   owners.events.on('change', () => broadcast({ type: 'sessions', sessions: list() }));
@@ -172,34 +188,52 @@ export async function createPiService({ directory, roots, port = 0, executable =
     const contextWindow = await contextWindows.resolve(usage.model);
     return { usage: { ...usage, contextWindow, percent: usage.tokens != null && contextWindow ? Math.min(100, usage.tokens / contextWindow * 100) : null } };
   }
-  // Forking needs two facts: is the session busy, and which file is it. A native owner answers that with one small page;
-  // the complete branch of a large session (megabytes) timed out and made PI drop the connection, so the session vanished
-  // from the list for a moment and every request in between failed.
+  async function findSaved(id) {
+    let saved = catalog.diskIdFor(id);
+    if (!saved) { await catalog.refresh(); saved = catalog.diskIdFor(id); }
+    return saved;
+  }
+  async function readHistory(id, owner, readLive) {
+    if (id.startsWith('disk_')) return catalog.snapshot(id);
+    try {
+      if (owner?.closed) throw Error('PI broker unavailable');
+      return await readLive();
+    } catch (error) {
+      if (error?.code === 'history-identity-changed' || error?.message === 'History cursor changed; reload conversation') throw error;
+      if (!owner && !previousBoot.has(id)) throw error;
+      const saved = await findSaved(id);
+      if (!saved) throw error;
+      // A file can prove history, never that a process is idle or safe to replace.
+      const fallback = await catalog.snapshot(saved, { liveWorker: workers.has(id) });
+      const interrupted = !!owner || workers.has(id) || owners.list().some(item => item.id === id);
+      return { ...fallback, dialogs: [], ...(interrupted ? { busy: undefined, busyUnknown: true, stale: true, connectionState: 'interrupted' } : {}) };
+    }
+  }
   async function workerSnapshot(id, worker) {
     // Avoid get_entries on the bounded RPC pipe; read the validated session file instead.
-    let saved = catalog.list().find(item => item.nativeId === id);
-    if (!saved) { await catalog.refresh(); saved = catalog.list().find(item => item.nativeId === id); }
+    // PI's stored cwd can be the original symlink spelling of this workspace.
+    const saved = await findSaved(id);
     // A brand-new worker may not have written its session file yet. Its
     // initial snapshot was captured before the worker became addressable;
     // any subsequent prompt invalidates it synchronously.
     if (!saved && worker.initialSnapshot) {
       const initialSnapshot = worker.initialSnapshot;
-      const state = await worker.command('get_state');
+      const state = await worker.command('get_state', {}, readTimeoutMs);
       if (worker.initialSnapshot !== initialSnapshot) throw Error('Session history changed; reload conversation');
       return { ...initialSnapshot, readOnly: false, currentState: state };
     }
     if (!saved && worker.persistent && !worker.busy) {
-      const state = await worker.command('get_state');
+      const state = await worker.command('get_state', {}, readTimeoutMs);
       return { entries: [], leafId: null, busy: worker.busy, sessionFile: state.sessionFile, dialogs: [...worker.dialogs.values()], readOnly: false };
     }
     if (!saved) throw Error('Session history unavailable');
     worker.initialSnapshot = undefined;
-    const state = await worker.command('get_state');
-    const history = { ...await catalog.snapshot(saved.id, { liveWorker: true }) };
+    const state = await worker.command('get_state', {}, readTimeoutMs);
+    const history = { ...await catalog.snapshot(saved, { liveWorker: true }) };
     // The active leaf can move without appending to disk. Ask for the leaf using
     // a bounded suffix, rather than assuming the last persisted entry is active.
     if (history.entries.length) {
-      const tail = await worker.command('get_entries', { since: history.entries.at(-1).id });
+      const tail = await worker.command('get_entries', { since: history.entries.at(-1).id }, readTimeoutMs);
       if (!Array.isArray(tail.entries) || tail.entries.length || (tail.leafId !== null && !history.entries.some(entry => entry.id === tail.leafId))) {
         throw Error('Session history changed; reload conversation');
       }
@@ -219,19 +253,20 @@ export async function createPiService({ directory, roots, port = 0, executable =
     const owner = owners.list().find(item => item.id === id);
     return owners.command(id, owner?.features?.includes('history-page-v1') ? 'snapshot-page' : 'snapshot', {});
   }
-  async function remotePage(id, before) {
+  async function remotePage(id, before, { fromDiskOnFailure = false } = {}) {
     const worker = workers.get(id), nativeOwner = owners.list().find(owner => owner.id === id);
     normalizer.flush(id);
     const live = liveState(id), stream = log.head(id);
-    let page;
-    if (!worker && nativeOwner && !nativeOwner.features.includes('history-page-v1')) {
-      page = await nativeHistory.page(id, nativeOwner.cwd, before);
-      if (!page) throw Error('Legacy history unavailable; full snapshot refused to preserve active owner');
-      page = { ...page, busy: true, busyUnknown: true, readOnly: false };
-    } else if (!worker && nativeOwner) {
-      page = await owners.command(id, 'snapshot-page', { before });
-      // A connector started before image history existed sends pages without `images`. The persisted
-      // session is the source of truth: add what the message really contains (read-only, bounded).
+    const readLive = async () => {
+      if (worker) return workerSnapshot(id, worker);
+      if (!nativeOwner) return owners.command(id, 'snapshot', {}, readTimeoutMs);
+      if (!nativeOwner.features.includes('history-page-v1')) {
+        const page = await nativeHistory.page(id, nativeOwner.cwd, before);
+        if (!page) throw Error('Legacy history unavailable; full snapshot refused to preserve active owner');
+        return { ...page, busy: true, busyUnknown: true, readOnly: false };
+      }
+      let page = await owners.command(id, 'snapshot-page', { before }, readTimeoutMs);
+      // Older connectors send pages without images. Add only summaries backed by the saved file.
       if (!nativeOwner.features.includes('history-images-v1') && page?.messages?.length) {
         const entries = await nativeHistory.entries(id, nativeOwner.cwd).catch(() => null);
         if (entries) {
@@ -240,17 +275,17 @@ export async function createPiService({ directory, roots, port = 0, executable =
           if (found.size) page = { ...page, messages: page.messages.map(message => !message.images && found.has(message.id) ? { ...message, images: found.get(message.id) } : message) };
         }
       }
+      return page;
+    };
+    const result = id.startsWith('disk_') || fromDiskOnFailure ? await readHistory(id, worker ?? nativeOwner, readLive) : await readLive();
+    const { entries, leafId, sessionFile, currentState, legacy, ...state } = result;
+    const page = entries ? { ...historyPage(entries, leafId, before), ...state, dialogs: state.dialogs ?? [] } : state;
+    if (!before && currentState && page.usage) {
+      const { model, thinkingLevel } = currentState;
+      page.usage = { ...page.usage, provider: model?.provider, model: model?.id, thinkingLevel };
     }
-    else {
-      const snapshot = id.startsWith('disk_') ? await catalog.snapshot(id) : worker ? await workerSnapshot(id, worker) : await owners.command(id, 'snapshot');
-      page = { ...historyPage(snapshot.entries, snapshot.leafId, before), busy: snapshot.busy, readOnly: snapshot.readOnly, dialogs: snapshot.dialogs ?? [] };
-      if (!before && snapshot.currentState && page.usage) {
-        const { model, thinkingLevel } = snapshot.currentState;
-        page.usage = { ...page.usage, provider: model?.provider, model: model?.id, thinkingLevel };
-      }
-    }
-    const { sessionFile, ...visible } = page;
-    return { ...visible, ...(Array.isArray(page.messages) ? { messages: quiet(page.messages).map(message => reactions.overlay(id, message)) } : {}), ...(await withContext(id, nativeOwner, page, before)), ...live, stream };
+    const liveFields = page.readOnly ? { liveText: '', liveThinking: '', liveTools: [] } : live;
+    return { ...page, ...(Array.isArray(page.messages) ? { messages: quiet(page.messages).map(message => reactions.overlay(id, message)) } : {}), ...(await withContext(id, nativeOwner, page, before)), ...liveFields, stream };
   }
   // Emoji reactions (`reactions-v1`): annotations live in this gateway; a non-acknowledging one is delivered as the operator's reply, after the current
   // turn when the chat is busy (`followUp`), so it never interrupts work.
@@ -269,7 +304,7 @@ export async function createPiService({ directory, roots, port = 0, executable =
   const tracked = new Map();
   const tracker = id => {
     let state = tracked.get(id);
-    if (!state) { state = { last: undefined, timer: undefined, running: false, again: false, failures: 0 }; tracked.set(id, state); while (tracked.size > 128) tracked.delete(tracked.keys().next().value); }
+    if (!state) { state = { last: undefined, userStatuses: new Map(), timer: undefined, running: false, again: false, failures: 0 }; tracked.set(id, state); while (tracked.size > 128) tracked.delete(tracked.keys().next().value); }
     return state;
   };
   const baseline = (id, last) => { const state = tracker(id); if (!state.last && last) state.last = last; };
@@ -285,6 +320,7 @@ export async function createPiService({ directory, roots, port = 0, executable =
         const messages = page.messages ?? [], newest = messages.at(-1)?.id;
         // No baseline (tracker evicted, or no page served since start): a client
         // view could be older than this page, so it reloads one bounded page.
+        const userStatuses = new Map(messages.filter(message => message.role === 'user' && message.deliveryStatus).map(message => [message.id, message.deliveryStatus]));
         if (!state.last) { state.last = newest; log.append(id, 'history.reset', { reason: 'baseline' }); }
         else if (newest !== state.last) {
           const index = messages.findIndex(message => message.id === state.last);
@@ -298,6 +334,10 @@ export async function createPiService({ directory, roots, port = 0, executable =
           }
           state.last = newest;
         }
+        for (const [messageId, status] of userStatuses) {
+          if (state.userStatuses.get(messageId) !== status) log.append(id, 'message.status', { messageId, status });
+        }
+        state.userStatuses = userStatuses;
         // Context figures follow the stream: send them only when they changed.
         const usageKey = page.usage ? JSON.stringify(page.usage) : undefined;
         if (usageKey && usageKey !== state.usageKey) { state.usageKey = usageKey; log.append(id, 'usage.update', { usage: page.usage }); }
@@ -376,6 +416,7 @@ export async function createPiService({ directory, roots, port = 0, executable =
         workers.set(worker.id, worker); worker.closed = true; worker.scheduleReconnect();
         // HTTP failure is not authority to delete an admitted creation.
         settle?.(worker.id);
+        watchConnection(worker);
         worker.on('event', event => {
           for (const [oldId, current] of workers) if (current === worker && oldId !== worker.id) workers.delete(oldId);
           workers.set(worker.id, worker);
@@ -390,6 +431,7 @@ export async function createPiService({ directory, roots, port = 0, executable =
     finally { worker.off('event', noteCaptureEvent); }
     if (!worker.id || workers.has(worker.id) || owners.list().some(owner => owner.id === worker.id)) { await worker.close(); throw Error('Duplicate PI owner'); }
     workers.set(worker.id, worker);
+    watchConnection(worker);
     worker.on('event', event => { worker.initialSnapshot = undefined; recordEvent({ sessionId: worker.id, event }); broadcast({ sessionId: worker.id, event }); });
     worker.once('exit', () => { workers.delete(worker.id); if (key) creations.delete(key); broadcast({ type: 'sessions', sessions: list() }); });
     broadcast({ type: 'sessions', sessions: list() }); settle?.(worker.id); return json(201, { id: worker.id });
@@ -414,7 +456,7 @@ export async function createPiService({ directory, roots, port = 0, executable =
       if (url.pathname === '/api/pi/sessions' && req.method === 'GET') {
         await catalog.refresh(); return json(200, { sessions: list(), roots: allowed });
       }
-      if (url.pathname === '/api/pi/capabilities' && req.method === 'GET') return json(200, { features: ['new-chat-model-v1', 'async-chat-create-v1'] });
+      if (url.pathname === '/api/pi/capabilities' && req.method === 'GET') return json(200, { features: ['new-chat-model-v1', 'async-chat-create-v1', 'idle-submission-v1'] });
       if (url.pathname === '/api/pi/dirs' && req.method === 'GET') {
         // Folder picker: only directories, only inside the configured roots, bounded.
         const inside = target => allowed.some(root => target === root || !path.relative(root, target).startsWith('..') && !path.isAbsolute(path.relative(root, target)));
@@ -501,12 +543,19 @@ export async function createPiService({ directory, roots, port = 0, executable =
         if (job.status === 'failed') startupJobs.delete(key);
         return json(job.status === 'starting' ? 202 : 200, { status: job.status, ...(job.id ? { id: job.id } : {}), ...(job.code ? { code: job.code } : {}), ...(job.status === 'starting' ? { retryAfterMs: 500 } : {}) });
       }
-      const match = /^\/api\/pi\/sessions\/([a-zA-Z0-9_-]{1,128})(?:\/(prompt|abort|snapshot|dialog|release|close|rename|fork|media|changes|image|outline|around|work|step|resume|models|model|react|slash-commands))?$/.exec(url.pathname);
+      const match = /^\/api\/pi\/sessions\/([a-zA-Z0-9_-]{1,128})(?:\/(prompt|idle-submission|abort|snapshot|dialog|release|close|rename|fork|media|changes|image|outline|around|work|step|resume|models|model|react|slash-commands))?$/.exec(url.pathname);
       if (!match) return json(404, { error: 'Unknown PI route' });
       const [, id, action = 'snapshot'] = match, worker = workers.get(id);
+      if (req.method === 'GET' && action === 'idle-submission') {
+        const key = url.searchParams.get('id');
+        if (!key || !submissionId.test(key)) return json(400, { error: 'Invalid submission identity' });
+        const receipt = idleSubmissions.get(`${id}:${key.toLowerCase()}`);
+        return json(200, { status: receipt?.status ?? 'unknown', ...(receipt?.reason ? { reason: receipt.reason } : {}) });
+      }
       lastUse.set(id, Date.now());
       // (Close is not held back by a reload: closing the chat is exactly what ends a stuck one.)
       if (req.method === 'POST' && reloading.has(id) && action !== 'close') return json(409, { error: 'PI reload is in progress', code: 'not-delivered', reason: 'busy' });
+      if (req.method === 'POST' && worker?.closed && action !== 'close') return json(503, { error: 'PI owner unavailable', code: 'not-delivered', reason: 'unavailable' });
       if (req.method === 'POST' && action === 'media') {
         if (!worker && !owners.list().some(owner => owner.id === id && owner.features.includes('image-prompt-v1'))) return json(409, { error: 'Reload this PI connector to enable image messages' });
         const result = media.chunk(id, body);
@@ -521,9 +570,10 @@ export async function createPiService({ directory, roots, port = 0, executable =
         try {
           // Never snapshot a live worker/owner for an image: that moves the whole session over its
           // bounded RPC pipe. Read the persisted session file read-only instead.
-          const nativeOwner = owners.list().find(owner => owner.id === id), live = workers.get(id);
-          // One image of a session file larger than the compatibility budget (a long chat) is read as a stream: only that entry is parsed.
-          const entries = id.startsWith('disk_') ? (await catalog.snapshot(id)).entries : live || nativeOwner ? (await nativeHistory.entry(id, (live ?? nativeOwner).cwd, url.searchParams.get('message') ?? ''))?.entries ?? null : null;
+          const owner = worker ?? owners.list().find(item => item.id === id);
+          // One image of a live session file is read as a stream; saved aliases use the validated catalog.
+          const saved = id.startsWith('disk_') ? id : ((!owner && previousBoot.has(id)) || worker?.closed) ? await findSaved(id) : undefined;
+          const entries = saved ? (await catalog.snapshot(saved)).entries : owner ? (await nativeHistory.entry(id, owner.cwd, url.searchParams.get('message') ?? ''))?.entries ?? null : null;
           if (!entries) return json(404, { error: 'Session history unavailable' });
           res.setHeader('Cache-Control', 'private, no-store');
           return json(200, imageChunk(entries, url.searchParams.get('message') ?? '', Number(url.searchParams.get('index') ?? 0), Number(url.searchParams.get('offset') ?? 0)));
@@ -536,14 +586,15 @@ export async function createPiService({ directory, roots, port = 0, executable =
           normalizer.flush(id);
           const nativeOwner = owners.list().find(owner => owner.id === id);
           const ask = action === 'outline' ? { name: 'history-outline', data: {}, pure: historyOutline } : { name: 'history-around', data: { id: url.searchParams.get('message') ?? '' }, pure: (entries, leaf) => historyAround(entries, leaf, url.searchParams.get('message') ?? '') };
-          let result;
-          if (!worker && nativeOwner?.features.includes('history-outline-v1')) result = await owners.command(id, ask.name, ask.data);
-          else {
-            // The outline of a chat whose process is an older connector reads the file as a stream (any size); `around` needs the entries.
-            const source = id.startsWith('disk_') ? await catalog.snapshot(id) : worker ? await workerSnapshot(id, worker) : nativeOwner ? await (action === 'outline' ? nativeHistory.outlineEntries(id, nativeOwner.cwd) : nativeHistory.load(id, nativeOwner.cwd)) : null;
-            if (!source) return json(404, { error: 'Session history unavailable' });
-            result = ask.pure(source.entries, source.leafId);
-          }
+          const source = await readHistory(id, worker ?? nativeOwner, async () => {
+            if (worker) return workerSnapshot(id, worker);
+            if (nativeOwner?.features.includes('history-outline-v1')) return owners.command(id, ask.name, ask.data, readTimeoutMs);
+            // Old connectors have no outline RPC. Read their history as a stream.
+            const saved = nativeOwner && await (action === 'outline' ? nativeHistory.outlineEntries(id, nativeOwner.cwd) : nativeHistory.load(id, nativeOwner.cwd));
+            if (!saved) throw Object.assign(Error('Session history unavailable'), { status: 404 });
+            return saved;
+          });
+          const result = source.entries ? ask.pure(source.entries, source.leafId) : source;
           res.setHeader('Cache-Control', 'private, no-store');
           return json(200, Array.isArray(result?.messages) ? { ...result, messages: quiet(result.messages).map(message => reactions.overlay(id, message)) } : result);
         } catch (error) { return json(error.status ?? 500, { error: error.status ? error.message : 'History unavailable' }); }
@@ -551,12 +602,12 @@ export async function createPiService({ directory, roots, port = 0, executable =
       if (req.method === 'GET' && action === 'work') {
         // Work of this chat (main steps, router/subagent runs) as the request-router extension records it. Only the NATIVE id of
         // a session known to this adapter is looked up; a session the adapter does not know has no work.
-        const known = owners.list().find(owner => owner.id === id) ?? (workers.has(id) ? { id } : undefined) ?? (id.startsWith('disk_') ? catalog.list().find(item => item.id === id) : undefined);
+        const known = owners.list().find(owner => owner.id === id) ?? (workers.has(id) || (previousBoot.has(id) && catalog.diskIdFor(id)) ? { id } : undefined) ?? (id.startsWith('disk_') ? catalog.list().find(item => item.id === id) : undefined);
         const native = id.startsWith('disk_') ? known?.nativeId : known ? id : undefined;
         res.setHeader('Cache-Control', 'private, no-store');
         let work; try { work = native ? await readWork(native, workDirectory ? { directory: workDirectory } : {}) : { records: [], total: 0 }; } catch { return json(503, { error: 'Work unavailable' }); }
         // The turn's own tool calls (bash, read, edit ...) next to the planned work (todos, router and subagent runs): like the Hayate agents.
-        const calls = known && !id.startsWith('disk_') ? toolRun.record(id) : undefined;
+        const calls = known && !id.startsWith('disk_') ? toolRun.record(id, { connected: worker ? !worker.closed : owners.list().some(owner => owner.id === id) }) : undefined;
         return json(200, calls ? { records: joinTurn(calls, work.records).slice(0, 12), total: work.total + 1 } : work);
       }
       if (action === 'slash-commands' && req.method === 'GET') {
@@ -604,8 +655,10 @@ export async function createPiService({ directory, roots, port = 0, executable =
         let step = toolRun.step(id, callId);
         if (!step && callId) {
           // Not in the live turn (an earlier turn, a restarted gateway, a saved session): the session file holds every call and its result.
-          const owner = owners.list().find(item => item.id === id), live = workers.get(id), saved = id.startsWith('disk_') ? catalog.list().find(item => item.id === id) : undefined;
-          const native = saved?.nativeId ?? (owner || live ? id : undefined), cwd = saved?.cwd ?? (live ?? owner)?.cwd;
+          const owner = worker ?? owners.list().find(item => item.id === id);
+          const diskId = id.startsWith('disk_') ? id : !owner && previousBoot.has(id) ? await findSaved(id) : undefined;
+          const saved = diskId ? catalog.list().find(item => item.id === diskId) : undefined;
+          const native = saved?.nativeId ?? (owner ? id : undefined), cwd = saved?.cwd ?? owner?.cwd;
           const record = native && cwd ? await nativeHistory.toolStep(native, cwd, callId).catch(() => undefined) : undefined;
           const read = stepFromRecords(record);
           if (read) step = { ...read, id: callId };
@@ -633,8 +686,9 @@ export async function createPiService({ directory, roots, port = 0, executable =
         };
         try {
         if (remote) {
-          const page = await remotePage(id, cursor || undefined);
-          if (!cursor) baseline(id, page.messages?.at(-1)?.id);
+          const page = await remotePage(id, cursor || undefined, { fromDiskOnFailure: true });
+          if (page.stale) return json(200, page); // Never cache a fallback as fresh or immutable.
+          if (!cursor && !page.readOnly) baseline(id, page.messages?.at(-1)?.id);
           if (!cursor) return replyPage(page);
           // A closed page (cursor X) holds only ancestors of X. Session entries
           // are append-only with immutable parent links, so its content depends
@@ -648,10 +702,15 @@ export async function createPiService({ directory, roots, port = 0, executable =
           if (req.headers['if-none-match'] === etag) { res.writeHead(304); res.end(); return; }
           return json(200, closed);
         }
-        const snapshot = id.startsWith('disk_') ? await catalog.snapshot(id) : worker ? await workerSnapshot(id, worker) : await owners.command(id, 'snapshot');
+        const owner = worker ?? owners.list().find(item => item.id === id);
+        const snapshot = await readHistory(id, owner, () => worker ? workerSnapshot(id, worker) : owners.command(id, 'snapshot', {}, readTimeoutMs));
         const messages = projectEntries(snapshot.entries, snapshot.leafId);
-        return json(200, { ...snapshot, liveText: liveTexts.get(id) ?? '', messages });
+        return json(200, { ...snapshot, liveText: snapshot.readOnly ? '' : liveTexts.get(id) ?? '', messages });
         } catch (error) {
+          if (error?.code === 'history-identity-changed') {
+            for (const key of remotePages.keys()) if (JSON.parse(key)[0] === id) remotePages.delete(key);
+            return json(409, { error: 'Session history changed; reload conversation' });
+          }
           if (error?.message === 'History cursor changed; reload conversation') return json(409, { error: error.message });
           const retained = remote && remotePages.get(pageKey);
           if (!retained) throw error;
@@ -713,6 +772,7 @@ export async function createPiService({ directory, roots, port = 0, executable =
               workers.set(item.nativeId, worker); worker.closed = true;
               if (worker.id === item.nativeId) worker.scheduleReconnect();
               else worker.detach(); // Mismatch remains reserved, never routable as the requested session.
+              watchConnection(worker);
               worker.on('event', event => { recordEvent({ sessionId: item.nativeId, event }); broadcast({ sessionId: item.nativeId, event }); });
               worker.once('exit', () => { workers.delete(item.nativeId); children.delete(worker); broadcast({ type: 'sessions', sessions: list() }); });
             } else if (worker.persistent) children.delete(worker);
@@ -721,6 +781,7 @@ export async function createPiService({ directory, roots, port = 0, executable =
           }
           if (workers.has(worker.id) || owners.list().some(owner => owner.id === worker.id)) { await worker.close(); return json(409, { error: 'This session is already connected' }); }
           workers.set(worker.id, worker);
+          watchConnection(worker);
           // The continued session keeps the name it had as a saved one (not "PI · browser session").
           if (item.name && item.name !== 'PI session') names.set(worker.id, item.name);
           worker.on('event', event => { recordEvent({ sessionId: worker.id, event }); broadcast({ sessionId: worker.id, event }); });
@@ -771,6 +832,7 @@ export async function createPiService({ directory, roots, port = 0, executable =
             await fork.close(); await discardCopy(); throw error;
           }
           workers.set(fork.id, fork);
+          watchConnection(fork);
           fork.on('event', event => { recordEvent({ sessionId: fork.id, event }); broadcast({ sessionId: fork.id, event }); });
           fork.once('exit', () => { workers.delete(fork.id); broadcast({ type: 'sessions', sessions: list() }); });
           names.set(fork.id, `${source.name} · Fork`);
@@ -874,6 +936,7 @@ export async function createPiService({ directory, roots, port = 0, executable =
               if (closedDuringReload.delete(id)) return json(409, { error: 'The chat was closed during the reload', code: 'closed' });
               const replacement = makeRpc({ cwd: worker.cwd, executable, resume: state.sessionFile, nativeId: id });
               workers.set(id, replacement); children.add(replacement);
+              watchConnection(replacement);
               replacement.on('event', event => { replacement.initialSnapshot = undefined; recordEvent({ sessionId: id, event }); broadcast({ sessionId: id, event }); });
               replacement.once('exit', () => { children.delete(replacement); if (workers.get(id) === replacement) workers.delete(id); broadcast({ type: 'sessions', sessions: list() }); });
               try { await replacement.ready(); }
@@ -886,14 +949,48 @@ export async function createPiService({ directory, roots, port = 0, executable =
         if (!owners.list().find(owner => owner.id === id)?.features?.includes('reload-v1')) return json(409, { error: 'Connected PI uses an older connector; reload once in its terminal or start a new native session to enable WebUI reload' });
         return json(200, await owners.command(id, 'reload'));
       }
-            const images = validatePromptImages(action === 'prompt' && body.attachments?.length ? body.attachments.map(attachment => media.get(id, attachment.id)) : []);
-      if (images.length > 4) return json(400, { error: 'At most four images' });
-      if (images.length && !worker && !owners.list().some(owner => owner.id === id && owner.features.includes('image-prompt-v1'))) return json(409, { error: 'Reload this PI connector to enable image messages' });
-      if (worker && action === 'prompt') worker.initialSnapshot = undefined;
       const piMode = body.mode;
-      if (!worker && action === 'prompt' && piMode === 'idle' && !owners.list().some(owner => owner.id === id && owner.features.includes('idle-prompt-v1'))) return json(409, { error: 'Reload this PI connector to enable send when idle' });
-      const result = worker ? await worker.command(action, action === 'prompt' ? { message: body.text, ...(images.length ? { images } : {}), ...(piMode ? { streamingBehavior: piMode } : {}) } : {}) : await owners.command(id, action, action === 'prompt' ? { text: body.text, ...(piMode ? { mode: piMode } : {}), ...(images.length ? { images } : {}) } : body);
-      json(200, result ?? {});
+      const trackedIdle = action === 'prompt' && piMode === 'idle' && body.submissionId !== undefined;
+      let key, fingerprint;
+      if (trackedIdle) {
+        if (typeof body.submissionId !== 'string' || !submissionId.test(body.submissionId)) return json(400, { error: 'Invalid submission identity' });
+        key = `${id}:${body.submissionId.toLowerCase()}`;
+        fingerprint = createHash('sha256').update(JSON.stringify([body.text, body.attachments?.map(item => item.id) ?? []])).digest('hex');
+        const previous = idleSubmissions.get(key);
+        if (previous && previous.fingerprint !== fingerprint) return json(409, { error: 'Submission identity belongs to different input' });
+        if (previous?.status === 'queued') return json(202, { queued: true });
+        if (previous?.status === 'accepted') return json(200, { accepted: true });
+        if (previous?.status === 'unknown') return json(409, { error: 'Previous acceptance unknown; not resent' });
+        if ((!previous && idleSubmissions.size >= 4096) || (pendingIdle.get(id) ?? 0) >= 16) return json(409, { code: 'not-delivered', reason: 'idle-capacity' });
+      }
+      const images = validatePromptImages(action === 'prompt' && body.attachments?.length ? body.attachments.map(attachment => media.get(id, attachment.id)) : []);
+      if (images.length > 4) return json(400, { error: 'At most four images' });
+      const nativeOwner = !worker && action === 'prompt' ? owners.list().find(owner => owner.id === id) : undefined;
+      if (images.length && !worker && !nativeOwner?.features.includes('image-prompt-v1')) return json(409, { error: 'Reload this PI connector to enable image messages' });
+      if (worker && action === 'prompt') worker.initialSnapshot = undefined;
+      if (!worker && action === 'prompt' && piMode === 'idle' && !nativeOwner?.features.includes('idle-prompt-v1')) return json(409, { error: nativeOwner ? 'Reload this PI connector to enable send when idle' : 'Session has no connected owner', code: 'not-delivered', reason: nativeOwner ? 'idle-reload' : 'unavailable' });
+      const dispatch = () => worker ? worker.command(action, action === 'prompt' ? { message: body.text, ...(images.length ? { images } : {}), ...(piMode ? { streamingBehavior: piMode } : {}) } : {}) : owners.command(id, action, action === 'prompt' ? { text: body.text, ...(piMode ? { mode: piMode } : {}), ...(images.length ? { images } : {}) } : body);
+      if (trackedIdle) {
+        const receipt = { fingerprint, status: 'queued' }; idleSubmissions.set(key, receipt);
+        pendingIdle.set(id, (pendingIdle.get(id) ?? 0) + 1);
+        // HTTP responds after admission to the adapter, not after Pi becomes
+        // idle. The original owner command still controls the actual dispatch.
+        void Promise.resolve().then(dispatch).then(() => { receipt.status = 'accepted'; }, error => {
+          const refused = error?.notDelivered || ['PI owner rejected command', 'Session has no connected owner', 'PI owner busy'].includes(error?.message);
+          receipt.status = refused ? 'rejected' : 'unknown';
+          if (refused) receipt.reason = error.reason ?? (error.message === 'PI owner busy' ? 'busy' : 'rejected');
+        }).finally(() => {
+          const remaining = pendingIdle.get(id) - 1;
+          if (remaining) pendingIdle.set(id, remaining); else pendingIdle.delete(id);
+        });
+        return json(202, { queued: true });
+      }
+      const result = await dispatch();
+      // Only a native queue receipt distinguishes queued from accepted.
+      // Older RPC owners omit disposition; don't guess based on display busy.
+      const deliveryStatus = action === 'prompt' && worker && result?.disposition === 'queued' && ['steer', 'followUp'].includes(piMode)
+        ? piMode === 'steer' ? 'steer-queued' : 'follow-up-queued' : undefined;
+      json(200, deliveryStatus ? { ...result, deliveryStatus } : result ?? {});
     } catch (error) {
       // Do not log native data, paths, prompts or arbitrary exception messages.
       const reason = ['PI owner rejected command', 'PI disconnected; command outcome may be unknown', 'PI command timed out; outcome unknown; do not automatically retry', 'Session has no connected owner', 'PI owner busy', 'Legacy history unavailable; full snapshot refused to preserve active owner'].includes(error?.message) ? error.message : error?.name ?? 'Error';
@@ -910,9 +1007,10 @@ export async function createPiService({ directory, roots, port = 0, executable =
     }
   });
   // Rediscover actual live owners; never resume a file or replay an input here.
-  for (const worker of await recoverRpc(directory)) {
+  for (const worker of await recoverRpc(directory, { onRetired: id => previousBoot.add(id) })) {
     if (workers.has(worker.id) || owners.list().some(owner => owner.id === worker.id)) { worker.detach(); continue; }
     workers.set(worker.id, worker); children.add(worker);
+    watchConnection(worker);
     if (/^[0-9a-f-]{36}$/i.test(worker.creationKey ?? '')) creations.set(worker.creationKey, Promise.resolve(worker.id));
     worker.on('event', event => {
       for (const [oldId, current] of workers) if (current === worker && oldId !== worker.id) workers.delete(oldId);
@@ -920,7 +1018,12 @@ export async function createPiService({ directory, roots, port = 0, executable =
       if (worker.creationKey) creations.set(worker.creationKey, Promise.resolve(worker.id));
       recordEvent({ sessionId: worker.id, event }); broadcast({ sessionId: worker.id, event });
     });
-    worker.once('exit', () => { children.delete(worker); workers.delete(worker.id); broadcast({ type: 'sessions', sessions: list() }); });
+    worker.once('exit', () => {
+      children.delete(worker); workers.delete(worker.id);
+      if (worker.creationKey) creations.delete(worker.creationKey);
+      releasedAt.set(worker.id, Date.now());
+      broadcast({ type: 'sessions', sessions: list() });
+    });
   }
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(port, '127.0.0.1', resolve); });
   return { server, owners, async stop() {

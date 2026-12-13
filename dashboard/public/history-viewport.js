@@ -1,6 +1,7 @@
 // Variable-height history window: only nearby messages own DOM nodes.
 // Message data and measured heights are separate from the rendered window.
-export function createHistoryViewport({ render, scroller, onEarlier, windowSize = 32, maxRows = 120 }) {
+// `guard` ({ holds(node), defer(key, isHeld, repaint) }) keeps a row the reader is selecting untouched until the selection ends.
+export function createHistoryViewport({ render, scroller, onEarlier, onEnd, guard, windowSize = 32, maxRows = 120 }) {
   const element = document.createElement('div');
   element.className = 'history-viewport';
   const top = document.createElement('div'), rows = document.createElement('div'), bottom = document.createElement('div');
@@ -14,7 +15,7 @@ export function createHistoryViewport({ render, scroller, onEarlier, windowSize 
   const resize = new ResizeObserver(() => { if (!disposed) { measuring = true; schedule(); } });
   resize.observe(rows); resize.observe(scroller);
   const markInteraction = event => {
-    if (event.type === 'wheel' && event.deltaY < 0 || event.type === 'touchmove' || event.type === 'keydown' && ['ArrowUp', 'PageUp', 'Home'].includes(event.key)) { userScrolled = true; schedule(); }
+    if (event.type === 'wheel' && event.deltaY < 0 || event.type === 'touchmove' || event.type === 'keydown' && ['ArrowUp', 'PageUp', 'Home'].includes(event.key)) { userScrolled = true; letGo?.(); schedule(); }
   };
   for (const name of ['wheel', 'touchmove', 'keydown']) scroller.addEventListener(name, markInteraction, { passive: true });
   // Unmeasured rows use the mean of measured ones, so spacers stay close to reality
@@ -63,7 +64,9 @@ export function createHistoryViewport({ render, scroller, onEarlier, windowSize 
     for (const message of visible) {
       const signature = signatureOf(message);
       let cached = nodes.get(message.id);
-      if (!cached || cached.signature !== signature) {
+      // A row the reader is selecting stays as it is (its repaint is postponed until the selection ends): a replaced node loses the selection.
+      if (guard && cached && cached.signature !== signature && guard.holds(cached.node)) guard.defer(`row:${message.id}`, () => !nodes.get(message.id) || !guard.holds(nodes.get(message.id).node), () => paint(true));
+      else if (!cached || cached.signature !== signature) {
         if (cached) for (const details of cached.node.querySelectorAll('details[data-disclosure-id]')) disclosures.set(details.dataset.disclosureId, details.open);
         const node = render(message); node.dataset.historyId = message.id;
         for (const details of node.querySelectorAll('details[data-disclosure-id]')) if (disclosures.has(details.dataset.disclosureId)) details.open = disclosures.get(details.dataset.disclosureId);
@@ -92,7 +95,19 @@ export function createHistoryViewport({ render, scroller, onEarlier, windowSize 
       if (Math.abs(drift) > 0.5) scroller.scrollTop += drift;
     }
   }
+  // At the end the view STAYS at the end while rows are measured, images load or live text grows (content that grows does not fire a scroll
+  // event, so only the reader scrolling away ends this). Without it a chat opened at the end ended up some rows short of the last message.
+  const gapToEnd = () => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
+  // Following is strict: only a view that REALLY is at the end (<= 2 px) follows. Any move of the reader upwards (finger, wheel, keys) ends it at
+  // once, and a scroll event never pulls the view back: only content that GREW (rows measured, images, live text) moves it, and only while
+  // following. (A wide zone that snapped back on every frame made a short swipe up on a phone jump back down.)
+  let following = false, seenHeight = 0;
+  const trackEnd = () => { following = gapToEnd() <= 2; onEnd?.(following); };
+  const letGo = () => { following = false; onEnd?.(false); };
+  scroller.addEventListener('scroll', trackEnd, { passive: true });
+  scroller.addEventListener('touchstart', letGo, { passive: true });
   function scrollToEnd() {
+    following = true; onEnd?.(true);
     for (let i = 0; i < 4; i++) {
       const before = scroller.scrollHeight;
       scroller.scrollTop = scroller.scrollHeight; paint(true);
@@ -104,6 +119,8 @@ export function createHistoryViewport({ render, scroller, onEarlier, windowSize 
     if (frame || disposed) return;
     frame = requestAnimationFrame(() => {
       frame = undefined; const force = measuring; measuring = false; paint(force);
+      const grown = scroller.scrollHeight !== seenHeight; seenHeight = scroller.scrollHeight;
+      if (following && grown && gapToEnd() > 1) scroller.scrollTop = scroller.scrollHeight;
       if (userScrolled && scroller.scrollTop < 100 && onEarlier && !loading) {
         loading = true; userScrolled = false;
         Promise.resolve().then(onEarlier).finally(() => { loading = false; }).catch(() => {});
@@ -115,7 +132,8 @@ export function createHistoryViewport({ render, scroller, onEarlier, windowSize 
     element,
     update(next) {
       const usingActions = rows.querySelector('.ui-chat-message:hover, .message-actions:focus-within');
-      const atBottom = !usingActions && scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 70;
+      // Strict: a reader who moved up even a little is NOT at the bottom, so a live update never pulls them back down.
+      const atBottom = !usingActions && scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= 8;
       // Preserve an actual visible row across prepends and changed estimates.
       const anchor = [...rows.children].find(node => node.getBoundingClientRect().bottom > scroller.getBoundingClientRect().top);
       const anchorId = anchor?.dataset.historyId, anchorTop = anchor?.getBoundingClientRect().top;
@@ -161,6 +179,7 @@ export function createHistoryViewport({ render, scroller, onEarlier, windowSize 
     // Scrolls to the newest row and repeats until measured heights settle, so the
     // view never lands in the middle because unmeasured rows were estimated.
     scrollToEnd,
-    destroy() { disposed = true; resize.disconnect(); scroller.removeEventListener('scroll', schedule); for (const name of ['wheel', 'touchmove', 'keydown']) scroller.removeEventListener(name, markInteraction); if (frame) cancelAnimationFrame(frame); nodes.clear(); heights.clear(); disclosures.clear(); },
+    atEnd: () => gapToEnd() <= 8,
+    destroy() { disposed = true; resize.disconnect(); scroller.removeEventListener('scroll', schedule); scroller.removeEventListener('scroll', trackEnd); scroller.removeEventListener('touchstart', letGo); for (const name of ['wheel', 'touchmove', 'keydown']) scroller.removeEventListener(name, markInteraction); if (frame) cancelAnimationFrame(frame); nodes.clear(); heights.clear(); disclosures.clear(); },
   };
 }

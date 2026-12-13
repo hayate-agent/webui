@@ -5,8 +5,8 @@
 //  - API calls, live sockets, event streams, auth and every other request are never touched (no caching of private data).
 //  - A new worker takes over at once and removes caches of older shell versions.
 // The session-dependent manifest is fetched directly, never stored with the offline shell.
-const CACHE = 'hayate-shell-v3';
-const SHELL = ['/', '/app.js', '/startup-request.js', '/dashboard.js', '/speech-request.js', '/markdown-vendor.js', '/style.css', '/themes.css', '/workspace-polish.css', '/chat-output.css', '/components.css', '/chat-surface.css', '/mobile.css', '/favicon.svg', '/icon-192.png', '/icon-512.png', '/icon-maskable-192.png', '/icon-maskable-512.png', '/apple-touch-icon.png'];
+const CACHE = 'hayate-shell-v4';
+const SHELL = ['/', '/app.js', '/startup-request.js', '/agent-administration.js', '/dashboard.js', '/speech-request.js', '/markdown-vendor.js', '/style.css', '/themes.css', '/workspace-polish.css', '/chat-output.css', '/components.css', '/chat-surface.css', '/mobile.css', '/favicon.svg', '/icon-192.png', '/icon-512.png', '/icon-maskable-192.png', '/icon-maskable-512.png', '/apple-touch-icon.png'];
 const SHELL_SET = new Set(SHELL);
 
 self.addEventListener('install', event => {

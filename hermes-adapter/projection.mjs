@@ -1,5 +1,9 @@
 const clip = (value, limit = 300) => String(value ?? '').replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, ' ').slice(0, limit);
 const text = value => typeof value === 'string' ? value : Array.isArray(value) ? value.filter(part => part?.type === 'text').map(part => part.text ?? '').join('\n') : '';
+const turnStatuses = { complete: 'completed', completed: 'completed', error: 'failed', failed: 'failed', interrupted: 'incomplete', cancelled: 'cancelled' };
+export const hermesTurnStatus = status => Object.hasOwn(turnStatuses, status) ? turnStatuses[status] : undefined;
+export const hermesRowId = id => Number.isSafeInteger(id) && id > 0 ? String(id) : undefined;
+export const hasOpenTodos = todos => Array.isArray(todos) && todos.some(todo => ['pending', 'running', 'in_progress', 'blocked'].includes(todo?.status));
 export function message(row) {
  if (!row || row.display_kind === 'hidden' || !['user', 'assistant', 'system'].includes(row.role) || row.role === 'system' && row.row_kind !== 'compaction') return;
  const content = text(row.text ?? row.content);
@@ -11,7 +15,8 @@ export function message(row) {
  // Pi/Hayate timestamps must not be reinterpreted by the shared renderer.
  const timestamp = typeof row.timestamp === 'number' ? row.timestamp * 1000 : row.timestamp;
  const validTime = (typeof timestamp === 'number' || typeof timestamp === 'string' && timestamp.trim() !== '') && Number.isFinite(new Date(timestamp).getTime());
- return { id: String(id), role: row.role === 'system' ? 'assistant' : row.role, text: clip(row.row_kind === 'compaction' ? `Context compacted: ${content}` : content, 12000), ...(validTime ? { timestamp } : {}), ...(row.error ? { error: clip(row.error, 2000) } : {}) };
+ const displayed = row.row_kind === 'compaction' ? `Context compacted: ${content}` : content;
+ return { id: String(id), role: row.role === 'system' ? 'assistant' : row.role, text: clip(displayed, 12000), ...(displayed.length > 12000 ? { truncated: true } : {}), ...(validTime ? { timestamp } : {}), ...(row.error ? { error: clip(row.error, 2000) } : {}) };
 }
 const taskState = status => ({ pending: 'pending', in_progress: 'running', running: 'running', completed: 'completed', done: 'completed', failed: 'failed', blocked: 'blocked', cancelled: 'blocked' }[status] ?? 'pending');
 export function dialogs(snapshot) {
@@ -23,12 +28,12 @@ export function dialogs(snapshot) {
  }));
 }
 /** Per-session bounded display cache. The native gateway remains authoritative. */
-export function createProjection(log, { now = Date.now } = {}) {
+export function createProjection(log, { now = Date.now, onMessageStatus = () => {} } = {}) {
  const sessions = new Map();
  const state = id => {
   let value = sessions.get(id);
   if (!value) {
-   value = { snapshot: {}, tools: new Map(), children: new Map(), liveText: '', thinking: '', updatedAt: 0, lastSequence: 0, replayEpoch: undefined };
+   value = { snapshot: {}, tools: new Map(), children: new Map(), messageStatuses: new Map(), liveText: '', thinking: '', updatedAt: 0, lastSequence: 0, replayEpoch: undefined };
    if (sessions.size >= 200) sessions.delete(sessions.keys().next().value);
    sessions.set(id, value);
   }
@@ -91,6 +96,15 @@ export function createProjection(log, { now = Date.now } = {}) {
     case 'message.complete':
      value.snapshot.running = false; value.snapshot.prompts = []; value.liveText = ''; value.thinking = '';
      value.outcome = data.status ?? (data.is_error ? 'failed' : 'completed');
+     // A native completion may belong to a TUI user, a slash command, or
+     // an automatic follow-up. Attribute only an explicitly persisted user row.
+     const messageId = hermesRowId(data.persisted_turn?.user_row_id);
+     const terminal = hermesTurnStatus(data.status ?? (data.is_error === true ? 'error' : undefined));
+     const status = terminal === 'completed' && (data.completed === false || data.partial === true || hasOpenTodos(value.todo)) ? 'incomplete' : terminal;
+     if (messageId && status) {
+      value.messageStatuses.set(messageId, status); bound(value.messageStatuses, 256);
+      onMessageStatus(id, messageId, status);
+     }
      append(id, 'history.reset', {}); break;
     default:
      if (event.type.startsWith('subagent.') && typeof data.subagent_id === 'string') {

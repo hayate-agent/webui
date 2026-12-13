@@ -29,8 +29,8 @@ test('agent controls target only the selected Hermes profile and keep setup sepa
  const service = profile => withMcpServerControls(baseline, { profile, env: { HERMES_HOME: home } });
  const agents = { infra: service('infra'), other: service('other') };
  const capability = await agents.infra.dispatch('streams', { action: 'list' });
- assert.deepEqual(capability.features, ['existing', 'hermes-mcp-server-v1']);
- assert.deepEqual((await agents.other.dispatch('streams', { action: 'list' })).features, ['existing']);
+ assert.deepEqual(capability.features, ['existing', 'work-items-central-v1', 'hermes-mcp-server-v1']);
+ assert.deepEqual((await agents.other.dispatch('streams', { action: 'list' })).features, ['existing', 'work-items-central-v1']);
  const controls = createAgentControls({ featuresOf: id => id === 'infra' ? capability.features : [], peerRequest: (id, cap, input) => agents[id].dispatch(cap, input) });
  assert.equal(controls.canManageHermesMcpServer('infra'), true);
  assert.equal(controls.canManageHermesMcpServer('other'), false);

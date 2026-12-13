@@ -1,6 +1,6 @@
 import { connectorState, operationJournal, UUID, ID } from './state.mjs';
 import { createEventLog } from '../pi-adapter/event-log.mjs';
-import { message } from './projection.mjs';
+import { hermesTurnStatus, message } from './projection.mjs';
 import { noMcpTools } from './mcp-config.mjs';
 import { WEBUI_GUIDE } from './openui.mjs';
 
@@ -101,7 +101,10 @@ export async function createPlatformService({ api, directory, nativeUrl, mcpTool
     page.messages.push({ id: 'command:' + entry.id, role: 'user', text: String(entry.text).slice(0, 2000) });
     page.messages.push({ id: 'command-result:' + entry.id, role: 'assistant', text: String(entry.output).slice(0, 4000) });
    }
-   return { id, title: row.title, projectId: null, ...page, stream, busy: native.busy === true, readOnly: false, activity: null };
+   const submissionStatuses = (Array.isArray(native.submission_statuses) ? native.submission_statuses : []).slice(-64)
+    .filter(row => UUID.test(row?.id ?? '') && (['processing', 'unknown'].includes(row.status) || hermesTurnStatus(row.status)))
+    .map(row => ({ id: row.id, status: hermesTurnStatus(row.status) ?? row.status }));
+   return { id, title: row.title, projectId: null, ...page, ...(input.before === undefined && submissionStatuses.length ? { submissionStatuses } : {}), stream, busy: native.busy === true, readOnly: false, activity: null };
   }
   if (input.action === 'submission-status') {
    if (!UUID.test(input.id ?? '')) deny();
@@ -115,11 +118,12 @@ export async function createPlatformService({ api, directory, nativeUrl, mcpTool
    await owned(id);
    return journal.run(input.id, { action: 'plugin-send', id, text: input.text }, async () => {
     const result = await call({ action: 'send', chat_id: id, operation_id: input.id, text: input.text, guide: WEBUI_GUIDE });
-    if (result.chatId !== id || result.operationId !== input.id || !['completed', 'output-ready', 'pending', 'failed'].includes(result.status)) deny();
+    if (result.chatId !== id || result.operationId !== input.id || !['completed', 'output-ready', 'pending', 'failed', 'cancelled'].includes(result.status)) deny();
     if (!watched.has(id)) watched.set(id, null);
     log.append(id, 'history.reset', {});
     // Pending is admission ONLY. Never label it completed or silently retry it.
-    return { accepted: true, operation: input.text.startsWith('/') ? 'command' : 'prompt', completion: ['completed', 'failed'].includes(result.status) ? result.status : 'pending', ...(result.output ? { output: String(result.output).slice(0, 12000) } : {}) };
+    const deliveryStatus = result.status === 'completed' ? 'unknown' : hermesTurnStatus(result.status);
+    return { accepted: true, operation: input.text.startsWith('/') ? 'command' : 'prompt', completion: hermesTurnStatus(result.status) ?? 'pending', ...(deliveryStatus ? { deliveryStatus } : {}), ...(result.output ? { output: String(result.output).slice(0, 12000) } : {}) };
    });
   }
   deny();

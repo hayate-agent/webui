@@ -14,6 +14,10 @@ services:
       HAYATE_TLS_CERT_FILE: /run/tls/cert.pem
     volumes:
       - ./tls:/run/tls:ro
+      # Backend data directory: Work Items SQLite and the instance ID behind this WebUI's connection ID.
+      - webui-data:/home/node/.local/state/hayate-webui
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
+volumes:
+  webui-data:

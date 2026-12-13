@@ -2,13 +2,13 @@ import net from 'node:net';
 import { displayEvent, lineReader } from './wire-events.mjs';
 import { validatePromptImages } from './media.mjs';
 import { historyPage, historyOutline, historyAround } from './history-page.mjs';
-import { OPENUI_GUIDE } from './openui-guide.mjs';
+import { isPrivateBridgeDirectory, openuiContext } from './openui-context.mjs';
 import { choices as modelChoices, currentChoice, checkChoice } from './model-choice.mjs';
 
 // A session counts as shown in the WebUI while the bridge is connected, plus a grace period so a gateway
 // restart does not flip the system prompt (and lose the prompt cache) twice.
 export const GUIDE_GRACE_MS = 5 * 60 * 1000;
-import { lstatSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 
@@ -24,7 +24,7 @@ export function connectorDirectory(env = process.env, configFile = path.join(hom
 /** Thin connector only: the adapter daemon is a separate process. Reads the
  * user service config; PI_WEBUI_BRIDGE_DIR remains available for isolated tests. */
 export default function piWebUIConnector(pi) {
-  let socket, retry, generation = 0, active = false, context, promptReserved = false, connected = false, lastConnected = 0;
+  let socket, retry, generation = 0, active = false, context, bridgeDirectory, promptReserved = false, connected = false, lastConnected = 0;
   const diagnostic = (reason, ctx = context) => console.error(JSON.stringify({ component: 'pi-connector', at: new Date().toISOString(), session: ctx?.sessionManager.getSessionId(), reason }));
   const idleQueue = [];
   const unknownOutcome = () => Object.assign(Error('Native prompt outcome unknown'), { promptOutcomeUnknown: true });
@@ -84,12 +84,11 @@ export default function piWebUIConnector(pi) {
     if (!directory || ctx.mode !== 'tui') return;
     const current = ++generation;
     clearTimeout(retry); socket?.destroy(); socket = undefined;
-    context = ctx; active = true; connected = false;
+    context = ctx; bridgeDirectory = directory; active = true; connected = false;
     const connect = () => {
       if (!active || current !== generation) return;
       try {
-        const info = lstatSync(directory);
-        if (!path.isAbsolute(directory) || !info.isDirectory() || info.isSymbolicLink() || info.uid !== process.getuid() || info.mode & 0o077) throw Error('Unsafe bridge directory');
+        if (!isPrivateBridgeDirectory(directory)) throw Error('Unsafe bridge directory');
       } catch { retry = setTimeout(connect, 5000); return; }
       const peer = net.createConnection(path.join(directory, 'owners.sock'));
       socket = peer; peer.setEncoding('utf8');
@@ -145,7 +144,8 @@ export default function piWebUIConnector(pi) {
             if (command === 'rename' && typeof data.name === 'string' && data.name.length <= 300) { pi.setSessionName(data.name); return {}; }
             if (command === 'prompt' && typeof data.text === 'string' && (data.text.trim() || data.images?.length) && data.text.length <= 100000) {
               if (data.mode !== undefined && !['steer', 'followUp', 'idle'].includes(data.mode)) throw Error('Invalid delivery mode');
-              if ((!ctx.isIdle() || promptReserved) && !data.mode && !data.text.startsWith('/')) throw Error('Busy: choose steer or followUp explicitly');
+              const busy = !ctx.isIdle() || promptReserved;
+              if (busy && !data.mode && !data.text.startsWith('/')) throw Error('Busy: choose steer or followUp explicitly');
               // Native PI dispatches extension commands, skills and templates.
               // The bridge must not reject input merely because it starts with /.
               const images = validatePromptImages(data.images);
@@ -164,7 +164,8 @@ export default function piWebUIConnector(pi) {
               if (!extensionCommand) promptReserved = true;
               try { pi.sendUserMessage(content, { ...(data.mode ? { deliverAs: data.mode } : {}), expandPromptTemplates: true }); }
               catch { throw unknownOutcome(); }
-              return { accepted: true };
+              const deliveryStatus = busy && !extensionCommand && ['steer', 'followUp'].includes(data.mode) ? data.mode === 'steer' ? 'steer-queued' : 'follow-up-queued' : undefined;
+              return { accepted: true, ...(deliveryStatus ? { deliveryStatus } : {}) };
             }
             throw Error('Unsupported command');
           }).then(data => { if (socket === peer) send({ type: 'response', id: record.id, success: true, data }); }, error => {
@@ -181,8 +182,8 @@ export default function piWebUIConnector(pi) {
   // WebUI (otherwise the block would show as plain code), and never twice in one prompt.
   pi.on('before_agent_start', event => {
     const shown = active && (connected || lastConnected > 0 && Date.now() - lastConnected < GUIDE_GRACE_MS);
-    if (!shown || typeof event?.systemPrompt !== 'string' || event.systemPrompt.includes(OPENUI_GUIDE)) return;
-    return { systemPrompt: event.systemPrompt + '\n\n<webui_openui>\n' + OPENUI_GUIDE + '\n</webui_openui>' };
+    if (!shown || typeof event?.systemPrompt !== 'string' || event.systemPrompt.includes('<webui_openui>\n')) return;
+    return { systemPrompt: event.systemPrompt + '\n\n<webui_openui>\n' + openuiContext(bridgeDirectory) + '\n</webui_openui>' };
   });
   for (const name of ['agent_start', 'agent_settled', 'message_start', 'message_update', 'message_end', 'tool_execution_start', 'tool_execution_update', 'tool_execution_end', 'session_info_changed', 'ui_prompt_start', 'ui_prompt_end']) {
     pi.on(name, event => { if (name === 'agent_settled') { promptReserved = false; drainIdle(); } if (active && context) send({ type: 'event', event: displayEvent(event) }); });

@@ -39,8 +39,9 @@ try {
  assert.equal(await panel.getAttribute('data-stale'), 'false', 'fresh while the agent answers');
  assert.match(await panel.locator('.work-card-state').first().textContent(), /^running$/);
  agent = 'down';
- // Two failed polls (every 4 s) are enough: this must happen BEFORE the 15 s time limit would apply.
- await page.waitForFunction(() => document.querySelector('.work-panel')?.dataset.stale === 'true', null, { timeout: 10000 });
+ // A blink is not silence: after ~12 s (three failed polls) the list is still fresh; six failed polls (every 4 s) mark it, BEFORE the 60 s limit applies.
+ await page.waitForTimeout(12000); assert.equal(await panel.getAttribute('data-stale'), 'false', 'three failed polls do not make the agent "gone"');
+ await page.waitForFunction(() => document.querySelector('.work-panel')?.dataset.stale === 'true', null, { timeout: 30000 });
  assert.match(await panel.locator('.work-panel-stale').textContent(), /No answer from the agent since \d\d:\d\d/);
  assert.match(await panel.locator('.work-card-state').first().textContent(), /^last seen: running$/, 'the run is no longer shown as current');
  assert.equal(await panel.locator('.work-panel-count').textContent(), 'no answer');
@@ -49,7 +50,7 @@ try {
  assert.equal(await panel.locator('.work-panel-stale').count(), 0); assert.match(await panel.locator('.work-card-state').first().textContent(), /^running$/);
  // A poll that is never answered raises no error and draws nothing by itself: the list must still grow old on screen.
  agent = 'hang';
- await page.waitForFunction(() => document.querySelector('.work-panel')?.dataset.stale === 'true', null, { timeout: 30000 });
+ await page.waitForFunction(() => document.querySelector('.work-panel')?.dataset.stale === 'true', null, { timeout: 100000 });
  assert.match(await panel.locator('.work-card-state').first().textContent(), /^last seen: running$/);
  assert.deepEqual(errors, []); console.log('Work freshness: silent agent marks the list out of date (last seen), answering again clears it.');
 } catch (error) { console.error(error); process.exitCode = 1; } finally { await browser.close(); await dashboard.close?.(); for (const res of held) res.destroy(); backend.closeAllConnections?.(); backend.close(); process.exit(process.exitCode ?? 0); }

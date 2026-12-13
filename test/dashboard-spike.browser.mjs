@@ -6,9 +6,11 @@ import { build } from 'esbuild';
 import { readFile, mkdir, writeFile } from 'node:fs/promises';
 import { gzipSync } from 'node:zlib';
 import assert from 'node:assert/strict';
+import { responseDefaults } from '../server/web-assets.mjs';
 
-const serverSource = await readFile(new URL('../server/server.mjs', import.meta.url), 'utf8');
-const csp = serverSource.match(/'Content-Security-Policy', "([^"]+)"/)?.[1];
+const defaults = new Map();
+responseDefaults({ setHeader: (name, value) => defaults.set(name, value) });
+const csp = defaults.get('Content-Security-Policy');
 assert.ok(csp && csp.includes("style-src 'self'") && !csp.includes('unsafe-inline'), 'the dashboard CSP forbids inline styles');
 
 await mkdir('dist/spike', { recursive: true });
