@@ -27,6 +27,24 @@ test('maintenance status reaches the browser once without a fake chat message or
  assert.deepEqual(state.view.messages, []);
 });
 
+test('replay of several large answers stays within the relay budget without skipping entries', () => {
+ const log = createEventLog();
+ for (let i = 0; i < 6; i++) log.append('s', 'entry.appended', { message: { id: String(i), text: 'a'.repeat(53000) } });
+ const first = log.since('s', 0);
+ assert.equal(first.more, true);
+ assert.ok(Buffer.byteLength(JSON.stringify(first)) < 230000);
+ const second = log.since('s', first.events.at(-1).seq);
+ assert.deepEqual([...first.events, ...second.events].map(e => e.seq), [1, 2, 3, 4, 5, 6]);
+});
+
+test('long live answers survive a reconnect and continue from their first character', () => {
+ const log = createEventLog(), state = createStreamState({});
+ const first = 'Start' + 'x'.repeat(48001);
+ state.reset('s', { messages: [], liveText: first, stream: log.head('s') });
+ for (let i = 0; i < 6; i++) state.receive(log.append('s', 'text.delta', { delta: 'ü'.repeat(10000) }));
+ assert.equal(state.view.activity.text, first + 'ü'.repeat(60000));
+});
+
 test('the answer stays on screen from message.end until its durable entry arrives (no gap)', () => {
  const log = createEventLog();
  const state = createStreamState({ fetchChanges: async () => ({ events: [] }), reload: async () => {} });
@@ -260,11 +278,12 @@ test('durable entries: more than eight new entries or a moved branch emit histor
   assert.equal(events.filter(e => e.kind === 'entry.appended').length, 0, 'no partial tail');
   assert.equal(events.filter(e => e.kind === 'history.reset').length, 1);
   const seq = events.at(-1).seq;
-  entries.push({ id: 'm11', parentId: 'm10', type: 'message', message: { role: 'assistant', content: [{ type: 'text', text: 'one more' }] } });
+  entries.push({ id: 'm11', parentId: 'm10', type: 'message', message: { role: 'assistant', content: [{ type: 'text', text: 'start' + 'x'.repeat(53000) }] } });
   await persist();
   fake.emit('event', { type: 'message_end', message: { role: 'assistant' } });
   const next = await kinds(seq, 'entry.appended');
   assert.deepEqual(next.filter(e => e.kind === 'entry.appended').map(e => e.data.message.id), ['m11'], 'small increments still stream');
+  assert.equal(next.find(e => e.kind === 'entry.appended').data.message.text, 'start' + 'x'.repeat(53000), 'no 48 KB tail replacement');
   movedLeaf = 'u0';
   fake.emit('event', { type: 'agent_settled' });
   const moved = await kinds(next.at(-1).seq, 'history.reset');

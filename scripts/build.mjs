@@ -2,9 +2,22 @@ import { compile } from '@tailwindcss/node';
 import { themesCss } from './themes-css.mjs';
 import { resolve } from 'node:path';
 import { build } from 'esbuild';
-import { mkdir, copyFile, readFile, writeFile, readdir } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { mkdir, copyFile, open, readFile, writeFile, readdir } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { webuiVersion } from './version.mjs';
+// Embed the identity in the app bundle itself: a deployment between fetching
+// /app.js and polling /build-info.json must not relabel an already-loaded tab.
+const releaseNotes = await (async () => {
+  const fd = await open('scripts/webui-release-notes.json', constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
+  try {
+    const info = await fd.stat();
+    if (!info.isFile() || info.size > 8192) return undefined;
+    const { bytesRead, buffer } = await fd.read(Buffer.alloc(8193), 0, 8193, 0);
+    if (bytesRead <= 8192) return JSON.parse(buffer.toString('utf8', 0, bytesRead));
+  } finally { await fd.close(); }
+})().catch(() => undefined);
+const info = webuiVersion({ git: (...args) => execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 }).trim(), pkg: JSON.parse(await readFile('package.json', 'utf8')), env: process.env, archived: await readFile('scripts/revision.txt', 'utf8').catch(() => ''), notes: releaseNotes });
 await mkdir('dist/public', { recursive: true });
 const candidates = new Set();
 async function scan(directory) {
@@ -21,24 +34,33 @@ await writeFile('dist/public/components.css', compiler.build([...candidates]));
 // Keep the markdown parser and sanitizer in a separate module while preserving
 // synchronous rendering and keeping their code out of app.js.
 const markdownVendor = { name: 'markdown-vendor', setup(build) {
-  build.onResolve({ filter: /^(marked|dompurify)$/ }, () => ({ path: '/markdown-vendor.js', external: true }));
+  build.onResolve({ filter: /^(marked|dompurify|\.\/markdown-vendor\.js)$/ }, () => ({ path: '/markdown-vendor.js', external: true }));
 } };
 await build({ entryPoints: ['dashboard/public/markdown-vendor.js'], bundle: true, format: 'esm', minify: true, legalComments: 'external', outfile: 'dist/public/markdown-vendor.js' });
-await build({ entryPoints: ['dashboard/public/app.js'], bundle: true, jsx: 'automatic', format: 'esm', minify: true, legalComments: 'external', outfile: 'dist/public/app.js', external: ['/dashboard.js', '/speech-request.js', '/startup-request.js', '/agent-administration.js'], plugins: [markdownVendor] });
+// Keep the workspace protocol SDK out of the chat bootstrap bundle.
+await build({ entryPoints: ['dashboard/client.js'], bundle: true, format: 'esm', minify: true, outfile: 'dist/public/workspace-sdk.js' });
+const workspaceSdk = { name: 'workspace-sdk', setup(build) {
+  build.onResolve({ filter: /^@hayate-agent\/sdk$/ }, () => ({ path: '/workspace-sdk.js', external: true }));
+} };
+await build({ entryPoints: ['dashboard/public/app.js'], bundle: true, jsx: 'automatic', format: 'esm', minify: true, legalComments: 'external', outfile: 'dist/public/app.js', external: ['/devices.js', '/dashboard.js', '/speech-request.js', '/startup-request.js', '/agent-administration.js', '/update-center.js'], define: { __WEBUI_BUILD_INFO__: JSON.stringify(info) }, plugins: [markdownVendor, workspaceSdk] });
+await build({ entryPoints: ['dashboard/public/devices.js'], bundle: true, format: 'esm', minify: true, outfile: 'dist/public/devices.js' });
 await build({ entryPoints: ['dashboard/public/dashboard-entry.js'], bundle: true, jsx: 'automatic', format: 'esm', minify: true, outfile: 'dist/public/dashboard.js' });
 // The agent-app frame (docs/AGENT-APPS.md): its own bundle (React, recharts, lucide, sucrase, shadcn) loaded only inside the sandboxed iframe.
 await mkdir('dist/public/app-sandbox', { recursive: true });
 await build({ entryPoints: ['dashboard/public/app-sandbox/frame.jsx'], bundle: true, jsx: 'automatic', format: 'iife', minify: true, outfile: 'dist/public/app-sandbox/frame.js', define: { 'process.env.NODE_ENV': '"production"' }, logLevel: 'error' });
 await copyFile('node_modules/@tailwindcss/browser/dist/index.global.js', 'dist/public/app-sandbox/tailwind.js');
 await copyFile('dashboard/public/app-sandbox.html', 'dist/public/app-sandbox.html');
+await copyFile('dashboard/public/mermaid.html', 'dist/public/mermaid.html');
+await copyFile('node_modules/mermaid/dist/mermaid.min.js', 'dist/public/app-sandbox/mermaid.min.js');
+await copyFile('dashboard/public/mermaid-frame.js', 'dist/public/app-sandbox/mermaid-frame.js');
 await copyFile('dashboard/public/index.html', 'dist/public/index.html');
 await copyFile('dashboard/public/agent-administration.js', 'dist/public/agent-administration.js');
 await copyFile('dashboard/public/speech-request.js', 'dist/public/speech-request.js');
+await build({ entryPoints: ['dashboard/public/update-center.js'], bundle: true, format: 'esm', minify: true, outfile: 'dist/public/update-center.js' });
 await build({ entryPoints: ['dashboard/public/startup-request.js'], bundle: true, format: 'esm', minify: true, outfile: 'dist/public/startup-request.js' });
 for (const icon of ['favicon.svg', 'favicon.ico', 'apple-touch-icon.png', 'icon-192.png', 'icon-512.png', 'icon-maskable-192.png', 'icon-maskable-512.png', 'manifest.webmanifest', 'sw.js']) await copyFile('dashboard/public/' + icon, 'dist/public/' + icon);
-// The running version is read back from the served bundle, never from a manifest:
-// `<package version>+<short revision>`, identical for full/shallow/git-less builds.
-await writeFile('dist/public/build-info.json', JSON.stringify(webuiVersion({ git: (...args) => execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 }).trim(), pkg: JSON.parse(await readFile('package.json', 'utf8')), env: process.env, archived: await readFile('scripts/revision.txt', 'utf8').catch(() => '') })) + '\n');
+// The same identity is advertised independently for update polling.
+await writeFile('dist/public/build-info.json', JSON.stringify(info) + '\n');
 // Legacy hand-written CSS lives in its own cascade layer BELOW Tailwind utilities. Unlayered rules
 // always beat layered ones, which silently disabled every shadcn utility class on elements the
 // legacy sheets also style (measured: radius/border/height stayed legacy). The order statement is

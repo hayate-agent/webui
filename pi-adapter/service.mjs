@@ -13,7 +13,7 @@ import { NativeHistoryReader } from './native-history-reader.mjs';
 import { readWork, joinTurn } from './work-list.mjs';
 import { createToolRun, stepFromRecords } from './tool-run.mjs';
 import { choices as modelChoices, currentChoice, checkChoice } from './model-choice.mjs';
-import { historyPage, historyOutline, historyAround, fitMessage, imageChunk, imageSummaries, quiet } from './history-page.mjs';
+import { historyPage, historyOutline, historyAround, jsonPrefix, textChunk, imageChunk, imageSummaries, quiet } from './history-page.mjs';
 import { createEventLog, createPiEventNormalizer } from './event-log.mjs';
 import { createPiReactions } from './reactions.mjs';
 import { createModelPreviews } from './model-preview.mjs';
@@ -115,7 +115,7 @@ export async function createPiService({ directory, roots, port = 0, executable =
       if (typeof name === 'string') names.set(sessionId, name.slice(0, 300));
     }
     toolRun.note(sessionId, event);
-    if (event.type === 'message_update' && event.assistantMessageEvent?.type === 'text_delta') liveTexts.set(sessionId, ((liveTexts.get(sessionId) ?? '') + event.assistantMessageEvent.delta).slice(-100000));
+    if (event.type === 'message_update' && event.assistantMessageEvent?.type === 'text_delta') liveTexts.set(sessionId, ((liveTexts.get(sessionId) ?? '') + event.assistantMessageEvent.delta).slice(0, 100000));
     if (event.type === 'message_update' && event.assistantMessageEvent?.type === 'thinking_delta') liveThinking.set(sessionId, ((liveThinking.get(sessionId) ?? '') + event.assistantMessageEvent.delta).slice(-12000));
     if (event.type === 'tool_execution_start') {
       const tools = liveTools.get(sessionId) ?? new Map();
@@ -163,7 +163,7 @@ export async function createPiService({ directory, roots, port = 0, executable =
   owners.events.on('change', () => broadcast({ type: 'sessions', sessions: list() }));
   log.subscribe(envelope => broadcast({ type: 'stream', envelope }));
   owners.events.on('event', value => { recordEvent(value); broadcast(value); });
-  const liveState = id => ({ liveText: (liveTexts.get(id) ?? '').slice(-12000), liveThinking: (liveThinking.get(id) ?? '').slice(-12000), liveTools: [...(liveTools.get(id)?.values() ?? [])].slice(-12).map(tool => ({ ...tool, arguments: JSON.stringify(tool.arguments ?? {}).slice(0, 2000) })) });
+  const liveState = id => ({ liveText: liveTexts.get(id) ?? '', liveThinking: (liveThinking.get(id) ?? '').slice(-12000), liveTools: [...(liveTools.get(id)?.values() ?? [])].slice(-12).map(tool => ({ ...tool, arguments: JSON.stringify(tool.arguments ?? {}).slice(0, 2000) })) });
   // Bounded latest/older page. The stream position and live state are captured
   // together BEFORE the snapshot: every later event is then delivered on top of
   // the page. Entries already in the page merge idempotently by id; nothing that
@@ -284,8 +284,19 @@ export async function createPiService({ directory, roots, port = 0, executable =
       const { model, thinkingLevel } = currentState;
       page.usage = { ...page.usage, provider: model?.provider, model: model?.id, thinkingLevel };
     }
-    const liveFields = page.readOnly ? { liveText: '', liveThinking: '', liveTools: [] } : live;
-    return { ...page, ...(Array.isArray(page.messages) ? { messages: quiet(page.messages).map(message => reactions.overlay(id, message)) } : {}), ...(await withContext(id, nativeOwner, page, before)), ...liveFields, stream };
+    const liveFields = page.readOnly || before ? { liveText: '', liveThinking: '', liveTools: [] } : live;
+    const response = { ...page, ...(Array.isArray(page.messages) ? { messages: quiet(page.messages).map(message => reactions.overlay(id, message)) } : {}), ...(await withContext(id, nativeOwner, page, before)), ...liveFields, stream };
+    // Reserve room for the relay envelope. Page older rows out before shortening a live preview.
+    if (response.liveText && Buffer.byteLength(JSON.stringify(response)) > 225000) {
+      let available = 225000 - Buffer.byteLength(JSON.stringify({ ...response, liveText: '' }));
+      const needed = Buffer.byteLength(JSON.stringify(response.liveText));
+      while (available < needed && response.messages?.length > 1) {
+        available += Buffer.byteLength(JSON.stringify(response.messages.shift()));
+        response.before = response.messages[0].id; response.historyTruncated = true;
+      }
+      if (available < needed) response.liveText = jsonPrefix(response.liveText, available);
+    }
+    return response;
   }
   // Emoji reactions (`reactions-v1`): annotations live in this gateway; a non-acknowledging one is delivered as the operator's reply, after the current
   // turn when the chat is busy (`followUp`), so it never interrupts work.
@@ -329,7 +340,7 @@ export async function createPiService({ directory, roots, port = 0, executable =
           // page reload is correct, a partial delta would silently skip history.
           if (!fresh || fresh.length > 8) log.append(id, 'history.reset', { reason: 'gap' });
           else for (const message of fresh) {
-            try { log.append(id, 'entry.appended', { message: fitMessage(message) }); }
+            try { log.append(id, 'entry.appended', { message }); }
             catch { log.append(id, 'history.reset', { reason: 'oversized' }); break; }
           }
           state.last = newest;
@@ -565,8 +576,8 @@ export async function createPiService({ directory, roots, port = 0, executable =
         }
         return json(200, result);
       }
-      if (req.method === 'GET' && action === 'image') {
-        // Bounded lazy read of one image block. Source of truth stays the session entries.
+      if (req.method === 'GET' && (action === 'image' || action === 'around' && url.searchParams.has('textOffset'))) {
+        // Bounded lazy read of one image or message continuation. Source of truth stays the session entries.
         try {
           // Never snapshot a live worker/owner for an image: that moves the whole session over its
           // bounded RPC pipe. Read the persisted session file read-only instead.
@@ -576,6 +587,7 @@ export async function createPiService({ directory, roots, port = 0, executable =
           const entries = saved ? (await catalog.snapshot(saved)).entries : owner ? (await nativeHistory.entry(id, owner.cwd, url.searchParams.get('message') ?? ''))?.entries ?? null : null;
           if (!entries) return json(404, { error: 'Session history unavailable' });
           res.setHeader('Cache-Control', 'private, no-store');
+          if (action === 'around') return json(200, textChunk(entries, url.searchParams.get('message'), Number(url.searchParams.get('textOffset'))));
           return json(200, imageChunk(entries, url.searchParams.get('message') ?? '', Number(url.searchParams.get('index') ?? 0), Number(url.searchParams.get('offset') ?? 0)));
         } catch (error) { return json(error.status ?? 500, { error: error.status ? error.message : 'Image unavailable' }); }
       }
@@ -653,7 +665,7 @@ export async function createPiService({ directory, roots, port = 0, executable =
         // (tool-run.mjs keys them by session id); the text is bounded there and shown as text by the browser.
         const callId = url.searchParams.get('call') ?? '';
         let step = toolRun.step(id, callId);
-        if (!step && callId) {
+        if (callId && (!step || /^(write_plan_doc|write):/.test(step.label))) {
           // Not in the live turn (an earlier turn, a restarted gateway, a saved session): the session file holds every call and its result.
           const owner = worker ?? owners.list().find(item => item.id === id);
           const diskId = id.startsWith('disk_') ? id : !owner && previousBoot.has(id) ? await findSaved(id) : undefined;
@@ -662,6 +674,12 @@ export async function createPiService({ directory, roots, port = 0, executable =
           const record = native && cwd ? await nativeHistory.toolStep(native, cwd, callId).catch(() => undefined) : undefined;
           const read = stepFromRecords(record);
           if (read) step = { ...read, id: callId };
+          const args = record?.call?.arguments;
+          if (record?.result && !record.result.isError && ['write_plan_doc', 'write'].includes(record.call?.name)
+              && typeof args?.path === 'string' && args.path.length <= 512 && /\.md$/i.test(args.path)
+              && typeof args.content === 'string' && Buffer.byteLength(JSON.stringify(args.content)) <= 90000) {
+            step.document = { path: args.path, text: args.content };
+          }
         }
         if (!step) return json(404, { error: 'Step not found' });
         res.setHeader('Cache-Control', 'private, no-store');

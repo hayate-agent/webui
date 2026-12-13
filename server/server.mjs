@@ -19,9 +19,10 @@ function isNativeReturn(location) {
 
 /** Standalone presentation process. All projects, work and credentials remain on
  * the configured agent API. No Core imports, secret vault or agent runtime. */
-export async function createDashboard({ origin, upstream, piUpstream, host = '127.0.0.1', port, tls, upstreamServername, upstreamOrigin, ca, assets = assetRoot, mode = 'combined', speech = speechFromEnvironment(), workItems }) {
+export async function createDashboard({ origin, upstream, desktop, piUpstream, host = '127.0.0.1', port, tls, upstreamServername, upstreamOrigin, ca, assets = assetRoot, mode = 'combined', speech = speechFromEnvironment(), workItems }) {
   if (!['combined', 'api-only'].includes(mode)) throw Error('HAYATE_WEBUI_MODE must be combined or api-only');
   const publicURL = canonical(origin), backend = canonical(upstream);
+  if (desktop && (host !== '127.0.0.1' || backend.hostname !== host || publicURL.hostname !== host || piUpstream || !desktop.front || !desktop.back)) throw Error('Private desktop requires loopback');
   const apiOrigin = canonical(upstreamOrigin ?? upstream);
   const piBackend = piUpstream ? canonical(piUpstream) : undefined;
   // Local PI control is deliberately unavailable on network-facing dashboards
@@ -72,6 +73,7 @@ export async function createDashboard({ origin, upstream, piUpstream, host = '12
   const sockets = new Set(), requests = new Set(); let closing = false;
   const handle = async (req, res) => {
     const refuse = responseDefaults(res);
+    if (desktop && req.headers['x-hayate-desktop'] !== desktop.front) return refuse(403);
     if (closing) return refuse(503);
     if (req.headers.host !== publicURL.host) return refuse(403);
     const url = new URL(req.url, publicURL);
@@ -122,6 +124,7 @@ export async function createDashboard({ origin, upstream, piUpstream, host = '12
       const target = isPi ? piBackend : backend;
       const targetOrigin = isPi ? piBackend : apiOrigin;
       const headers = { host: targetOrigin.host };
+      if (desktop) headers['x-hayate-desktop'] = desktop.back;
       for (const name of ['content-type', 'content-length', 'cookie', 'origin', 'x-hayate-webui', 'sec-fetch-site', 'last-event-id', 'if-none-match']) if (req.headers[name]) headers[name] = req.headers[name];
       if ((machine || device) && req.headers.authorization) headers.authorization = req.headers.authorization;
       if (device) {
@@ -178,6 +181,7 @@ export async function createDashboard({ origin, upstream, piUpstream, host = '12
   server.requestTimeout = 15000; server.headersTimeout = 10000;
   let upgrades = 0;
   server.on('upgrade', (req, socket, head) => {
+    if (desktop && req.headers['x-hayate-desktop'] !== desktop.front) return socket.destroy();
     const device = req.url === '/api/browser/v1/socket';
     if (req.url === '/api/workspace/live' || device) {
       const protocol = device ? 'hayate.browser.v1' : 'hayate.workspace.v1';
@@ -191,6 +195,7 @@ export async function createDashboard({ origin, upstream, piUpstream, host = '12
       if (closing || upgrades >= 32 || req.method !== 'GET' || req.headers.host !== publicURL.host || !allowed) { socket.destroy(); return; }
       upgrades++;
       const browserHeaders = { host: apiOrigin.host, connection: 'Upgrade', upgrade: 'websocket' };
+      if (desktop) browserHeaders['x-hayate-desktop'] = desktop.back;
       if (device) { if (req.headers.origin) browserHeaders.origin = req.headers.origin; }
       else { browserHeaders.origin = apiOrigin.origin; browserHeaders.cookie = req.headers.cookie ?? ''; }
       for (const name of ['sec-websocket-key', 'sec-websocket-version', 'sec-websocket-protocol']) browserHeaders[name] = req.headers[name];

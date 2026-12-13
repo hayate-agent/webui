@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
+import { createClient } from '../dashboard/client.js';
 import { readFile } from 'node:fs/promises';
 
 // Clock models server idle expiry as well as browser time. No real requests,
@@ -13,8 +14,8 @@ async function fixture({ renew = async () => {} } = {}) {
     createElement: () => ({}), querySelector: () => ({ append: (...nodes) => nodes.forEach(node => elements.set(node.id, node)) }),
     addEventListener: (type, listener) => listeners.set(type, listener) };
   const source = (await readFile(new URL('../dashboard/public/auth-client.js', import.meta.url), 'utf8'))
-    .replaceAll('export async function', 'async function').replaceAll('export function', 'function');
-  const context = vm.createContext({ document, sessionStorage: {}, location: { reload: () => { reloads++; } }, Date: { now: () => now },
+    .replace("import { createClient } from '../client.js';", '').replaceAll('export async function', 'async function').replaceAll('export function', 'function');
+  const context = vm.createContext({ createClient, document, sessionStorage: {}, location: { reload: () => { reloads++; } }, Date: { now: () => now },
     setTimeout: (callback, delay) => { const id = ++timerId; timers.set(id, { callback, at: now + delay }); return id; },
     clearTimeout: id => timers.delete(id),
     fetch: async url => {

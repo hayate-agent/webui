@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { historyPage, projectMessage, quiet } from '../pi-adapter/history-page.mjs';
+import { historyPage, historyAround, projectMessage, quiet, textChunk } from '../pi-adapter/history-page.mjs';
 test('the chat holds only what a person reads: tool calls are not part of an answer, an answer that only called tools is not shown', () => {
  const call = { type: 'toolCall', id: 't', name: 'bash', arguments: { command: 'ls -la' } };
  const entries = [
@@ -32,11 +32,36 @@ test('native history pages stay bounded and cover10Kmessages without overlap', (
  assert.equal(ids.size, 10000); assert.ok(pages > 100);
  assert.throws(() => historyPage(entries, '9999', 'missing'), /cursor changed/);
 });
+test('long answers, successful Markdown writes and Unicode continuation survive paging and jumps', () => {
+ const text = 'Start' + '語🙂\n'.repeat(31000) + 'End';
+ const messages = [
+  { role: 'assistant', content: ['ok', 'failed'].map(id => ({ type: 'toolCall', id, name: 'write_plan_doc', arguments: { path: id + '.md', content: 'private draft' } })) },
+  { role: 'toolResult', toolCallId: 'ok', isError: false }, { role: 'toolResult', toolCallId: 'failed', isError: true },
+  { role: 'assistant', content: text }
+ ];
+ const entries = messages.map((message, id) => ({ id: String(id), parentId: String(id - 1), type: 'message', message }));
+ const [answer] = historyPage(entries, '3').messages;
+ assert.deepEqual(answer.documents, [{ callId: 'ok', path: 'ok.md' }]);
+ assert.deepEqual(historyAround(entries, '3', '3').messages[0], answer);
+ assert.equal(answer.textLength, text.length);
+ let result = answer.text;
+ assert.ok(result.startsWith('Start'));
+ while (result.length < text.length) {
+  const part = textChunk(entries, '3', result.length);
+  assert.ok(part.chunk && Buffer.byteLength(JSON.stringify(part)) < 101000);
+  result += part.chunk;
+ }
+ assert.equal(result, text);
+ assert.throws(() => textChunk(entries, '1', 0), /not found/);
+ assert.throws(() => textChunk(entries, '3', -1), /offset/);
+});
+
 test('large message and tool arguments are capped before owner socket serialization', () => {
  const entries = [{ id: 'one', type: 'message', message: { role: 'assistant', content: [{ type: 'text', text: 'x'.repeat(1000000) }, { type: 'toolCall', id: 'tool', name: 'read', arguments: { output: 'y'.repeat(1000000) } }] } }];
  const page = historyPage(entries, 'one');
- assert.equal(page.messages[0].text.length, 12000);
- assert.ok(Buffer.byteLength(JSON.stringify(page)) < 16000);
+ assert.ok(page.messages[0].text.length > 99000);
+ assert.equal(page.messages[0].truncated, true);
+ assert.ok(Buffer.byteLength(JSON.stringify(page.messages[0])) <= 100000);
 });
 
 test('pages carry timestamps and image metadata without image bytes', () => {

@@ -58,7 +58,13 @@ export function createEventLog({ maxEventsPerSession = 512, maxBytesPerSession =
    if (seq === current) return { epoch: sessionEpoch, session, seq: current, events: [] };
    const first = entry.events[0]?.envelope.seq ?? current + 1;
    if (seq + 1 < first) return reset;
-   const events = entry.events.filter(item => item.envelope.seq > seq).slice(0, Math.max(1, Math.min(limit, 512))).map(item => item.envelope);
+   // Several individually valid long messages can overflow the relay read budget together.
+   const events = []; let bytes = 0;
+   for (const item of entry.events) {
+    if (item.envelope.seq <= seq) continue;
+    if (bytes + item.size > 210000 || events.length >= Math.max(1, Math.min(limit, 512))) break;
+    events.push(item.envelope); bytes += item.size;
+   }
    return { epoch: sessionEpoch, session, seq: current, events, more: events.at(-1).seq < current };
   },
   subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },

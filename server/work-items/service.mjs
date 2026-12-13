@@ -90,8 +90,31 @@ export function createWorkItemsService({ storage, instanceId, label = 'WebUI', n
       ] : project ? [
         action('webui.get_project_acl', 'Read who may read, write, assign or manage this project (no ACL: every connected agent may do everything)', s.obj({})),
         action('webui.set_project_acl', 'Replace the project ACL; principals: operator, agents (every connected agent), agent:<id>. An empty list restores the default.', aclSchema),
+      ] : principal.kind === 'agent' ? [
+        action('webui.sync_progress', 'Bind a session progress record to one self-owned task without creating a second assignment chat.', s.obj({
+          key: { type: 'string', pattern: '^[a-f0-9]{64}$' }, title: s.str, description: s.long,
+          revision: { type: 'integer', minimum: 1 },
+        }, ['key', 'title', 'description', 'revision'])),
       ] : [] }),
       async invoke_provider_action({ task, project, action: id, arguments: args }) {
+        if (id === 'webui.sync_progress') return tx(() => {
+          const owner = agentKey(principal), key = hash(`${owner}:${args.key}`);
+          const binding = get('progress', key);
+          const prior = binding && find(get('task', binding.taskId), 'Task');
+          if (prior && prior.author !== owner) fail('forbidden', 'Different task owner');
+          const projectId = prior ? projectOf(prior) : DEFAULT_PROJECT.id;
+          require(principal, projectId, 'read'); require(principal, projectId, 'write');
+          if (prior && !prior.assignees.includes(owner)) fail('forbidden', 'Task reassigned');
+          if (prior && (prior.completed || binding.revision >= args.revision)) return { task: visible(prior) };
+          if (!prior) require(principal, projectId, 'assign');
+          const row = { ...(prior ?? { id: randomUUID(), project: null, author: owner, assignees: [owner], createdAt: stamp(), comments: [], due: null }),
+            title: args.title, description: args.description, updatedAt: stamp() };
+          const next = status(row, 'in_progress');
+          put('task', next.id, next);
+          put('progress', key, { taskId: next.id, revision: args.revision });
+          // This session already owns the work. An assignment event would fork it.
+          return { task: visible(next) };
+        });
         if (id === 'webui.get_project_acl') return { result: getAcl(principal, project) };
         if (id === 'webui.set_project_acl') return { result: setAcl(principal, project, args.entries) };
         if (id === 'internal.list_comments') { const t = find(get('task', task), 'Task'); require(principal, projectOf(t), 'read'); return { result: t.comments }; }

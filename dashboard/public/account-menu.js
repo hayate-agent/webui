@@ -1,5 +1,6 @@
 // Profile button with a sub-menu (Account settings, Sign out), shown at the right of the page header.
 // Replaces the two buttons that used to sit at the foot of the sidebar.
+const devices = async () => (await import('/devices.js')).devices();
 import { openActionMenu } from './ui/menu.jsx';
 import { iconButtonClass } from './ui/button-class.js';
 import { accountSettings, signOut, hasAccount } from './auth-client.js';
@@ -18,6 +19,6 @@ export function createAccountMenu(notice) {
   const button = document.createElement('button'); button.type = 'button'; button.id = 'account-menu';
   button.className = iconButtonClass; button.title = 'Account'; button.setAttribute('aria-label', 'Account'); button.setAttribute('aria-haspopup', 'menu');
   button.append(icon());
-  button.onclick = () => openActionMenu(button, [['Account settings', accountSettings], ['Sign out', signOut]], error => notice(error.message), undefined, 'end');
+  button.onclick = () => openActionMenu(button, [['Account settings', accountSettings], ['Connected devices', devices], ['Sign out', signOut]], error => notice(error.message), undefined, 'end');
   return button;
 }

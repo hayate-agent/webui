@@ -149,10 +149,11 @@ export function renderChatMessage(message, expanded, markdown, actions = []) {
   const template = document.createElement('template');
   template.innerHTML = renderToStaticMarkup(<Message message={message} expanded={expanded} actions={actions} />);
   const row = template.content.firstElementChild;
-  row.querySelector('[data-markdown-slot]')?.replaceWith(markdown(message.text));
+  row.querySelector('[data-markdown-slot]')?.replaceWith(markdown(message.text, { documents: message.documents }));
   row.querySelector('[data-user-markdown-slot]')?.replaceWith(markdown(splitReply(message.text).body, { live: false }));
   const badge = renderMessageStatus(messageStatus(message));
   if (badge) row.append(badge);
+  if (message.truncated) row.append('Message exceeds the history preview limit.');
   return row;
 }
 // Live (not yet persisted) activity uses the very same markup as history.

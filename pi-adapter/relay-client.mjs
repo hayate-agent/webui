@@ -292,7 +292,9 @@ export async function startRelayClient({ stateFile, endpoint, adapterOrigin, Web
   }
   if (frame.capability === 'messages' && input.action === 'read' && /^[A-Za-z0-9_-]+$/.test(input.streamId)) {
     const result = await request(`/api/pi/sessions/${input.streamId}?view=remote${input.before ? '&before=' + encodeURIComponent(input.before) : ''}`);
-    return { ...result, id: input.streamId, title: 'PI conversation', activity: result.busy || result.liveText ? { text: result.liveText, thinking: result.liveThinking, executions: result.liveTools, tools: {} } : null };
+    // Do not transmit a long live answer twice in the same bounded relay frame.
+    const { liveText, liveThinking, liveTools, ...page } = result;
+    return { ...page, id: input.streamId, title: 'PI conversation', activity: result.busy || liveText ? { text: liveText, thinking: liveThinking, executions: liveTools, tools: {} } : null };
   }
   if (frame.capability === 'messages' && input.action === 'outline' && /^[A-Za-z0-9_-]+$/.test(input.streamId)) return request(`/api/pi/sessions/${input.streamId}/outline`);
   if (frame.capability === 'messages' && input.action === 'work' && /^[A-Za-z0-9_-]+$/.test(input.streamId)) return request(`/api/pi/sessions/${input.streamId}/work`);
@@ -310,7 +312,8 @@ export async function startRelayClient({ stateFile, endpoint, adapterOrigin, Web
     return request(`/api/pi/sessions/${input.streamId}/react`, { messageId: input.messageId, emoji: input.emoji, ...(input.remove === true ? { remove: true } : {}) });
   }
   if (frame.capability === 'messages' && input.action === 'around' && /^[A-Za-z0-9_-]+$/.test(input.streamId) && typeof input.messageId === 'string' && input.messageId.length <= 128) {
-    const result = await request(`/api/pi/sessions/${input.streamId}/around?message=${encodeURIComponent(input.messageId)}`);
+    if (input.textOffset !== undefined && (!Number.isSafeInteger(input.textOffset) || input.textOffset < 0)) throw Error('Invalid text offset');
+    const result = await request(`/api/pi/sessions/${input.streamId}/around?message=${encodeURIComponent(input.messageId)}${input.textOffset === undefined ? '' : '&textOffset=' + input.textOffset}`);
     return { ...result, id: input.streamId };
   }
   if (frame.capability === 'messages' && input.action === 'changes' && /^[A-Za-z0-9_-]+$/.test(input.streamId) && Number.isSafeInteger(input.since) && input.since >= 0) {

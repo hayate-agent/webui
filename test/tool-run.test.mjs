@@ -94,7 +94,11 @@ test('the work route of a live PI session lists the tool calls of its turn befor
   const row = (n, message) => JSON.stringify({ type: 'message', id: 'e' + n, parentId: n > 1 ? 'e' + (n - 1) : null, timestamp: '2026-11-17T00:00:0' + n + 'Z', message });
   await writeFile(path.join(folder, `2026-11-17T00-00-00-000Z_${nativeId}.jsonl`), [JSON.stringify({ type: 'session', version: 3, id: nativeId, cwd: await realpath(root), timestamp: '2026-11-17T00:00:00Z' }),
     row(1, { role: 'assistant', content: [{ type: 'toolCall', id: 'old1', name: 'bash', arguments: { command: 'git status' } }] }),
-    row(2, { role: 'toolResult', toolCallId: 'old1', toolName: 'bash', isError: false, content: [{ type: 'text', text: 'clean tree' }] })].join('\n'));
+    row(2, { role: 'toolResult', toolCallId: 'old1', toolName: 'bash', isError: false, content: [{ type: 'text', text: 'clean tree' }] }),
+    row(3, { role: 'assistant', content: [{ type: 'toolCall', id: 'doc', name: 'write_plan_doc', arguments: { path: '.plans/test.md', content: '# Plan' + 'x'.repeat(8000) } }] }),
+    row(4, { role: 'toolResult', toolCallId: 'doc', isError: false, content: [] })].join('\n'));
+  const written = await (await fetch(`${origin}/api/pi/sessions/${created.id}/step?call=doc`, { headers: { origin } })).json();
+  assert.deepEqual(written.document, { path: '.plans/test.md', text: '# Plan' + 'x'.repeat(8000) });
   fake.emit('event', { type: 'agent_start' });
   assert.equal(toolRunHas(await work()), false, 'the new turn starts with no calls of its own');
   const old = await (await fetch(`${origin}/api/pi/sessions/${created.id}/step?call=old1`, { headers: { origin } })).json();
@@ -104,10 +108,13 @@ test('the work route of a live PI session lists the tool calls of its turn befor
   const savedId = '019f0000-bbbb-7ccc-8ddd-0000000000b2';
   await writeFile(path.join(folder, `2026-11-16T00-00-00-000Z_${savedId}.jsonl`), [JSON.stringify({ type: 'session', version: 3, id: savedId, cwd: await realpath(root), timestamp: '2026-11-16T00:00:00Z' }),
     row(1, { role: 'assistant', content: [{ type: 'toolCall', id: 'old1', name: 'bash', arguments: { command: 'git status' } }] }),
-    row(2, { role: 'toolResult', toolCallId: 'old1', toolName: 'bash', isError: false, content: [{ type: 'text', text: 'saved tree' }] })].join('\n'));
+    row(2, { role: 'toolResult', toolCallId: 'old1', toolName: 'bash', isError: false, content: [{ type: 'text', text: 'saved tree' }] }),
+    row(3, { role: 'assistant', content: 'a'.repeat(110000) + 'End' })].join('\n'));
   const listed = await (await fetch(origin + '/api/pi/sessions', { headers: { origin } })).json();
   const saved = (listed.sessions ?? listed).find(item => item.owner === 'disk' && item.nativeId === savedId);
   assert.ok(saved, 'the session file is listed as a saved session');
+  const part = await (await fetch(`${origin}/api/pi/sessions/${saved.id}/around?message=e3&textOffset=110000`, { headers: { origin } })).json();
+  assert.deepEqual(part, { messageId: 'e3', offset: 110000, chunk: 'End', done: true });
   assert.equal((await (await fetch(`${origin}/api/pi/sessions/${saved.id}/step?call=old1`, { headers: { origin } })).json()).output, 'saved tree', 'a saved session answers from ITS file');
 });
 

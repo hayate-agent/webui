@@ -1,4 +1,17 @@
 /* Shared PI/Hayate transcript presentation; palette stays in style.css. */
+.chat-diagram iframe { display:block; width:100%; border:0; border-radius:8px; }
+.chat-diagram summary { cursor:pointer; color:var(--muted); }
+.chat-diagram pre { overflow:auto; max-height:50vh; }
+button.chat-document-link { color:inherit; text-decoration:underline; overflow-wrap:anywhere; cursor:pointer; white-space:normal; }
+dialog.chat-document[open] { display:flex; flex-direction:column; gap:12px; width:min(960px,96vw); height:94dvh; padding:16px; margin:auto; }
+.chat-document header { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.chat-document strong { flex:1; overflow-wrap:anywhere; }
+.chat-document section,.chat-document textarea[aria-label=Markdown] { flex:1; min-height:0; overflow:auto; overflow-wrap:anywhere; }
+.chat-document textarea { width:100%; padding:10px; }
+.chat-document textarea[aria-label=Markdown] { font-family:monospace; }
+.chat-document [role=status] { color:var(--muted); font-size:.9em; }
+.chat-document [hidden] { display:none; }
+.chat-document::backdrop { background:rgb(0 0 0 / 55%); }
 body .workspace-content{padding-top:36px}
 body .workspace-content .body{font-size:15px;line-height:1.8;letter-spacing:.002em}
 body .workspace-content .body p{margin:0 0 16px}

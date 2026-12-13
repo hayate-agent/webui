@@ -11,21 +11,62 @@ export function imageSummaries(blocks) {
  const images = blocks.filter(block => block.type === 'image');
  return images.length ? images.slice(0, 4).map(block => ({ mimeType: String(block.mimeType ?? '').slice(0, 40), bytes: Math.max(0, Math.floor((block.data?.length ?? 0) * 3 / 4) - (/=*$/.exec(block.data ?? '')[0].length)) })) : undefined;
 }
-export function projectMessage(entry, budget = 100000) {
+// Link only successful writes on this branch, never read a path supplied in Markdown.
+function documentsFor(entry, byId) {
+ const results = new Set(), paths = new Set(), documents = [], seen = new Set();
+ for (let item = byId.get(entry.parentId); item && !seen.has(item.id); item = byId.get(item.parentId)) {
+  seen.add(item.id);
+  const m = item.message;
+  if (m?.role === 'user') break;
+  if (m?.role === 'toolResult' && !m.isError) results.add(m.toolCallId);
+  if (m?.role !== 'assistant') continue;
+  if (!Array.isArray(m.content)) break;
+  for (const block of m.content) {
+   const path = block.arguments?.path;
+   if (block.type !== 'toolCall' || !['write_plan_doc', 'write'].includes(block.name) || !results.has(block.id) || typeof block.id !== 'string' || block.id.length > 80 || typeof path !== 'string' || path.length > 512 || !/\.md$/i.test(path) || paths.has(path)) continue;
+   paths.add(path); documents.push({ path, callId: block.id });
+   if (documents.length === 8) return documents;
+  }
+  if (messageText(m).trim()) break;
+ }
+ return documents;
+}
+
+const messageText = source => typeof source.content === 'string' ? source.content : (Array.isArray(source.content) ? source.content : []).filter(block => block.type === 'text').map(block => block.text).join('\n');
+
+export function textChunk(entries, id, offset) {
+ const entry = entries.find(item => item.id === id && item.type === 'message');
+ if (!['user', 'assistant'].includes(entry?.message?.role)) throw Object.assign(Error('Message not found'), { status: 404 });
+ const text = messageText(entry.message);
+ if (!Number.isSafeInteger(offset) || offset < 0 || offset >= text.length) throw Object.assign(Error('Invalid offset'), { status: 400 });
+ const chunk = jsonPrefix(text.slice(offset), 100000);
+ return { messageId: id, offset, chunk, done: offset + chunk.length === text.length };
+}
+
+export function projectMessage(entry, budget = 100000, byId) {
  const source = entry.message, blocks = Array.isArray(source.content) ? source.content : [];
  // `timestamp` is when the entry was appended; `order` is when the message was created (a message typed while
  // the agent works is appended AFTER the running step, but belongs where it was typed).
  const message = { id: entry.id, role: source.role, timestamp: entry.timestamp ?? source.timestamp, ...(Number.isFinite(source.timestamp) ? { order: source.timestamp } : {}),
-  text: (typeof source.content === 'string' ? source.content : blocks.filter(block => block.type === 'text').map(block => block.text).join('\n')).slice(-12000),
+  text: messageText(source),
   ...(source.role === 'assistant' ? { thinking: blocks.filter(block => block.type === 'thinking').map(block => block.thinking ?? '').join('\n').slice(-12000) } : {}),
   ...(source.role === 'toolResult' ? { toolCallId: source.toolCallId, toolName: source.toolName, isError: source.isError === true, ...(Number.isFinite(source.durationMs) ? { durationMs: source.durationMs } : {}) } : {}),
   // A turn that ended in an error has no content: its error text is the message (PI's TUI shows it the same way).
   ...(source.role === 'assistant' && (source.stopReason === 'error' || source.stopReason === 'aborted') ? { error: String(source.errorMessage || (source.stopReason === 'aborted' ? 'Aborted' : 'Error')).slice(0, 2000), stopReason: source.stopReason } : {}),
   // Image bytes never travel in a page (bounded frames); the client shows what exists.
   ...(imageSummaries(blocks) ? { images: imageSummaries(blocks) } : {}) };
- while (Buffer.byteLength(JSON.stringify(message)) > budget && (message.text.length > 100 || message.thinking?.length > 100)) {
-  message.text = message.text.slice(-Math.max(100, Math.floor(message.text.length / 2)));
-  if (message.thinking) message.thinking = message.thinking.slice(-Math.max(100, Math.floor(message.thinking.length / 2)));
+ if (byId && source.role === 'assistant' && message.text.trim()) {
+  const documents = documentsFor(entry, byId);
+  if (documents.length) message.documents = documents;
+ }
+ if (Buffer.byteLength(JSON.stringify(message)) > budget) {
+  // Reasoning is a preview; never trade away answer text to keep it.
+  delete message.thinking;
+  if (Buffer.byteLength(JSON.stringify(message)) > budget) {
+   message.truncated = true;
+   message.textLength = message.text.length;
+   message.text = jsonPrefix(message.text, budget - Buffer.byteLength(JSON.stringify({ ...message, text: '' })));
+  }
  }
  return message;
 }
@@ -49,17 +90,18 @@ export function quiet(messages) {
   .map(message => message.toolCalls ? (({ toolCalls, ...rest }) => rest)(message) : message);
 }
 
-/** Shrinks an already projected message to fit one bounded stream frame. */
-export function fitMessage(message, budget = 48000) {
- const copy = { ...message };
- while (Buffer.byteLength(JSON.stringify(copy)) > budget && ((copy.text?.length ?? 0) > 100 || (copy.thinking?.length ?? 0) > 100 || copy.toolCalls?.length)) {
-  if (copy.text?.length > 100) copy.text = copy.text.slice(-Math.floor(copy.text.length / 2));
-  if (copy.thinking?.length > 100) copy.thinking = copy.thinking.slice(-Math.floor(copy.thinking.length / 2));
-  else if (copy.toolCalls?.length) copy.toolCalls = copy.toolCalls.slice(1);
-  copy.truncated = true;
+// Keep the longest complete Unicode prefix within a JSON wire budget (excluding quotes).
+export function jsonPrefix(text, bytes) {
+ let lo = 0, hi = Math.min(text.length, Math.max(0, bytes));
+ while (lo < hi) {
+  const mid = Math.ceil((lo + hi) / 2);
+  if (Buffer.byteLength(JSON.stringify(text.slice(0, mid))) - 2 <= bytes) lo = mid;
+  else hi = mid - 1;
  }
- return copy;
+ if (lo < text.length && /[\uD800-\uDBFF]/.test(text[lo - 1])) lo--;
+ return text.slice(0, lo);
 }
+
 /** Token and context figures like PI's TUI footer, derived only from the branch itself.
  * `tokens` is the last successful assistant turn's context size (what the next prompt
  * starts from); `totals` are session sums. Pure and bounded: one walk over the branch. */
@@ -116,7 +158,7 @@ export function historyPage(entries, leafId, before) {
   if (entry.message?.role === 'user') status.afterUser = true;
   if (!cursorFound) { if (entry.id === before) cursorFound = true; entry = byId.get(entry.parentId); continue; }
   if (visible(entry)) {
-   const message = projectMessage(entry);
+   const message = projectMessage(entry, 100000, byId);
    if (message.role === 'user') message.deliveryStatus = status.next ?? (status.active ? 'processing' : 'accepted');
    const size = Buffer.byteLength(JSON.stringify(message));
    if (messages.length >= 64 || bytes + size > 120000) { more = true; break; }
@@ -177,7 +219,7 @@ export function historyAround(entries, leafId, id, { before = 32, after = 31 } =
  if (at < 0) throw Object.assign(Error('Message not found'), { status: 404 });
  const picked = []; let bytes = 0;
  // The target first, then alternately older and newer neighbours until the count or the byte budget is used.
- const take = index => { const message = projectMessage(branch[index]); if (message.role === 'user') message.deliveryStatus = status.users.get(message.id); const size = Buffer.byteLength(JSON.stringify(message)); if (picked.length && (bytes + size > 120000 || picked.length >= before + after + 1)) return false; bytes += size; picked.push({ index, message }); return true; };
+ const take = index => { const message = projectMessage(branch[index], 100000, byId); if (message.role === 'user') message.deliveryStatus = status.users.get(message.id); const size = Buffer.byteLength(JSON.stringify(message)); if (picked.length && (bytes + size > 120000 || picked.length >= before + after + 1)) return false; bytes += size; picked.push({ index, message }); return true; };
  take(at);
  let lo = at - 1, hi = at + 1, okLo = true, okHi = true;
  while ((okLo && lo >= 0 && lo >= at - before) || (okHi && hi < branch.length && hi <= at + after)) {
