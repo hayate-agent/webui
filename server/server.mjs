@@ -1,35 +1,33 @@
 import { createServer as httpServer, request as httpRequest } from 'node:http';
 import { createServer as httpsServer, request as httpsRequest } from 'node:https';
-import { readFile, stat } from 'node:fs/promises';
-import { createGzip, gzipSync, brotliCompressSync, constants as zlib } from 'node:zlib';
-import { fileURLToPath } from 'node:url';
-import path from 'node:path';
+import { createGzip } from 'node:zlib';
 import { createSpeechService, speechFromEnvironment, SPEECH_PREFIX, boundedRequest } from './speech.mjs';
+import { createWorkItemsHttp, PREFIX as WORK_ITEMS_PREFIX, MACHINE_ROUTES as WORK_ITEMS_MACHINE } from './work-items/http.mjs';
+import { canonical, loopback, requireListenerTLS } from './listener.mjs';
+import { accepted, assetRoot, createWebAssets, isSandboxFetch, responseDefaults } from './web-assets.mjs';
 
-const assetRoot = fileURLToPath(new URL('../dist/public/', import.meta.url));
-const canonical = value => {
-  const url = new URL(value);
-  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.pathname !== '/' || url.search || url.hash) throw Error('Canonical origin required');
-  return url;
-};
-// Text on the wire is compressed: on a slow link a 100 KB history page or the 900 KB bundle is what
-// "switching chats takes forever" was made of. Static files are compressed once per file version.
-const compressible = type => /^(application\/json|text\/|application\/javascript|image\/svg\+xml|application\/manifest\+json)/.test(type ?? '');
-const accepted = req => { const header = String(req.headers['accept-encoding'] ?? ''); return /\bbr\b/.test(header) ? 'br' : /\bgzip\b/.test(header) ? 'gzip' : undefined; };
-const staticCache = new Map();
-const encoded = (key, bytes, encoding) => { const id = `${key}|${encoding}`; let hit = staticCache.get(id); if (!hit) { hit = encoding === 'br' ? brotliCompressSync(bytes, { params: { [zlib.BROTLI_PARAM_QUALITY]: 9 } }) : gzipSync(bytes, { level: 9 }); staticCache.set(id, hit); } return hit; };
-const loopback = host => ['127.0.0.1', '[::1]', 'localhost'].includes(host);
+// Identity checks the exact configured app redirect. The gateway additionally
+// requires a marked callback from that fixed upstream and a safe URI form.
+function isNativeReturn(location) {
+  if (location.length > 4096 || /[\s\u0000-\u001f\u007f]/.test(location)) return false;
+  let uri; try { uri = new URL(location); } catch { return false; }
+  if (uri.username || uri.password || uri.hash || !uri.searchParams.get('state')) return false;
+  if (uri.protocol === 'https:') return !!uri.hostname;
+  if (uri.protocol === 'http:') return loopback(uri.hostname) && uri.hostname !== 'localhost' && !!uri.port;
+  return /^[a-z][a-z0-9+-]*(\.[a-z0-9+-]+)+:$/.test(uri.protocol);
+}
 
 /** Standalone presentation process. All projects, work and credentials remain on
  * the configured agent API. No Core imports, secret vault or agent runtime. */
-export async function createDashboard({ origin, upstream, piUpstream, host = '127.0.0.1', port, tls, upstreamServername, upstreamOrigin, ca, assets = assetRoot, speech = speechFromEnvironment() }) {
+export async function createDashboard({ origin, upstream, piUpstream, host = '127.0.0.1', port, tls, upstreamServername, upstreamOrigin, ca, assets = assetRoot, mode = 'combined', speech = speechFromEnvironment(), workItems }) {
+  if (!['combined', 'api-only'].includes(mode)) throw Error('HAYATE_WEBUI_MODE must be combined or api-only');
   const publicURL = canonical(origin), backend = canonical(upstream);
   const apiOrigin = canonical(upstreamOrigin ?? upstream);
   const piBackend = piUpstream ? canonical(piUpstream) : undefined;
   // Local PI control is deliberately unavailable on network-facing dashboards
   // until a shared authorization boundary is implemented.
   if (piBackend && (!loopback(host) || !loopback(publicURL.hostname) || piBackend.protocol !== 'http:' || piBackend.hostname !== '127.0.0.1')) throw Error('PI adapter requires a loopback-only dashboard and adapter');
-  if (publicURL.protocol === 'https:' && !tls || publicURL.protocol === 'http:' && (!loopback(host) || !loopback(publicURL.hostname))) throw Error('Network dashboard requires TLS');
+  requireListenerTLS(publicURL, host, tls);
   if (backend.protocol !== 'https:' && !loopback(backend.hostname)) throw Error('Remote backend requires HTTPS');
   const speechService = createSpeechService(speech);
   const authorizeSpeech = async req => {
@@ -39,48 +37,49 @@ export async function createDashboard({ origin, upstream, piUpstream, host = '12
     const local = loopback(host) && loopback(publicURL.hostname);
     if (response.status !== 200 || status.authenticated !== true || (status.required !== true && !(local && status.required === false))) throw Object.assign(Error('Authentication required for speech input'), { status: 401 });
   };
+  // Central Work Items (server/work-items): answered here, in the WebUI backend. The operator is the signed-in WebUI
+  // session; the connected agents are that operator's roster on the agent API.
+  const workItemsHeaders = req => ({ host: apiOrigin.host, ...(req.headers.cookie ? { cookie: req.headers.cookie } : {}) });
+  const workItemsHttp = workItems && createWorkItemsHttp({ service: workItems.service, setup: workItems.setup, machineSync: workItems.machineSync, origin: publicURL.origin, operator: async req => {
+    await authorizeSpeech(req);
+    let agents;
+    try {
+      const response = await boundedRequest(new URL('/api/workspace/agents', backend), { ca, servername: upstreamServername ?? apiOrigin.hostname, timeout: 5000,
+        headers: workItemsHeaders(req), max: 1024 * 1024 });
+      if (response.status === 200) agents = JSON.parse(response.bytes.toString()).agents;
+    } catch { /* No authoritative roster. Do not disconnect existing agents. */ }
+    if (!Array.isArray(agents) || agents.some(agent => !agent || typeof agent.id !== 'string')) throw Object.assign(Error('Agent roster temporarily unavailable'), { status: 502 });
+    return agents;
+  }, connectAgent: async (req, agentId, input) => {
+    const result = await boundedRequest(new URL(`/api/workspace/agents/${encodeURIComponent(agentId)}/request`, backend), {
+      method: 'POST', ca, servername: upstreamServername ?? apiOrigin.hostname, timeout: 20000, max: 8192,
+      headers: { ...workItemsHeaders(req), origin: apiOrigin.origin, 'x-hayate-webui': '1', 'content-type': 'application/json' },
+      body: JSON.stringify({ capability: 'messages', input }),
+    });
+    if (result.status !== 200) throw Object.assign(Error('Automatic setup could not reach a compatible agent. Retry when it is online, or create a setup prompt.'), { status: result.status === 401 ? 401 : 502 });
+    return JSON.parse(result.bytes.toString());
+  } });
   const appName = async req => {
     if (!req.headers.cookie) return undefined;
     try {
       const response = await boundedRequest(new URL('/api/preferences', backend), { ca, servername: upstreamServername ?? apiOrigin.hostname, timeout: 3000,
         headers: { host: apiOrigin.host, cookie: req.headers.cookie }, max: 65536 });
       if (response.status !== 200) return undefined;
-      const title = JSON.parse(response.bytes.toString()).headerTitle;
-      return typeof title === 'string' && title.length <= 60 && !/[\u0000-\u001f\u007f]/.test(title) && title.trim() ? title.trim() : undefined;
+      return JSON.parse(response.bytes.toString()).headerTitle;
     } catch { return undefined; }
   };
+  const web = mode === 'combined' ? createWebAssets({ assets, appName }) : undefined;
   const sockets = new Set(), requests = new Set(); let closing = false;
   const handle = async (req, res) => {
-    res.setHeader('Cache-Control', 'no-store'); res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Referrer-Policy', 'no-referrer'); res.setHeader('X-Frame-Options', 'DENY');
-    res.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' blob:; frame-src 'self'; manifest-src 'self'; worker-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
-    // A typed, non-empty body: Chromium on Android treats an untyped `nosniff` answer to a page load as a file and shows
-    // "Download pending" instead of an error page.
-    const refuse = status => { res.writeHead(status, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end(`${status}\n`); };
+    const refuse = responseDefaults(res);
     if (closing) return refuse(503);
     if (req.headers.host !== publicURL.host) return refuse(403);
     const url = new URL(req.url, publicURL);
-    // Agent apps (see docs/AGENT-APPS.md). Answered BEFORE the same-origin checks below: a frame with an opaque origin sends `Sec-Fetch-Site: cross-site`
-    // for its own scripts, and these are fixed public files (GET only, no cookie is ever needed or read).
-    // Agent apps: a page and its scripts for a SANDBOXED iframe. The frame has an opaque origin (no `allow-same-origin`),
-    // so it can neither read this page nor use the operator's session; that, not the CSP below, is the isolation. Its CSP is wide on purpose:
-    // an app may use any library and the internet. Scripts of an opaque origin load as CORS requests, hence the open CORS header on the static files.
-    if (req.method === 'GET' && (url.pathname === '/app-sandbox.html' || url.pathname.startsWith('/app-sandbox/'))) {
-      const isPage = url.pathname === '/app-sandbox.html', name = isPage ? 'app-sandbox.html' : url.pathname.slice('/app-sandbox/'.length);
-      if (!isPage && !/^[A-Za-z0-9._-]{1,80}\.js$/.test(name)) return refuse(404);
-      try {
-        const full = isPage ? path.join(assets, name) : path.join(assets, 'app-sandbox', name);
-        const bytes = await readFile(full); const info = await stat(full);
-        if (isPage) {
-          res.removeHeader('X-Frame-Options');
-          res.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self' blob: 'unsafe-inline' 'unsafe-eval' https:; style-src 'self' 'unsafe-inline' https:; img-src 'self' data: blob: https:; font-src 'self' data: https:; media-src data: blob: https:; connect-src https: wss: data: blob:; worker-src blob:; frame-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'");
-        } else res.setHeader('Access-Control-Allow-Origin', '*');
-        const type = isPage ? 'text/html' : 'text/javascript'; const encoding = bytes.length > 1024 ? accepted(req) : undefined;
-        const headers = { 'Content-Type': `${type}; charset=utf-8`, Vary: 'Accept-Encoding' };
-        if (!encoding) { res.writeHead(200, headers); return res.end(bytes); }
-        res.writeHead(200, { ...headers, 'Content-Encoding': encoding }); return res.end(encoded(`${full}|${info.mtimeMs}|${info.size}`, bytes, encoding));
-      } catch { return refuse(404); }
-    }
+    // A listener readiness check, independent of optional backends and build artifacts.
+    if (!web && url.pathname === '/healthz' && ['GET', 'HEAD'].includes(req.method)) { res.writeHead(204); return res.end(); }
+    if (!web && !url.pathname.startsWith('/api/')) return refuse(404);
+    // Opaque sandbox frames request these fixed public scripts cross-site.
+    if (web && isSandboxFetch(req, url)) return web.sandbox(req, res, url, refuse);
     const device = ['/api/browser/v1/pairings/claim', '/api/browser/v1/tickets'].includes(url.pathname);
     const extensionOrigin = !req.headers.origin || /^(chrome-extension|moz-extension):\/\/[a-z0-9-]+$/i.test(req.headers.origin);
     if (device) {
@@ -99,12 +98,24 @@ export async function createDashboard({ origin, upstream, piUpstream, host = '12
       if (!oidcCallback && !shellLaunch && req.headers['sec-fetch-site'] && !['same-origin', 'none'].includes(req.headers['sec-fetch-site'])) return refuse(403);
     }
     if (url.pathname.startsWith('/api/')) {
-      if (!device && !['GET', 'HEAD', 'POST', 'DELETE'].includes(req.method)) return refuse(405);
-      const machine = req.method === 'POST' && ['/api/agent-link/v1/enroll', '/api/agent-link/v1/leave'].includes(url.pathname)
+      // PUT only for the operator settings of the Work Items due-task dispatch; everything else keeps the narrow method set.
+      const dueSettings = req.method === 'PUT' && url.pathname === '/api/workspace/work-items/due';
+      if (!device && !dueSettings && !['GET', 'HEAD', 'POST', 'DELETE'].includes(req.method)) return refuse(405);
+      const machine = req.method === 'POST' && ['/api/agent-link/v1/enroll', '/api/agent-link/v1/leave', ...(workItemsHttp ? WORK_ITEMS_MACHINE : [])].includes(url.pathname)
         && !req.headers.origin && !req.headers.cookie && !req.headers['sec-fetch-site'];
-      if (!['GET', 'HEAD'].includes(req.method) && !machine && !device && (req.headers.origin !== publicURL.origin || req.headers['x-hayate-webui'] !== '1')) return refuse(403);
+      // The exact cookie-free native JSON exchange requires the one-time PKCE
+      // grant instead of browser session authority. Do not relax other POSTs.
+      const nativeToken = req.method === 'POST' && req.url === '/api/auth/native/token'
+        && !req.headers.origin && !req.headers.cookie && !req.headers['sec-fetch-site']
+        && /^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] ?? '');
+      if (!['GET', 'HEAD'].includes(req.method) && !machine && !device && !nativeToken && (req.headers.origin !== publicURL.origin || req.headers['x-hayate-webui'] !== '1')) return refuse(403);
       if (url.pathname === SPEECH_PREFIX || url.pathname.startsWith(SPEECH_PREFIX + '/')) {
         await speechService.handle(req, res, url, () => authorizeSpeech(req)); return;
+      }
+      if (workItemsHttp && (url.pathname === WORK_ITEMS_PREFIX || url.pathname.startsWith(WORK_ITEMS_PREFIX + '/'))) {
+        // Agent tokens are only accepted on the machine routes; browser routes need the operator session.
+        if (WORK_ITEMS_MACHINE.includes(url.pathname) && !machine) return refuse(403);
+        await workItemsHttp(req, res, url); return;
       }
       const isPi = url.pathname.startsWith('/api/pi/');
       if (isPi && !piBackend) return refuse(404);
@@ -123,12 +134,16 @@ export async function createDashboard({ origin, upstream, piUpstream, host = '12
       const remote = request(new URL(url.pathname + url.search, target), { method: req.method, headers, agent: false, ca: isPi ? undefined : ca, servername: isPi ? undefined : upstreamServername ?? apiOrigin.hostname }, response => {
         if (response.headers['content-type']?.startsWith('text/event-stream')) remote.setTimeout(0);
         for (const name of ['content-type', 'cache-control', 'set-cookie', 'etag', 'vary', 'clear-site-data']) if (response.headers[name]) res.setHeader(name, response.headers[name]);
-        // Single sign-on redirects: only to the provider (absolute https) from the start endpoint, and
-        // only back into this WebUI (a path) from the callback. Every other redirect is dropped.
         const location = response.headers.location;
         const redirect = typeof location === 'string' && [301, 302, 303, 307, 308].includes(response.statusCode);
-        if (redirect && url.pathname === '/api/auth/oidc/start' && /^https:\/\//.test(location)) res.setHeader('location', location);
+        if (redirect && req.method === 'GET' && ['/api/auth/oidc/start', '/api/auth/native/start'].includes(url.pathname) && /^https:\/\//.test(location)) res.setHeader('location', location);
         if (redirect && url.pathname === '/api/auth/oidc/callback') {
+          if (response.headers['x-hayate-native-return'] === '1') {
+            response.resume();
+            if (response.statusCode !== 302 || !isNativeReturn(location)) return refuse(502);
+            res.writeHead(302, { location, 'x-hayate-native-return': '1', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' });
+            return res.end();
+          }
           // A redirect would keep the provider's cross-site chain (and be refused above). Continue with a
           // same-origin navigation from this page instead; only a same-site path is accepted.
           response.resume();
@@ -157,26 +172,7 @@ export async function createDashboard({ origin, upstream, piUpstream, host = '12
       res.once('close', () => remote.destroy()); req.once('aborted', () => remote.destroy());
       req.pipe(remote); return;
     }
-    if (req.method !== 'GET') return refuse(405);
-    const file = { '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/markdown-vendor.js': ['markdown-vendor.js', 'text/javascript'], '/dashboard.js': ['dashboard.js', 'text/javascript'], '/speech-request.js': ['speech-request.js', 'text/javascript'], '/startup-request.js': ['startup-request.js', 'text/javascript'], '/style.css': ['style.css', 'text/css'], '/themes.css': ['themes.css', 'text/css'], '/workspace-polish.css': ['workspace-polish.css', 'text/css'], '/chat-output.css': ['chat-output.css', 'text/css'], '/components.css': ['components.css', 'text/css'], '/chat-surface.css': ['chat-surface.css', 'text/css'], '/mobile.css': ['mobile.css', 'text/css'], '/build-info.json': ['build-info.json', 'application/json'], '/favicon.svg': ['favicon.svg', 'image/svg+xml'], '/favicon.ico': ['favicon.ico', 'image/x-icon'], '/apple-touch-icon.png': ['apple-touch-icon.png', 'image/png'], '/icon-192.png': ['icon-192.png', 'image/png'], '/icon-512.png': ['icon-512.png', 'image/png'], '/manifest.webmanifest': ['manifest.webmanifest', 'application/manifest+json'], '/icon-maskable-192.png': ['icon-maskable-192.png', 'image/png'], '/icon-maskable-512.png': ['icon-maskable-512.png', 'image/png'], '/sw.js': ['sw.js', 'text/javascript'] }[url.pathname];
-    if (!file) return refuse(404);
-    if (url.pathname === '/manifest.webmanifest') {
-      // The dashboard title also names the installed app. Fetch it with the operator session; anonymous requests keep the default.
-      // Do not cache either variant: the title can change and this URL is shared by signed-in and anonymous clients.
-      try {
-        const manifest = JSON.parse(await readFile(path.join(assets, file[0]), 'utf8')); const name = await appName(req);
-        if (name) { manifest.name = name; manifest.short_name = name; }
-        res.writeHead(200, { 'Content-Type': `${file[1]}; charset=utf-8`, 'Cache-Control': 'private, no-store', Vary: 'Cookie' });
-        return res.end(JSON.stringify(manifest, null, 2));
-      } catch { return refuse(503); }
-    }
-    try {
-      const full = path.join(assets, file[0]); const bytes = await readFile(full); const info = await stat(full);
-      const headers = { 'Content-Type': `${file[1]}; charset=utf-8`, Vary: 'Accept-Encoding' }; const encoding = bytes.length > 1024 && compressible(file[1]) ? accepted(req) : undefined;
-      if (!encoding) { res.writeHead(200, headers); return res.end(bytes); }
-      res.writeHead(200, { ...headers, 'Content-Encoding': encoding }); res.end(encoded(`${full}|${info.mtimeMs}|${info.size}`, bytes, encoding));
-    }
-    catch { refuse(503); }
+    return web.handle(req, res, url, refuse);
   };
   const server = tls ? httpsServer({ ...tls, minVersion: 'TLSv1.2' }, (req, res) => { void handle(req, res).catch(() => res.destroy()); }) : httpServer((req, res) => { void handle(req, res).catch(() => res.destroy()); });
   server.requestTimeout = 15000; server.headersTimeout = 10000;
@@ -221,13 +217,17 @@ export async function createDashboard({ origin, upstream, piUpstream, host = '12
       || !/^Bearer [A-Za-z0-9_-]{43}$/.test(req.headers.authorization ?? '')
       || !/^[a-f0-9-]{36}$/.test(req.headers['x-hayate-agent-id'] ?? '') || req.headers['sec-websocket-protocol'] !== 'hayate.agent-link.v1') { socket.destroy(); return; }
     upgrades++; let upstream;
+    const instanceId = req.headers['x-hayate-instance-id'];
+    const features = String(req.headers['x-hayate-agent-features'] ?? '').split(',').map(value => value.trim());
+    const supported = ['stream-delta-v1', 'work-items-central-v1'].filter(value => features.includes(value));
     const remote = (backend.protocol === 'https:' ? httpsRequest : httpRequest)(new URL(req.url, backend), {
       agent: false, ca, servername: upstreamServername ?? apiOrigin.hostname,
       headers: { host: apiOrigin.host, connection: 'Upgrade', upgrade: 'websocket',
         'sec-websocket-key': req.headers['sec-websocket-key'], 'sec-websocket-version': req.headers['sec-websocket-version'],
         'sec-websocket-protocol': 'hayate.agent-link.v1', authorization: req.headers.authorization, 'x-hayate-agent-id': req.headers['x-hayate-agent-id'],
-        // Forward only the known negotiation token, never arbitrary client headers.
-        ...(String(req.headers['x-hayate-agent-features'] ?? '').split(',').some(value => value.trim() === 'stream-delta-v1') ? { 'x-hayate-agent-features': 'stream-delta-v1' } : {}) },
+        // Allow only defined negotiation values across the proxy boundary.
+        ...(typeof instanceId === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(instanceId) ? { 'x-hayate-instance-id': instanceId } : {}),
+        ...(supported.length ? { 'x-hayate-agent-features': supported.join(',') } : {}) },
     });
     requests.add(remote); remote.once('close', () => requests.delete(remote));
     const timer = setTimeout(() => { remote.destroy(); socket.destroy(); }, 10000);

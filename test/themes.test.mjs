@@ -57,5 +57,5 @@ test('the build ships themes.css, the page links it after style.css and the serv
   assert.ok(built.includes('[data-palette=blue]')); assert.ok(built.startsWith('@layer legacy'), 'same layer as the other legacy sheets');
   const html = await readFile(new URL('../dashboard/public/index.html', import.meta.url), 'utf8');
   assert.ok(html.indexOf('/style.css') < html.indexOf('/themes.css') && html.indexOf('/themes.css') < html.indexOf('/workspace-polish.css'));
-  assert.match(await readFile(new URL('../server/server.mjs', import.meta.url), 'utf8'), /'\/themes\.css': \['themes\.css', 'text\/css'\]/);
+  assert.match(await readFile(new URL('../server/web-assets.mjs', import.meta.url), 'utf8'), /'\/themes\.css': \['themes\.css', 'text\/css'\]/);
 });

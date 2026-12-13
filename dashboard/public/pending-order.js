@@ -1,17 +1,15 @@
 // A message the operator just sent is shown IN the chat, where it was sent: as a row with a time, sorted with the rest, not as a special
 // line behind the list. Output that arrives after sending then lands below it, live, exactly where a reload would put it.
 import { timeOf } from './history-window.js';
+import { pendingMessageStatus } from './message-status.js';
 
 /** When a receipt belongs: the moment of sending, but never before the newest message the chat already had then (the agent's clock rules
  * the list, so a browser clock that runs behind must not push the message above output that is already there). */
 export const receiptOrder = receipt => Math.max(Number.isFinite(receipt?.sentAt) ? receipt.sentAt : 0, Number.isFinite(receipt?.floor) ? receipt.floor + 1 : 0);
 
-export const receiptNote = receipt => receipt.refused ? 'Zustellung abgelehnt · nicht gesendet' : receipt.unconfirmed ? 'Zustellung unbestätigt · wird nicht automatisch erneut gesendet'
-  : receipt.mode === 'followUp' ? 'Follow-up eingereiht · wartet auf PI' : receipt.mode === 'steer' ? 'Steuerung angenommen · wirkt nach dem laufenden Schritt' : 'Angenommen · wartet auf PI-Verlauf';
-
 /** The receipts as list entries (never persisted, never sent anywhere): they carry `pendingReceipt` so the row renderer draws them. */
 export const pendingMessages = receipts => (Array.isArray(receipts) ? receipts : []).map(receipt => ({
-  id: `pending:${receipt.id}`, role: 'user', text: receipt.text ?? '', order: receiptOrder(receipt), pendingReceipt: { id: receipt.id, note: receiptNote(receipt), previews: receipt.previews ?? [], retryable: !!receipt.retryable && (receipt.unconfirmed || receipt.refused), retrying: !!receipt.retrying },
+  id: `pending:${receipt.id}`, role: 'user', text: receipt.text ?? '', order: receiptOrder(receipt), pendingReceipt: { id: receipt.id, status: pendingMessageStatus(receipt), previews: receipt.previews ?? [], retryable: !!receipt.retryable && (receipt.unconfirmed || receipt.refused), retrying: !!receipt.retrying },
 }));
 
 /** The newest time among the messages the chat has now (what a receipt sent now must not precede). */

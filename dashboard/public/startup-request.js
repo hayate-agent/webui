@@ -5,7 +5,7 @@ const FAILURE = {
   limit: 'The PI host has reached its live-chat limit. Existing chats are still running.',
   forbidden: 'This workspace is not allowed on the PI host.',
   invalid: 'The PI host rejected the workspace selection.',
-  'startup-failed': 'PI could not start this conversation. No message was sent.',
+  'startup-failed': 'PI could not start this conversation. No message was sent; your draft is retained and retry starts it again.',
   'owner-unavailable': 'PI startup needs reconciliation. Your draft is retained; retry checks the same conversation, not a new one.',
   'preview-failed': 'PI could not read the model defaults. No conversation or message was submitted.',
 };

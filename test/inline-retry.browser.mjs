@@ -21,14 +21,15 @@ const backend = createServer(async (req, res) => {
   const { capability, input } = JSON.parse(raw);
   if (capability === 'projects') return out({ projects: [] });
   if (capability === 'activity') return out({ streams: [] });
-  if (capability === 'streams') return out({ streams: [stream], features: ['turn-control-v1'] });
+  if (capability === 'streams') return out({ streams: [stream], features: ['turn-control-v1', 'idle-submission-v1'] });
   if (input.action === 'read') return out({ ...stream, messages: [] });
   if (input.action === 'media-chunk') { uploads++; return out({ id: 'image-token', sha256: 'hash', size: png.length }); }
-  if (input.action === 'submission-status') { lookups.push(input.id); return out({ status: condition === 'accepted' ? 'accepted' : 'unknown' }); }
+  if (input.action === 'submission-status') { lookups.push(input.id); return out({ status: condition === 'accepted' ? 'accepted' : condition === 'waiting' ? 'queued' : condition === 'idle-rejected' ? 'rejected' : 'unknown' }); }
   if (input.action === 'send') {
     posts.push(input);
     if (condition === 'refused') return out({ error: 'Input was not delivered. Wait for the external order to settle, or stop it, before sending an operator follow-up.', reason: 'mcp-active-order' }, 409);
     if (condition === 'unknown') return out({ error: 'Gateway disconnected' }, 502);
+    if (condition === 'waiting') return out({ queued: true });
     return out({ accepted: true });
   }
   return out({}, 404);
@@ -75,7 +76,44 @@ try {
   assert.equal(posts.length, 3, 'ack lost: no second POST');
   assert.deepEqual(lookups.slice(1), [posts[2].id, posts[2].id]);
   assert.equal(await draft.inputValue(), 'Another draft');
-  console.log('inline retry: keyboard, same request, unknown held, accepted reconciled, unrelated drafts unchanged');
+
+  condition = 'waiting';
+  await page.reload(); // A fresh tab state has no retained image draft from the retry checks.
+  await page.getByLabel('PI delivery mode').click();
+  await page.getByRole('option', { name: 'Send when idle' }).click();
+  await send('Wait until idle');
+  const queued = page.getByRole('img', { name: 'Wartet, bis der Agent frei ist (Send when idle)', exact: true });
+  await queued.waitFor();
+  assert.equal(posts.at(-1).mode, 'idle');
+  const idlePost = posts.at(-1);
+  assert.equal(await draft.inputValue(), '');
+  await send('Wait until idle');
+  await page.waitForFunction(() => document.querySelector('textarea[aria-label="Next project step"]')?.value === '');
+  assert.equal(await page.locator('.workspace-error:visible').count(), 0, 'queued badge replaces the duplicate notice');
+  assert.equal(posts.length, 4);
+  await page.reload();
+  await queued.waitFor();
+  condition = 'idle-rejected';
+  const idleReceipt = page.locator('.pending-receipt').filter({ hasText: 'Wait until idle' });
+  const idleRetry = idleReceipt.getByRole('button', { name: 'Retry message' });
+  await idleRetry.waitFor({ timeout: 8000 });
+  await idleRetry.click();
+  await idleRetry.waitFor({ state: 'hidden' });
+  assert.deepEqual(posts.at(-1), idlePost);
+
+  condition = 'unknown';
+  await page.getByLabel('PI delivery mode').click();
+  await page.getByRole('option', { name: 'Send when idle' }).click();
+  await send('Lost idle acknowledgement');
+  await page.locator('.pending-receipt').filter({ hasText: 'Lost idle acknowledgement' }).getByRole('button', { name: 'Retry message' }).waitFor();
+  const sentBeforeReload = posts.length;
+  await page.reload();
+  await page.getByLabel('PI delivery mode').click();
+  await page.getByRole('option', { name: 'Send when idle' }).click();
+  await send('Lost idle acknowledgement');
+  await page.locator('.workspace-error:visible').getByText('Delivery is still unconfirmed. The message was not resent.', { exact: true }).waitFor();
+  assert.equal(posts.length, sentBeforeReload, 'lost idle acknowledgement after a reload cannot replay into a restarted gateway');
+  console.log('inline retry: keyboard, same request, unknown held, accepted reconciled, idle queue survives reload');
 } finally { await browser.close(); backend.closeAllConnections(); await dashboard.close?.(); backend.close(); }
 // The dashboard's reconnect timer remains live after fixture shutdown.
 process.exit(0);

@@ -24,7 +24,7 @@ const markdownVendor = { name: 'markdown-vendor', setup(build) {
   build.onResolve({ filter: /^(marked|dompurify)$/ }, () => ({ path: '/markdown-vendor.js', external: true }));
 } };
 await build({ entryPoints: ['dashboard/public/markdown-vendor.js'], bundle: true, format: 'esm', minify: true, legalComments: 'external', outfile: 'dist/public/markdown-vendor.js' });
-await build({ entryPoints: ['dashboard/public/app.js'], bundle: true, jsx: 'automatic', format: 'esm', minify: true, legalComments: 'external', outfile: 'dist/public/app.js', external: ['/dashboard.js', '/speech-request.js', '/startup-request.js'], plugins: [markdownVendor] });
+await build({ entryPoints: ['dashboard/public/app.js'], bundle: true, jsx: 'automatic', format: 'esm', minify: true, legalComments: 'external', outfile: 'dist/public/app.js', external: ['/dashboard.js', '/speech-request.js', '/startup-request.js', '/agent-administration.js'], plugins: [markdownVendor] });
 await build({ entryPoints: ['dashboard/public/dashboard-entry.js'], bundle: true, jsx: 'automatic', format: 'esm', minify: true, outfile: 'dist/public/dashboard.js' });
 // The agent-app frame (docs/AGENT-APPS.md): its own bundle (React, recharts, lucide, sucrase, shadcn) loaded only inside the sandboxed iframe.
 await mkdir('dist/public/app-sandbox', { recursive: true });
@@ -32,6 +32,7 @@ await build({ entryPoints: ['dashboard/public/app-sandbox/frame.jsx'], bundle: t
 await copyFile('node_modules/@tailwindcss/browser/dist/index.global.js', 'dist/public/app-sandbox/tailwind.js');
 await copyFile('dashboard/public/app-sandbox.html', 'dist/public/app-sandbox.html');
 await copyFile('dashboard/public/index.html', 'dist/public/index.html');
+await copyFile('dashboard/public/agent-administration.js', 'dist/public/agent-administration.js');
 await copyFile('dashboard/public/speech-request.js', 'dist/public/speech-request.js');
 await build({ entryPoints: ['dashboard/public/startup-request.js'], bundle: true, format: 'esm', minify: true, outfile: 'dist/public/startup-request.js' });
 for (const icon of ['favicon.svg', 'favicon.ico', 'apple-touch-icon.png', 'icon-192.png', 'icon-512.png', 'icon-maskable-192.png', 'icon-maskable-512.png', 'manifest.webmanifest', 'sw.js']) await copyFile('dashboard/public/' + icon, 'dist/public/' + icon);

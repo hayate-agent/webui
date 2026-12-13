@@ -12,7 +12,18 @@ const records = { s1: [
   { id: 'many', source: 'main', state: 'active', goal: 'Nine steps', updatedAt: 2.2, hiddenTasks: 2, model: 'homelab/claude-sonnet-5-5', reasoning: 'high', tasks: Array.from({ length: 9 }, (_, i) => ({ id: 'm' + i, label: 'Step number ' + (i + 1), state: i < 7 ? 'completed' : i === 7 ? 'running' : 'pending' })) },
   { id: 'r2', source: 'subagent', state: 'returned', updatedAt: 2, hiddenTasks: 0, tasks: [{ id: 'x', label: 'Read the logs', state: 'completed' }] },
   ...Array.from({ length: 5 }, (_, i) => ({ id: 'old' + i, source: 'router', state: 'returned', updatedAt: 1, hiddenTasks: 0, tasks: [{ id: 'o', label: 'Old run ' + i, state: 'completed' }] })),
-], s2: [] };
+], s2: [], s3: [
+  { id: 'main3', source: 'turn', state: 'active', goal: 'Refactor the importer', updatedAt: 5, hiddenTasks: 0, tasks: [] },
+  { id: 'run-step2', source: 'worker', dispatchId: 'd0d0d0d0-1111-2222-3333-444444444444', step: 1, role: 'high', model: 'anthropic/claude-opus-5-5', state: 'active', goal: 'Rewrite the parser', updatedAt: 5, hiddenTasks: 0, tasks: [],
+    ...(process.argv.includes('--plan') ? { stepTitle: 'Rewrite the parser', stepIndex: 1, dispatchPlan: { title: 'Modernise the importer', mode: 'sequential', steps: [
+      { id: 0, index: 0, role: 'simple', title: 'List the importer files', state: 'done' }, { id: 1, index: 1, role: 'high', title: 'Rewrite the parser', state: 'running' },
+      { id: 2, index: 2, role: 'medium', title: 'Run the importer tests and fix failures', state: 'pending' }] } } : {}) },
+  ...(process.argv.includes('--plan') ? [{ id: 'run-done-only', source: 'worker', dispatchId: 'e0e0e0e0-1111-2222-3333-444444444444', step: 0, role: 'simple', model: 'a/m', state: 'returned', updatedAt: 1, hiddenTasks: 0, tasks: [],
+    dispatchPlan: { title: 'Finished dispatch', mode: 'sequential', completedEarlier: 2, steps: [{ id: 0, index: 2, role: 'simple', title: 'last', state: 'done' }, { id: 1, index: 3, role: 'high', title: 'never started', state: 'pending' }] } }] : []),
+  { id: 'run-step1', source: 'worker', dispatchId: 'd0d0d0d0-1111-2222-3333-444444444444', step: 0, role: 'simple', model: 'anthropic/claude-haiku-5-5', state: 'returned', goal: 'List the importer files', updatedAt: 4, hiddenTasks: 0, tasks: [] },
+  { id: 'run-step1-old', source: 'worker', dispatchId: 'd0d0d0d0-1111-2222-3333-444444444444', step: 0, role: 'simple', model: 'anthropic/claude-haiku-5-5', state: 'failed', goal: 'List the importer files', updatedAt: 3.5, hiddenTasks: 0, tasks: [] },
+  { id: 'run-router', source: 'router', dispatchId: 'd0d0d0d0-1111-2222-3333-444444444444', state: 'returned', updatedAt: 3, hiddenTasks: 0, tasks: [] },
+] };
 const stepAsks = [];
 const cron = { name: 'Report', enabled: true, running: false, schedule: '0 * * * *', occurrences: [{ id: 'previous', state: 'completed', at: 1000 }] };
 const sentCommands = [];
@@ -30,7 +41,7 @@ const backend = createServer(async (req, res) => {
   const { capability, input } = JSON.parse(raw);
   if (capability === 'projects') return out({ projects: [], features: [] });
   if (capability === 'activity') return out({ streams: [] });
-  if (capability === 'streams') return out({ streams: [{ id: 's1', title: 'Busy chat', projectId: null }, { id: 's2', title: 'Quiet chat', projectId: null }], features: mode === 'legacy' ? [] : mode === 'nostep' ? ['work-list-v1'] : ['work-list-v1', 'work-step-v1', 'background-jobs-v1', 'cron-list-v1'] });
+  if (capability === 'streams') return out({ streams: [{ id: 's1', title: 'Busy chat', projectId: null }, { id: 's2', title: 'Quiet chat', projectId: null }, { id: 's3', title: 'Dispatch chat', projectId: null }], features: mode === 'legacy' ? [] : mode === 'nostep' ? ['work-list-v1'] : ['work-list-v1', 'work-step-v1', 'background-jobs-v1', 'cron-list-v1'] });
   if (input.action === 'work') { workCalls++; if (mode === 'legacy') { res.statusCode = 403; return out({ error: 'not supported' }); } if (input.streamId === 's1' && delaySlow) { held++; await new Promise(r => setTimeout(r, 1500)); } return out({ records: records[input.streamId] ?? [], total: (records[input.streamId] ?? []).length }); }
   if (input.action === 'schedule') return out({ jobs: input.streamId === 's1' ? [cron] : [] });
   if (input.action === 'send') {
@@ -86,8 +97,9 @@ try {
   await panel.waitFor({ state: 'visible', timeout: 8000 });
   const accordion = label => panel.locator('details.work-panel-accordion').filter({ has: page.locator('summary').filter({ hasText: label }) });
   await accordion('Past runs').getByText('Past runs (6)', { exact: true }).waitFor({ timeout: 8000 });
-  assert.deepEqual(await panel.locator('.work-panel-body .work-panel-heading').allTextContents(), ['Main thread', 'Dispatcher & worker runs', 'Past runs (6)', 'Open jobs (0)']);
-  for (const label of ['Past runs', 'Open jobs']) assert.equal(await accordion(label).evaluate(node => node.open), false);
+  assert.deepEqual(await panel.locator('.work-panel-body .work-panel-heading').allTextContents(), ['Main thread', 'Dispatcher & worker runs', 'Past runs (6)']);   // no open jobs -> no Open jobs section
+  assert.equal(await accordion('Open jobs').count(), 0, 'an empty Open jobs section is not rendered');
+  assert.equal(await accordion('Past runs').evaluate(node => node.open), false);
   await accordion('Past runs').locator('summary').click();
   records.s1.unshift({ id: 'unresolved-order', source: 'order', state: 'active', goal: 'Unresolved order', updatedAt: 12, hiddenTasks: 0, tasks: [], unresolvedActions: [{ turnId: 'turn-one', id: 'action-one', name: 'write-file', state: 'unknown' }] });
   // Keep the legacy payload in the fixture during the rest of the test; it must never become a card.
@@ -157,12 +169,12 @@ try {
   await orderDetail.getByText('plan item in progress', { exact: true }).waitFor({ timeout: 4000 });
   assert.equal(await orderDetail.locator('.work-detail-step > svg.work-icon').getAttribute('data-icon'), 'dot');
   assert.equal(await page.getByRole('dialog').count(), 0);
-  assert.equal(await panel.getByRole('button', { name: 'Jobs', exact: true }).getAttribute('aria-pressed'), 'true');
+  assert.equal(await page.locator('.panel-dock').getByRole('button', { name: 'Hide Jobs', exact: true }).getAttribute('aria-pressed'), 'true');
   await orderDetail.getByRole('button', { name: 'Pause', exact: true }).click();
   await orderDetail.getByText('Job paused.', { exact: true }).waitFor({ timeout: 9000 });
   assert.deepEqual(sentCommands.at(-1), ['s1', '/jobs pause active-job']);
   await closeInline();
-  await panel.getByRole('button', { name: 'Agents', exact: true }).click();
+  await page.locator('.panel-dock').getByRole('button', { name: /^Show the Agents panel/ }).click();
   records.s1.splice(0, 3);
   await activeOrder.waitFor({ state: 'detached', timeout: 9000 });
   // A finished run (no step running, nothing waiting) shows how it ENDED: its newest steps, not its first ones.
@@ -228,14 +240,14 @@ try {
   await page.evaluate(() => document.getElementById('new').click());           // leaves the chat WITHOUT touching the dialog
   await dialog.waitFor({ state: 'hidden', timeout: 3000 });
   await page.getByRole('button', { name: 'Busy chat', exact: true }).first().click(); await panel.waitFor({ state: 'visible', timeout: 8000 });
-  await panel.getByRole('button', { name: 'Crons', exact: true }).click();
+  await page.locator('.panel-dock').getByRole('button', { name: 'Show Crons', exact: true }).click();
   await panel.getByRole('button', { name: 'Report', exact: true }).click();
   await panel.getByRole('button', { name: 'Pause', exact: true }).click();
   await panel.getByText('Schedule paused.', { exact: true }).waitFor({ timeout: 9000 });
   assert.deepEqual(sentCommands.at(-1), ['s1', '/cron pause Report']);
   assert.equal(await panel.getByText(/Report · completed/).isVisible(), true);
   assert.equal(await page.getByRole('dialog').count(), 0);
-  await panel.getByRole('button', { name: 'Agents', exact: true }).click();
+  await page.locator('.panel-dock').getByRole('button', { name: /^Show the Agents panel/ }).click();
   // The panel can be folded; the chat gets the room back.
   await page.locator('.panel-dock').getByRole('button', { name: /^Hide the Agents panel/ }).click();
   assert.equal(await page.locator('.work-card').count(), 0); box = await geometry();
@@ -282,6 +294,35 @@ try {
   assert.ok(await narrow.locator('.work-card').count() > 0, 'narrow: can be unfolded');
   const open = await narrow.evaluate(() => { const r = s => document.querySelector(s).getBoundingClientRect(); return { panel: r('.work-panel'), chat: r('.workspace-chat-column'), inner: innerHeight }; });
   assert.ok(open.chat.bottom <= open.inner + 1 && open.chat.height > 250, `narrow, unfolded: chat still on screen ${JSON.stringify(open)}`);
+  if (mode !== 'legacy') {
+    // A dispatch is ONE checklist of its sub-tasks under the main thread: step number, then role · model, ordered by step.
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await page.getByRole('button', { name: 'Dispatch chat', exact: true }).first().click();
+    const dispatch = page.locator('.work-dispatch[data-dispatch-id="d0d0d0d0-1111-2222-3333-444444444444"]');
+    await dispatch.waitFor({ timeout: 9000 });
+    const rows = await dispatch.locator('.work-dispatch-step').evaluateAll(rows => rows.map(row => [row.querySelector('.work-task-label').textContent, row.querySelector('.work-dispatch-role').textContent, row.dataset.state]));
+    if (process.argv.includes('--plan')) {
+      // With the Dispatcher's plan: what each step does, and the not-yet-started step with the role the Dispatcher chose for it.
+      assert.deepEqual(rows, [['Step 1: List the importer files', 'simple · claude-haiku-5-5', 'completed'], ['Step 2: Rewrite the parser', 'high · claude-opus-5-5', 'running'],
+        ['Step 3: Run the importer tests and fix failures', 'medium', 'pending']]);
+      assert.equal(await dispatch.locator('.work-card-goal').textContent(), 'Modernise the importer');
+      assert.equal(await dispatch.locator('.work-card-model').textContent(), 'Dispatcher · sequential');
+      assert.equal(await dispatch.locator('.work-card-state').textContent(), '1/3 sub-tasks done');
+      if (process.env.WORK_PANEL_SCREENSHOT) await dispatch.screenshot({ path: process.env.WORK_PANEL_SCREENSHOT });
+      // A dispatch whose runs all ended is not active because of a planned step that never started; archived steps are counted.
+      const finished = page.locator('.work-dispatch[data-dispatch-id="e0e0e0e0-1111-2222-3333-444444444444"]');
+      assert.notEqual(await finished.getAttribute('data-state'), 'active');
+      assert.equal(await finished.locator('.work-card-state').textContent(), '3/4 sub-tasks done');
+    } else {
+      assert.deepEqual(rows, [['Step 1', 'simple · claude-haiku-5-5', 'completed'], ['Step 2', 'high · claude-opus-5-5', 'running']]);
+      assert.equal(await dispatch.locator('.work-card-state').textContent(), '1/2 sub-tasks done');
+    }
+    assert.equal(await page.locator('.work-card[data-work-id^="run-step"]').count(), 0, 'sub-task runs (and older attempts) are not repeated as separate cards');
+    await dispatch.locator('.work-dispatch-step[data-work-id="run-step2"] button').focus(); await page.keyboard.press('Space');
+    await page.locator('.work-panel-inline:not([hidden])').waitFor({ timeout: 5000 });
+    const order = await page.evaluate(() => [...document.querySelectorAll('.work-panel-body > *')].map(node => node.classList.contains('work-dispatch') ? 'dispatch' : node.dataset.workId ?? node.textContent.trim()));
+    assert.ok(order.indexOf('main3') < order.indexOf('dispatch'), `the checklist sits under the main thread ${JSON.stringify(order)}`);
+  }
   assert.deepEqual(errors, []); console.log('work panel ok');
  }
 } catch (error) { console.error(error); process.exitCode = 1; } finally { await browser.close(); await dashboard.close?.(); backend.closeAllConnections?.(); backend.close(); process.exit(process.exitCode ?? 0); }

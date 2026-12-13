@@ -8,6 +8,7 @@ import { mountTooltips } from './tooltip.js';
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
 import { mountWorkspace } from './workspace-client.js';
+import { messageStatus, renderMessageStatus } from './message-status.js';
 import { authenticate, checkIdentity } from './auth-client.js';
 import { createAccountMenu } from './account-menu.js';
 import { styleAuthDialogs } from './auth-style.js';
@@ -129,9 +130,11 @@ function messageNode(message) {
   node.append(message.role === 'user' ? element('div', message.text) : markdown(message.text));
   if (message.outcome) node.append(element('div', message.outcome === 'cancelled' ? '■ Cancelled' : '✕ Failed', 'outcome'));
   const tools = element('div', undefined, 'tools');
+  const badge = renderMessageStatus(messageStatus(message));
+  if (badge) tools.append(badge);
   if (message.role === 'user' && message.accepted === false) {
     const id = selected;
-    tools.append(element('span', 'Acceptance unconfirmed'), button('Retry safely', async () => {
+    tools.append(button('Retry safely', async () => {
       await request(`/api/chats/${id}/messages`, { id: message.id, text: message.text });
       if (pending.get(id)?.id === message.id) {
         pending.delete(id); sessionStorage.setItem('hayate.webui.pending', JSON.stringify([...pending]));

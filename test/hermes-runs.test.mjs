@@ -24,9 +24,9 @@ class API {
   if(route.endsWith('/steer'))return {run_id:native.run_id,accepted:true};
   if(route.endsWith('/stop'))return {run_id:native.run_id,status:'stopping'};
   if(route.endsWith('/approval'))return {run_id:native.run_id,resolved:1};
-  return {run_id:native.run_id,session_id:this.session,status:this.state,approval:this.approval};
+  return {run_id:native.run_id,session_id:this.session,status:this.state,approval:this.approval,...this.outcome};
  }
- async events(run, ingest) { for(const event of native.events)await ingest(event); }
+ async events(run, ingest) { for(const event of this.eventsFixture ?? native.events)await ingest(event); }
  async stop(){}
 }
 async function setup(t){const directory=await mkdtemp(path.join(os.tmpdir(),'native-runs-'));const api=new API();const config={api,directory,nativeUrl:'http://127.0.0.1:8642/p/test'};let service=await createRunsService(config);t.after(async()=>{await service.stop();await rm(directory,{recursive:true,force:true});});return {api,config,get service(){return service},async restart(){await service.stop();service=await createRunsService(config);}};}
@@ -133,6 +133,31 @@ test('native runs created sessions, durable receipt, actual event board and exac
  const board=await call('messages',{action:'work',streamId:id});assert.equal(board.records.filter(r=>r.source==='subagent').length,2);
  assert.equal(board.records[0].tasks[1].state,'running');
  await s.restart();await call('messages',input);assert.equal(s.api.calls.filter(c=>c.route==='/v1/runs').length,1,'no replay after restart');
+});
+test('native run outcomes settle the correlated user row and survive connector restart', async t => {
+ const s = await setup(t), call = (cap, input) => s.service.dispatch(cap, input, randomUUID());
+ const { id } = await call('streams', { action: 'create', idempotencyKey: randomUUID() });
+ const send = (text, extra = {}) => ({ action: 'send', streamId: id, id: randomUUID(), text, ...extra });
+ const read = () => call('messages', { action: 'read', streamId: id });
+ s.api.messages = [{ id: 8, role: 'user', content: 'Same prompt' }];
+ s.api.eventsFixture = [];
+ const input = send('Same prompt');
+ await call('messages', input);
+ const steer = send('Wait and verify', { mode: 'steer', controlRef: native.run_id });
+ assert.equal((await call('messages', steer)).deliveryStatus, 'steer-queued');
+ assert.deepEqual((await read()).submissionStatuses, [{ id: input.id, status: 'processing' }, { id: steer.id, status: 'steer-queued' }]);
+ s.api.messages.push({ id: 9, role: 'user', content: input.text });
+ s.api.state = 'completed';
+ const settled = await read();
+ assert.deepEqual(settled.messages.map(row => [row.id, row.deliveryStatus]), [['8', 'accepted'], ['9', 'completed']]);
+ assert.deepEqual(settled.submissionStatuses, [{ id: input.id, status: 'completed', messageId: '9' }, { id: steer.id, status: 'unknown' }]);
+ await s.restart();
+ const next = send('This fails before it reaches the transcript');
+ await call('messages', next);
+ s.api.state = 'failed';
+ const failure = await read();
+ assert.deepEqual(failure.submissionStatuses, [{ id: next.id, status: 'failed' }]);
+ assert.equal(failure.messages.at(-1).deliveryStatus, 'completed', 'the failed run does not overwrite the last successful row');
 });
 test('native lost admission permanently fences new submissions, including after restart',async t=>{
  const s=await setup(t);const id=(await s.service.dispatch('streams',{action:'create',idempotencyKey:randomUUID()},randomUUID())).id;

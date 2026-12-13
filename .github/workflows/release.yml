@@ -28,3 +28,19 @@ jobs:
           tags: |
             ghcr.io/hayate-agent/webui:${{ github.ref_name }}
             ghcr.io/hayate-agent/webui:stable
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: gateway
+          push: true
+          tags: |
+            ghcr.io/hayate-agent/webui-gateway:${{ github.ref_name }}
+            ghcr.io/hayate-agent/webui-gateway:stable
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: frontend
+          push: true
+          tags: |
+            ghcr.io/hayate-agent/webui-frontend:${{ github.ref_name }}
+            ghcr.io/hayate-agent/webui-frontend:stable

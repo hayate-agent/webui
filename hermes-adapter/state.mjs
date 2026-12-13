@@ -31,9 +31,16 @@ export async function connectorState(directory) {
  return {
   get sessions() { return structuredClone(data.sessions); },
   profile(id) { return change(next => { if (next.profile && next.profile !== id) throw Error('Hermes profile changed'); next.profile = id; }); },
+  rememberCompletion(id, messageId, status) {
+   if (!ID.test(id) || !/^\d{1,16}$/.test(messageId) || !['completed', 'failed', 'cancelled', 'incomplete'].includes(status)) throw Error('Invalid Hermes completion receipt');
+   return change(next => {
+    const binding = next.sessions[id]; if (!binding) return;
+    binding.messageStatuses = Object.fromEntries([...Object.entries(binding.messageStatuses ?? {}).filter(([key]) => key !== messageId), [messageId, status]].slice(-256));
+   });
+  },
   select(id, status) {
    if (!ID.test(id) || !['active', 'closed', 'archived', 'deleted'].includes(status)) throw Error('Invalid session binding');
-   return change(next => { if (!Object.hasOwn(next.sessions, id) && Object.keys(next.sessions).length >= 200) throw Error('Hermes session binding limit'); next.sessions[id] = { status }; });
+   return change(next => { if (!Object.hasOwn(next.sessions, id) && Object.keys(next.sessions).length >= 200) throw Error('Hermes session binding limit'); next.sessions[id] = { ...next.sessions[id], status }; });
   },
  };
 }

@@ -1,14 +1,15 @@
 import path from 'node:path';
 import { privateDirectory, privateRead, atomicWrite, connectorState, operationJournal, UUID, ID } from './state.mjs';
 import { createEventLog } from '../pi-adapter/event-log.mjs';
-import { createProjection, message } from './projection.mjs';
+import { createProjection, hasOpenTodos, message } from './projection.mjs';
 import { noMcpTools } from './mcp-config.mjs';
 import { createRunEventProjection } from './run-events.mjs';
 import { createReactions } from './reactions.mjs';
 import { WEBUI_GUIDE } from './openui.mjs';
+import { messageDigest, runMessageId, nativeRunMessageStatus } from './run-message-status.mjs';
 
 // Legacy runs have exact run-scoped steer/stop and approval but NO canonical follow-up/clarify.
-export const RUN_FEATURES = ['idle-delivery-unsupported-v1', 'standalone-chats', 'idempotent-stream-create', 'rename-streams', 'reactions-v1', 'session-bindings-v1', 'dialog-answer-v1', 'run-control-v1', 'work-list-v1', 'work-step-v1'];
+export const RUN_FEATURES = ['message-receipts-v1', 'submission-status-display-v1', 'idle-delivery-unsupported-v1', 'standalone-chats', 'idempotent-stream-create', 'rename-streams', 'reactions-v1', 'session-bindings-v1', 'dialog-answer-v1', 'run-control-v1', 'work-list-v1', 'work-step-v1'];
 const terminal = status => ['completed', 'failed', 'cancelled', 'interrupted', 'unknown', 'abandoned'].includes(status);
 const runID = id => /^run_[a-f0-9]{32}$/.test(id ?? '');
 const refuse = () => { throw Error('Native run operation unavailable; no work resubmitted'); };
@@ -37,7 +38,7 @@ export async function createRunsService({ api, directory, sharedSessions = [], n
  function observe(id, runId, title) {
   if (observers.has(id) || stopped) return;
   const abort = new AbortController(); const translator = createRunEventProjection({ projection, sessionId: id, runId, title });
-  const item = { abort }; observers.set(id, item);
+  const item = { abort, runId }; observers.set(id, item);
   item.task = api.events(runId, event => translator.ingest(event), abort.signal).catch(() => {
    if (!stopped && !abort.signal.aborted) { projection.disconnect(id); item.failed = true; }
   }).finally(() => { item.done = true; });
@@ -51,14 +52,58 @@ export async function createRunsService({ api, directory, sharedSessions = [], n
   const value = projection.get(id);
   value.snapshot.running = !terminal(current.status);
   if (terminal(current.status)) value.outcome = current.status;
-  return { ...row, status: current.status, approval: current.approval };
+  return { ...row, status: current.status, approval: current.approval, userRowId: current.user_row_id ?? row.messageReceipt?.nativeRowId, partial: current.partial === true, nativeCompleted: current.completed };
  }
+ // Native run SSE need not emit a start or a transcript-row event. Poll only
+ // observed, nonterminal runs so the browser's stream can refresh the exact
+ // submission even before the first model token (or when SSE was lost).
+ let statusPoll;
+ const statusTimer = setInterval(() => {
+  if (stopped || statusPoll) return;
+  statusPoll = (async () => {
+   const pending = [...observers].filter(([id, item]) => selected(id) && !item.statusSettled);
+   for (let i = 0; i < pending.length && !stopped; i += 4) {
+    await Promise.allSettled(pending.slice(i, i + 4).map(async ([id, item]) => {
+     const current = await status(id);
+     if (stopped || observers.get(id) !== item || current?.runId !== item.runId) return;
+     const signature = JSON.stringify([runStatus(id, current), current.userRowId]);
+     if (item.statusSignature !== signature) log.append(id, 'history.reset', {});
+     item.statusSignature = signature;
+     item.statusSettled = terminal(current.status);
+    }));
+   }
+  })().finally(() => { statusPoll = undefined; });
+ }, 1500);
+ statusTimer.unref();
  async function history(id, before) {
   if (before !== undefined && !/^\d{1,7}$/.test(before)) refuse();
   const result = await api.json('GET', route(id) + '/messages?order=latest&limit=40&offset=' + (before ?? '0'));
   const messages = (result.data ?? []).map(message).filter(Boolean);
   while (Buffer.byteLength(JSON.stringify(messages)) > 100000) { const largest = messages.reduce((a, b) => a.text.length > b.text.length ? a : b); largest.text = largest.text.slice(0, Math.floor(largest.text.length / 2)); largest.truncated = true; }
   return { messages, ...((result.data ?? []).length === 40 ? { before: String(Number(before ?? 0) + 40) } : {}) };
+ }
+ async function messageStatuses(id, current, page, before) {
+  const messages = page.messages;
+  if (current?.messageReceipt && before === undefined) {
+   const receipt = current.messageReceipt;
+   const target = runMessageId(receipt, messages, { nativeRow: current.userRowId, terminal: terminal(current.status), more: page.before !== undefined });
+   const next = runStatus(id, current);
+   if (target && next && (local(id)?.messageStatuses?.[target] !== next || receipt.messageId !== target)) {
+    await save(state => {
+     const row = state.sessions[id];
+     if (row.runId !== current.runId || row.messageReceipt?.id !== receipt.id) return;
+     row.messageReceipt.messageId = target;
+     if (terminal(current.status)) row.messageReceipt.terminalStatus = next;
+     row.messageStatuses = Object.fromEntries([...Object.entries(row.messageStatuses ?? {}).filter(([key]) => key !== target), [target, next]].slice(-256));
+    });
+   }
+  }
+  const statuses = local(id)?.messageStatuses;
+  return messages.map(row => row.role === 'user' ? { ...row, deliveryStatus: statuses?.[row.id] ?? 'accepted' } : row);
+ }
+ function runStatus(id, current) {
+  if (current.status === 'completed' && (current.partial || current.nativeCompleted === false || hasOpenTodos(projection.get(id).todo) || current.messageReceipt?.terminalStatus === 'incomplete')) return 'incomplete';
+  return nativeRunMessageStatus(current.status);
  }
  const reactions = await createReactions({ directory, log, journal,
   writable: id => selected(id) && !!local(id), page: history,
@@ -147,7 +192,20 @@ export async function createRunsService({ api, directory, sharedSessions = [], n
    }
    const stream = log.head(id), value = projection.get(id), liveText = value.liveText, liveThinking = value.thinking;
    const page = await history(id, input.before);
-   page.messages = page.messages.map(row => reactions.overlay(id, row));
+   page.messages = (await messageStatuses(id, current, page, input.before)).map(row => reactions.overlay(id, row));
+   // Without a native row receipt (e.g. failure before the prompt reached
+   // SQLite), keep only this browser's original bubble and status via the
+   // correlated submission ID. Do not fabricate a transcript row.
+   const receipt = current?.messageReceipt;
+   const statusNow = current && runStatus(id, current);
+   if (statusNow && receipt && input.before === undefined) {
+    const storedRow = local(id), messageId = storedRow?.runId === current.runId && storedRow.messageReceipt?.id === receipt.id ? storedRow.messageReceipt.messageId : undefined;
+    page.submissionStatuses = [{ id: receipt.id, status: statusNow, ...(messageId ? { messageId } : {}) }];
+   }
+   if (input.before === undefined && current?.steerIds?.length) {
+    page.submissionStatuses ??= [];
+    for (const id of current.steerIds) page.submissionStatuses.push({ id, status: terminal(current.status) ? 'unknown' : 'steer-queued' });
+   }
    const uncertain = current?.uncertain === true || ['unknown', 'abandoned'].includes(current?.status);
    return { id, title: row.title ?? 'Hermes session', projectId: null, ...page, stream,
     readOnly: !local(id) || uncertain, stale: observers.get(id)?.failed === true && !terminal(current?.status), busy: !!current?.runId && !terminal(current.status), busyUnknown: uncertain || current?.status === 'unknown',
@@ -178,13 +236,25 @@ export async function createRunsService({ api, directory, sharedSessions = [], n
      if (steer) {
       const result = await api.json('POST', '/v1/runs/' + current.runId + '/steer', { input: input.text });
       if (result.run_id !== current.runId || result.accepted !== true) refuse();
-      return { accepted: true };
+      // Steers on this API are injected out of band and have no native user
+      // row. Do not infer their completion from the enclosing run alone.
+      await save(next => { const row = next.sessions[id]; row.steerIds = [...(row.steerIds ?? []), key].slice(-64); });
+      return { accepted: true, deliveryStatus: 'steer-queued' };
      }
+     // Bounded pre-admission transcript watermark for old native run APIs.
+     // A read failure only disables attribution; it is not permission to retry.
+     let floor;
+     try {
+      const page = await history(id);
+      if (current.messageReceipt) await messageStatuses(id, current, page);
+      floor = page.messages.at(-1)?.id ?? null;
+     } catch { /* use only explicit native row receipts */ }
      await save(next => { next.sessions[id].uncertain = true; });
      // `instructions` is the run's ephemeral system prompt: the WebUI dashboard guide, as the PI connector injects it.
      const receipt = await api.json('POST', '/v1/runs', { session_id: id, input: input.text, instructions: WEBUI_GUIDE }, { 'Idempotency-Key': key });
      if (!runID(receipt.run_id)) refuse();
-     await save(next => { Object.assign(next.sessions[id], { runId: receipt.run_id, status: receipt.status, uncertain: false }); });
+     await save(next => { Object.assign(next.sessions[id], { runId: receipt.run_id, status: receipt.status, uncertain: false, steerIds: [],
+      messageReceipt: { id: key, digest: messageDigest(input.text), ...(floor === undefined ? {} : { floor }), ...(Number.isSafeInteger(receipt.user_row_id) && receipt.user_row_id > 0 ? { nativeRowId: receipt.user_row_id } : {}) } }); });
      observers.get(id)?.abort.abort(); observers.delete(id);
      observe(id, receipt.run_id, current.title);
      return { accepted: true, admissionId: receipt.run_id };
@@ -203,5 +273,5 @@ export async function createRunsService({ api, directory, sharedSessions = [], n
   });
   refuse();
  }
- return { features: RUN_FEATURES, log, projection, async dispatch(...args) { return bound(await dispatch(...args)); }, async stop() { stopped = true; await mcpTools.stop(); await reactions.stop(); for (const item of observers.values()) item.abort.abort(); await api.stop(); await Promise.allSettled([...observers.values()].map(item => item.task)); await writes; } };
+ return { features: RUN_FEATURES, log, projection, async dispatch(...args) { return bound(await dispatch(...args)); }, async stop() { stopped = true; clearInterval(statusTimer); await mcpTools.stop(); await reactions.stop(); for (const item of observers.values()) item.abort.abort(); await api.stop(); await Promise.allSettled([...observers.values()].map(item => item.task).concat(statusPoll ?? [])); await writes; } };
 }

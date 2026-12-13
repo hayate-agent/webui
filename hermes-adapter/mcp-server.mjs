@@ -2,6 +2,7 @@ import { request } from 'node:http';
 import { lstat } from 'node:fs/promises';
 import path from 'node:path';
 import { hermesHome } from './mcp-config.mjs';
+import { centralWorkItemsConnector, yamlServers, CENTRAL_FEATURE } from '../pi-adapter/work-items-central.mjs';
 
 const FEATURE = 'hermes-mcp-server-v1';
 const operations = new Set(['status', 'enable', 'disable', 'setup']);
@@ -34,9 +35,11 @@ function socketRequest(socketPath, action) {
  });
 }
 
-export function withMcpServerControls(service, { profile, env = process.env }) {
+export function withMcpServerControls(service, { profile, env = process.env, workItemsCentral }) {
  // Hermes resolves the explicit default profile to the root, not profiles/default.
- const directory = path.join(hermesHome(env, profile === 'default' ? undefined : profile), 'mcp-gateway');
+ const home = hermesHome(env, profile === 'default' ? undefined : profile);
+ const directory = path.join(home, 'mcp-gateway');
+ workItemsCentral ??= centralWorkItemsConnector({ servers: yamlServers(path.join(home, 'config.yaml')) });
  const socketPath = path.join(directory, 'owner.sock');
  const privateOwnerSocket = async () => {
   const [dir, socket] = await Promise.all([lstat(directory), lstat(socketPath)]);
@@ -49,9 +52,16 @@ export function withMcpServerControls(service, { profile, env = process.env }) {
    try { await privateOwnerSocket(); } catch { throw Error('Hermes MCP owner control is unavailable for this profile.'); }
    return socketRequest(socketPath, op);
   }
+  // Central Work Items of the dashboard's WebUI: one MCP server per WebUI in this profile's config.yaml (mcp_servers).
+  if (input?.action === 'work-items-central') {
+   if (capability !== 'messages') throw Error('Invalid Work Items operation');
+   return workItemsCentral(input);
+  }
   const result = await service.dispatch(capability, input, id);
   if (Array.isArray(result?.features)) {
-   try { await privateOwnerSocket(); return { ...result, features: [...result.features, FEATURE] }; } catch { /* Older or unprovisioned profile. */ }
+   const features = [...result.features, CENTRAL_FEATURE];
+   try { await privateOwnerSocket(); return { ...result, features: [...features, FEATURE] }; } catch { /* Older or unprovisioned profile. */ }
+   return { ...result, features };
   }
   return result;
  } };

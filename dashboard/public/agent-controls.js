@@ -24,6 +24,8 @@ export function createAgentControls({ featuresOf, capabilities, peerRequest, req
     listAgentOsTasks: agentId => peerRequest(agentId, 'streams', { action: 'agentos-tasks' }),
     canListExternalOrders: agentId => has(featuresOf(agentId), 'external-mcp-orders-v1'),
     canManageHermesMcpServer: agentId => has(featuresOf(agentId), 'hermes-mcp-server-v1'),
+    canManageAgentSettings: agentId => has(featuresOf(agentId), 'agent-settings-v1'),
+    agentSettings: (agentId, input) => peerRequest(agentId, 'messages', { action: 'agent-settings', ...input }),
     hermesMcpServer: (agentId, operation) => peerRequest(agentId, operation === 'status' ? 'streams' : 'messages', { action: 'hermes-mcp-server', operation }),
     canManageExternalTools: agentId => has(featuresOf(agentId), 'external-mcp-tools-v1'),
     listExternalIdentities: agentId => peerRequest(agentId, 'streams', { action: 'external-mcp-tools' }),

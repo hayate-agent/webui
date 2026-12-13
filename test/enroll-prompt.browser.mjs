@@ -9,6 +9,8 @@ const promptBuilder = process.env.HAYATE_PLUGINS_SOURCE ? (await import(pathToFi
 // "Invite outbound agent": the operator gets ONE prompt with the dashboard URL and the code already inside,
 // copies it with one click and pastes it into the target agent. Nothing has to be typed or assembled by hand.
 const invites = [];
+const registered = { id: 'existing', name: 'Existing agent', endpoint: 'https://other.example.org', remoteAgent: 'other', adapter: 'hayate', capabilities: ['messages'] };
+const workCode = 'WORK-ITEMS-CODE', workPrompt = `Set up Work Items with ${workCode}`;
 const legacy = process.argv.includes('--legacy') || !!process.env.LEGACY;
 const mismatch = process.argv.includes('--mismatch') || !!process.env.MISMATCH;
 const targetType = process.argv.includes('--pi') ? 'pi' : process.argv.includes('--hayate') ? 'hayate' : process.env.AGENT_TYPE ?? 'hermes';
@@ -21,7 +23,11 @@ const backend = createServer(async (req, res) => {
   if (req.url === '/api/preferences') return out({ theme: 'green', mode: 'system', hidden: [], name: '' });
   if (req.url === '/api/workspace/capabilities') return out({ workspaces: 1, 'agent-hub': 1, 'agent-link-relay': 1, 'local-agent': false, 'project-creation': false });
   if (req.url === '/api/workspace/state') return out({ agent: 'Central', projects: [], streams: [], settings: {} });
-  if (req.url === '/api/workspace/agents') return out({ agents: [], adapters: ['hayate', 'hayate-wss'] });
+  if (req.url === '/api/workspace/agents') return out({ agents: [registered], adapters: ['hayate', 'hayate-wss'] });
+  if (req.url === '/api/work-items/v1/status') return out({ agents: [{ id: registered.id, connected: false, push: true }] });
+  if (req.url === '/api/work-items/v1/deliveries') return out({ deliveries: [] });
+  if (req.url === '/api/work-items/v1/agents/existing/connect') { res.statusCode = 502; return out({ error: 'Offline' }); }
+  if (req.url === '/api/work-items/v1/agents/existing/enrollment' && req.method === 'POST') return out({ code: workCode, prompt: workPrompt, expiresAt: Date.now() + 600000 });
   if (req.url === '/api/workspace/agent-relay' && req.method === 'GET') return out({ agents: [], ...(legacy ? {} : { agentTypes: ['hayate', 'pi', 'hermes'] }) });
   if (req.url === '/api/workspace/agent-relay' && req.method === 'POST') {
     let raw = ''; for await (const chunk of req) raw += chunk; invites.push(JSON.parse(raw));
@@ -32,7 +38,7 @@ const backend = createServer(async (req, res) => {
 await new Promise(resolve => backend.listen(0, '127.0.0.1', resolve));
 const reserve = createServer(); await new Promise(resolve => reserve.listen(0, '127.0.0.1', resolve)); const port = reserve.address().port; await new Promise(resolve => reserve.close(resolve));
 const origin = `http://127.0.0.1:${port}`;
-const dashboard = await createDashboard({ origin, upstream: `http://127.0.0.1:${backend.address().port}` });
+const dashboard = await createDashboard({ origin, upstream: `http://127.0.0.1:${backend.address().port}`, workItems: false });
 const browser = await chromium.launch({ headless: true });
 try {
   const context = await browser.newContext({ viewport: { width: 1180, height: 820 } });
@@ -40,6 +46,19 @@ try {
   const page = await context.newPage(); const errors = []; page.on('pageerror', error => errors.push(error.message));
   await page.goto(origin);
   await page.getByRole('button', { name: 'Agents', exact: true }).first().click();
+  await page.getByRole('heading', { name: 'Awaiting approval (0)' }).waitFor();
+  await page.getByRole('heading', { name: 'Registered agents (1)' }).waitFor();
+  const card = page.getByRole('article', { name: 'Registered agent Existing agent' });
+  await card.getByRole('button', { name: 'Connect Work Items', exact: true }).click();
+  await card.getByRole('status').filter({ hasText: 'setup was not confirmed' }).waitFor();
+  await card.getByRole('button', { name: 'Create Work Items setup prompt' }).click();
+  const workDialog = page.getByRole('dialog', { name: 'Work Items setup' });
+  assert.equal(await workDialog.getByLabel('Work Items setup prompt').inputValue(), workPrompt);
+  assert.equal(await workDialog.getByLabel('Work Items enrollment code').getAttribute('type'), 'password');
+  await workDialog.getByRole('button', { name: 'Copy prompt' }).click();
+  await workDialog.getByRole('status').filter({ hasText: 'Prompt copied' }).waitFor();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), workPrompt);
+  await page.keyboard.press('Escape');
   await page.getByRole('button', { name: 'Invite outbound agent' }).click();
   if (!legacy) {
     await page.getByRole('combobox', { name: 'Agent type', exact: true }).click();

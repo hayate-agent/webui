@@ -1,7 +1,21 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createEventLog, createPiEventNormalizer, MAX_EVENT_BYTES } from '../pi-adapter/event-log.mjs';
-import { createStreamState } from '../dashboard/public/stream-state.js';
+import { createStreamState, ENDED_HOLD_MS } from '../dashboard/public/stream-state.js';
+
+test('status delta updates only the user row with the exact ID', () => {
+ const log = createEventLog();
+ const state = createStreamState({ fetchChanges: async () => ({ events: [] }), reload: async () => {} });
+ state.reset('s', { stream: log.head('s'), messages: [
+  { id: 'first', role: 'user', text: 'repeat', deliveryStatus: 'accepted' },
+  { id: 'second', role: 'user', text: 'repeat', deliveryStatus: 'steer-queued', reactions: [{ emoji: '👍' }], images: [{ index: 0 }] },
+  { id: 'answer', role: 'assistant', text: 'repeat' },
+ ] });
+ for (const [messageId, status] of [['answer', 'completed'], ['missing', 'completed'], ['second', 'completed']]) state.receive(log.append('s', 'message.status', { messageId, status }));
+ assert.deepEqual(state.view.messages.map(row => row.deliveryStatus), ['accepted', 'completed', undefined]);
+ assert.deepEqual(state.view.messages[1].reactions, [{ emoji: '👍' }]);
+ assert.deepEqual(state.view.messages[1].images, [{ index: 0 }]);
+});
 
 test('maintenance status reaches the browser once without a fake chat message or mutation', () => {
  const seen = []; const log = createEventLog();
@@ -11,6 +25,45 @@ test('maintenance status reaches the browser once without a fake chat message or
  state.receive(event); state.receive(event);
  assert.deepEqual(seen, [{ operation: 'compact', status: 'failed', reason: 'provider-refused' }]);
  assert.deepEqual(state.view.messages, []);
+});
+
+test('the answer stays on screen from message.end until its durable entry arrives (no gap)', () => {
+ const log = createEventLog();
+ const state = createStreamState({ fetchChanges: async () => ({ events: [] }), reload: async () => {} });
+ state.reset('s', { messages: [], stream: log.head('s') });
+ const push = (kind, data) => state.receive(log.append('s', kind, data));
+ push('turn.status', { busy: true });
+ push('text.delta', { delta: 'The answer' });
+ push('message.end', { role: 'assistant' }); push('turn.status', { busy: false }); // the real order: the turn ends BEFORE the durable entry
+ assert.equal(state.view.activity.text, 'The answer', 'the durable write is asynchronous: until it lands the text is still shown (it used to vanish for 2-3 s)');
+ push('entry.appended', { message: { id: 'a1', role: 'assistant', text: 'The answer' } });
+ assert.equal(state.view.activity.text, '', 'the durable message takes over; nothing is shown twice');
+ // Text of the NEXT message replaces the ended one instead of being appended to it.
+ push('text.delta', { delta: 'First part' }); push('message.end', { role: 'assistant' }); push('text.delta', { delta: 'Second part' });
+ assert.equal(state.view.activity.text, 'Second part');
+ // A commentary that is made durable does not take newer text with it.
+ push('entry.appended', { message: { id: 'a2', role: 'assistant', text: 'First part', progress: true }, preserveLive: true });
+ assert.equal(state.view.activity.text, 'Second part', 'newer live text is not touched by the older commentary');
+ push('message.end', { role: 'assistant' }); push('turn.status', { busy: false });
+ assert.equal(state.view.activity.text, 'Second part', 'an answer that waits for its entry stays when the turn ends');
+ push('turn.status', { busy: true }); push('text.delta', { delta: 'Third' });
+ assert.equal(state.view.activity.text, 'Third', 'the next turn replaces it');
+ push('turn.status', { busy: false });
+ assert.equal(state.view.activity.text, '', 'text that never ended is the preview of an interrupted turn: it goes with the turn');
+ push('text.delta', { delta: 'x' }); push('message.end', { role: 'toolResult' });
+ assert.equal(state.view.activity.text, '', 'only an assistant answer is kept across message.end');
+});
+
+test('a finished answer whose durable entry never comes is dropped after the hold time', () => {
+ const log = createEventLog(); const jobs = [];
+ const timers = { setTimeout: (fn, ms) => { jobs.push({ fn, ms }); return jobs.length; }, clearTimeout: () => {} };
+ const state = createStreamState({ fetchChanges: async () => ({ events: [] }), reload: async () => {}, timers });
+ state.reset('s', { messages: [], stream: log.head('s') });
+ const push = (kind, data) => state.receive(log.append('s', kind, data));
+ push('text.delta', { delta: 'Lost answer' }); push('message.end', { role: 'assistant' }); push('turn.status', { busy: false });
+ assert.equal(state.view.activity.text, 'Lost answer'); assert.equal(jobs.at(-1).ms, ENDED_HOLD_MS);
+ jobs.at(-1).fn();
+ assert.equal(state.view.activity.text, '', 'bounded: a lost entry does not leave the text for ever');
 });
 
 test('durable commentary and unrelated progress preserve text streamed after message.end', () => {

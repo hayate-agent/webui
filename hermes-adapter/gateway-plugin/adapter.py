@@ -126,7 +126,8 @@ def adapter_class():
             if action == 'read':
                 return {**chats[chat], 'busy': bool(self.inflight.get(chat)),
                         'revision': chats[chat].get('revision', 0),
-                        'commands': chats[chat].get('commands', [])}
+                        'commands': chats[chat].get('commands', []),
+                        'submission_statuses': list(chats[chat].get('submission_statuses', {}).values())}
             operation = payload.get('operation_id')
             if not valid_uuid(operation):
                 raise ValueError('Stable operation UUID required')
@@ -167,7 +168,7 @@ def adapter_class():
                 await self.handle_message(event)
                 # Busy bypass commands may reply inline without a processing-complete hook.
                 receipt = self.state.get(key)
-                if receipt['status'] not in ('completed', 'output-ready', 'failed'):
+                if receipt['status'] not in ('completed', 'output-ready', 'failed', 'cancelled'):
                     await asyncio.wait_for(asyncio.shield(waiter), timeout=15)
             except TimeoutError:
                 pass  # Pending is truthful, not a command completion acknowledgement.
@@ -187,7 +188,8 @@ def adapter_class():
                     return SendResult(success=False, error='Unknown WebUI operation')
                 receipt['output'] = (receipt['output'] + str(content))[-12000:]
                 # Actual output delivery is a native result, even for an inline busy command.
-                receipt['status'] = 'output-ready'
+                if receipt['status'] not in ('completed', 'failed', 'cancelled'):
+                    receipt['status'] = 'output-ready'
                 self.state.set(key, receipt)
                 chats = self.state.get('chats', {})
                 if chat_id in chats:
@@ -203,12 +205,21 @@ def adapter_class():
                 waiter.set_result(True)
             return SendResult(success=True, message_id=str(uuid4()))
 
+        @staticmethod
+        def note_submission_status(row, operation, status):
+            previous = row.get('submission_statuses', {})
+            statuses = {key: value for key, value in previous.items() if key != operation}
+            statuses[operation] = {'id': operation, 'status': status}
+            row['submission_statuses'] = dict(list(statuses.items())[-64:])
+
         async def on_processing_start(self, event):
             self.inflight.setdefault(event.source.chat_id, set()).add(event.message_id)
             async with self.state_lock:
                 chats = self.state.get('chats', {})
                 row = chats.get(event.source.chat_id)
                 if row is not None:
+                    if valid_uuid(event.message_id):
+                        self.note_submission_status(row, event.message_id, 'processing')
                     row['revision'] = row.get('revision', 0) + 1
                     self.state.set('chats', chats)
 
@@ -218,12 +229,16 @@ def adapter_class():
             async with self.state_lock:
                 receipt = self.state.get(key)
                 if receipt:
-                    receipt['status'] = 'completed' if outcome.value == 'success' else 'failed'
+                    receipt['status'] = {'success': 'completed', 'cancelled': 'cancelled'}.get(outcome.value, 'failed')
                     self.state.set(key, receipt)
                     chats = self.state.get('chats', {})
                     chat = event.source.chat_id
                     if chat in chats:
                         chats[chat]['nativeId'] = await self.native_id(chat)
+                        # SUCCESS here only proves platform processing/delivery. The
+                        # runner can successfully deliver a model failure or partial
+                        # answer; it does not expose a run result to this hook.
+                        self.note_submission_status(chats[chat], operation, 'unknown' if outcome.value == 'success' else receipt['status'])
                         chats[chat]['revision'] = chats[chat].get('revision', 0) + 1
                         self.state.set('chats', chats)
             active = self.inflight.get(event.source.chat_id, set())

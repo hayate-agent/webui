@@ -128,7 +128,8 @@ test('installed PI supports native RPC state and entry snapshots', { skip: !proc
   // Fork from one earlier message: the copy stops just before it, the full copy PI makes first is removed, the original is untouched.
   const sourcePage = await (await fetch(`${origin}/api/pi/sessions/${source.id}?view=remote`)).json();
   const secondUser = sourcePage.messages.find(message => message.role === 'user' && message.text === 'Describe this isolated image');
-  assert.ok(secondUser, 'the second user message is in the page');
+  assert.equal(secondUser?.deliveryStatus, 'completed', 'the native branch confirms completion of the image input');
+  assert.equal(sourcePage.messages.find(message => message.role === 'user' && message.text === 'HTTP source history')?.deliveryStatus, 'completed');
   const filesBefore = (await readdir(path.dirname(sourceFile))).sort();
   const sourceBytesBefore = await readFile(sourceFile, 'utf8');
   const partial = await post(`/api/pi/sessions/${source.id}/fork`, { entryId: secondUser.id }); assert.equal(partial.status, 201);

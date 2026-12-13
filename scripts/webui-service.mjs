@@ -6,6 +6,8 @@ import { spawnSync } from 'node:child_process';
 import { loadConfig, configEnvironment, defaultConfigPath } from '../pi-adapter/config.mjs';
 import { startRelayClient } from '../pi-adapter/relay-client.mjs';
 import { startLocal } from './start-local.mjs';
+import { holdReleaseLease } from '../pi-adapter/release-lease.mjs';
+import { realpathSync } from 'node:fs';
 const label = 'net.hayate.pi-webui';
 const script = fileURLToPath(import.meta.url);
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -47,9 +49,11 @@ export async function main(action = 'status', file = defaultConfigPath()) {
   let relay;
   try { if (config.relay) relay = await startRelayClient({ ...config.relay, adapterOrigin: local.adapterOrigin }); }
   catch (error) { await local.stop(); throw error; }
+  // Tell the native update owner which release this live gateway still runs.
+  const releaseLease = await holdReleaseLease().catch(error => { console.error(`Release lease unavailable: ${error.message}`); return async () => {}; });
   console.log(`PI WebUI listening at ${local.origin}; adapter ${local.adapterOrigin}; central relay ${relay ? 'configured' : 'not configured'}`);
   let stopping;
-  const stop = () => { stopping ??= (async () => { await relay?.stop(); await local.stop(); })().catch(error => { console.error(error.message); process.exitCode = 1; }); };
+  const stop = () => { stopping ??= (async () => { await relay?.stop(); await local.stop(); await releaseLease(); })().catch(error => { console.error(error.message); process.exitCode = 1; }); };
   process.once('SIGINT', stop); process.once('SIGTERM', stop); return;
  }
  if (action === 'check') { await loadConfig(file); console.log(`Configuration valid: ${file}`); return; }
@@ -85,4 +89,10 @@ export async function main(action = 'status', file = defaultConfigPath()) {
  else if (action === 'uninstall') { launchctl(['bootout', domain, plist], true); await unlink(plist); }
  else throw Error('Actions: check, install, status, restart, stop, start, uninstall');
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main(process.argv[2], process.argv[3]).catch(error => { console.error(error.message); process.exitCode = 1; });
+// Compare physical paths: launched through a release symlink (`current/...`)
+// without --preserve-symlinks-main, the URLs differ and the service silently did nothing.
+export function invokedDirectly(argv1 = process.argv[1], url = import.meta.url) {
+ if (!argv1) return false;
+ try { return realpathSync(argv1) === realpathSync(fileURLToPath(url)); } catch { return url === pathToFileURL(argv1).href; }
+}
+if (invokedDirectly()) main(process.argv[2], process.argv[3]).catch(error => { console.error(error.message); process.exitCode = 1; });

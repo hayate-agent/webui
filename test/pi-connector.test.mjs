@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { pathToFileURL } from 'node:url';
+import { installConnector } from '../scripts/install-connector.mjs';
 import os from 'node:os';
 import path from 'node:path';
 import { once } from 'node:events';
@@ -396,7 +398,7 @@ test('HTTP distinguishes pre-dispatch rejection from uncertain native throws, in
  }
 });
 
-test('connected sessions are told that the WebUI renders openui blocks; unconnected ones are not', async () => {
+test('installed connector gives connected sessions the OpenUI guide on demand, with an exact inline fallback', async () => {
  const { OPENUI_GUIDE } = await import('../pi-adapter/openui-guide.mjs');
  const directory = await mkdtemp(path.join(os.tmpdir(), 'pi-guide-'));
  const prior = process.env.PI_WEBUI_BRIDGE_DIR;
@@ -404,20 +406,37 @@ test('connected sessions are told that the WebUI renders openui blocks; unconnec
  const server = await createOwnerServer(directory), handlers = new Map();
  const ctx = { mode: 'tui', cwd: directory, isIdle: () => true, abort: async () => {}, sessionManager: {
   getSessionId: () => 'guide-session', getSessionName: () => 'Guide', getBranch: () => [], getLeafId: () => null } };
- connector({ registerCommand: () => {}, on: (name, callback) => handlers.set(name, callback), sendUserMessage: () => {}, setSessionName: () => {} });
  try {
+  const bundle = await installConnector({ home: directory });
+  const { default: installedConnector } = await import(pathToFileURL(bundle));
+  installedConnector({ registerCommand: () => {}, on: (name, callback) => handlers.set(name, callback), sendUserMessage: () => {}, setSessionName: () => {} });
   const hook = handlers.get('before_agent_start');
   assert.equal(hook({ systemPrompt: 'BASE' }), undefined, 'not connected yet: plain code would be shown, so say nothing');
   const registered = once(server.events, 'change'); handlers.get('session_start')({}, ctx); await registered;
   // Registration is complete only after the connector receives its ACK.
   for (let i = 0; i < 100 && !hook({ systemPrompt: 'BASE' }); i++) await new Promise(resolve => setTimeout(resolve, 5));
-  const result = hook({ systemPrompt: 'BASE' });
-  assert.ok(result.systemPrompt.startsWith('BASE\n\n<webui_openui>\n'));
-  assert.ok(result.systemPrompt.includes('language `openui`'), 'names the fence language');
-  assert.ok(result.systemPrompt.includes('Metric(label: string'), 'lists the real components');
-  assert.equal(hook({ systemPrompt: result.systemPrompt }), undefined, 'never appended twice');
+  const { systemPrompt } = hook({ systemPrompt: 'BASE' });
+  assert.ok(systemPrompt.startsWith('BASE\n\n<webui_openui>\n'));
+  assert.match(systemPrompt, /language `openui`/);
+  assert.match(systemPrompt, /`hayate-app`/);
+  assert.ok(systemPrompt.length < 2048, 'only a short reference in the normal prompt');
+  const file = JSON.parse(systemPrompt.match(/read the complete .* guide at ("(?:[^"\\]|\\.)*")\./)[1]);
+  assert.equal(path.dirname(file), directory, 'installed connector serves its own local copy');
+  assert.deepEqual(await readFile(file), Buffer.from(OPENUI_GUIDE), 'the reference is readable and byte-exact');
+  assert.equal(hook({ systemPrompt }), undefined, 'never appended twice');
   assert.equal(hook({}), undefined); assert.equal(hook({ systemPrompt: 7 }), undefined);
-  assert.ok(OPENUI_GUIDE.length < 32000, 'guide stays bounded (it is part of every connected turn)');
+  const fallback = `BASE\n\n<webui_openui>\n${OPENUI_GUIDE}\n</webui_openui>`;
+  await writeFile(file, 'invalid guide');
+  assert.equal(hook({ systemPrompt: 'BASE' }).systemPrompt, fallback, 'altered file causes full fallback');
+  assert.equal(await readFile(file, 'utf8'), 'invalid guide', 'does not overwrite an existing entry');
+  await rm(file);
+  const other = path.join(directory, 'elsewhere.md');
+  await writeFile(other, OPENUI_GUIDE, { mode: 0o600 });
+  await symlink(other, file);
+  assert.equal(hook({ systemPrompt: 'BASE' }).systemPrompt, fallback, 'does not trust a symlink even with the correct bytes');
+  assert.equal(hook({ systemPrompt: fallback }), undefined, 'inline fallback is also deduplicated');
+  await rm(file);
+  assert.equal(hook({ systemPrompt: 'BASE' }).systemPrompt, systemPrompt, 'recovers if the guide is removed');
   // Blocks in the chat reach the dashboard tools, so the agent must be told how; it must never be told they cannot.
   assert.doesNotMatch(OPENUI_GUIDE, /cannot fetch data or call tools/, 'the guide must not deny the tools');
   assert.match(OPENUI_GUIDE, /Query\("<tool>"/); assert.match(OPENUI_GUIDE, /Mutation\("<tool>"/); assert.match(OPENUI_GUIDE, /mcp__<server>__<tool>/);

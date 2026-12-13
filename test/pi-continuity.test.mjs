@@ -143,6 +143,41 @@ test('detached owner preserves PID, busy reservation and exactly one prompt acro
 });
 
 
+test('idle submission returns before settlement and delivers FIFO exactly once after the broker deadline', { timeout: 45_000 }, async () => {
+ const directory = await mkdtemp(path.join(tmpdir(), 'pi-idle-')); const executable = await fixture(directory);
+ let service, probe;
+ try {
+  service = await createPiService({ directory, roots: [directory], sessionRoots: [directory], executable });
+  const origin = `http://127.0.0.1:${service.server.address().port}`, id = 'persistent-test';
+  const post = (route, body) => fetch(origin + route, { method: 'POST', headers: { origin, 'x-hayate-webui': '1', 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(3000) });
+  assert.equal((await post('/api/pi/sessions', { cwd: directory })).status, 201);
+  [probe] = await recoverRpc(directory);
+  await probe.command('prompt', { message: 'running' });
+  const endpoint = `/api/pi/sessions/${id}/prompt`;
+  const first = { text: 'one', mode: 'idle', submissionId: randomUUID() }, second = { ...first, text: 'two', submissionId: randomUUID() };
+  const status = ({ submissionId }) => fetch(`${origin}/api/pi/sessions/${id}/idle-submission?id=${submissionId}`).then(r => r.json());
+  for (const body of [first, first, second]) {
+   const response = await post(endpoint, body);
+   assert.equal(response.status, 202); assert.deepEqual(await response.json(), { queued: true });
+  }
+  assert.equal((await post(endpoint, { ...first, text: 'different' })).status, 409);
+  assert.deepEqual(await status(first), { status: 'queued' });
+  await pause(30_150);
+  assert.deepEqual(await status(first), { status: 'queued' });
+  assert.equal(await readFile(path.join(directory, 'prompts'), 'utf8'), 'running\n');
+  await probe.command('abort');
+  for (let i = 0; i < 50 && (await status(first)).status === 'queued'; i++) await pause(20);
+  assert.deepEqual(await status(first), { status: 'accepted' });
+  assert.deepEqual(await status(second), { status: 'queued' });
+  const duplicate = await post(endpoint, first); assert.deepEqual(await duplicate.json(), { accepted: true });
+  assert.equal(await readFile(path.join(directory, 'prompts'), 'utf8'), 'running\none\n');
+  await probe.command('abort');
+  for (let i = 0; i < 50 && (await status(second)).status === 'queued'; i++) await pause(20);
+  assert.deepEqual(await status(second), { status: 'accepted' });
+  assert.equal(await readFile(path.join(directory, 'prompts'), 'utf8'), 'running\none\ntwo\n');
+ } finally { if (probe) await probe.close({ abort: true }); await service?.stop(); await rm(directory, { recursive: true, force: true }); }
+});
+
 test('hard gateway process death leaves busy native PI alive and recoverable without another prompt', async () => {
  const directory = await mkdtemp(path.join(tmpdir(), 'pk-')); const executable = await fixture(directory);
  const module = fileURLToPath(new URL('../pi-adapter/persistent-rpc.mjs', import.meta.url));

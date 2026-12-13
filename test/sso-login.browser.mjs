@@ -35,20 +35,24 @@ try {
   assert.equal(await crossSite('/api/auth/oidc/start'), 403, 'starting a login cross-site is refused');
   assert.equal(await crossSite('/'), 403);
 
-  const page = await browser.newPage({ viewport: { width: 1000, height: 700 } });
+  const viewport = { width: 1000, height: 700 };
+  const outboundPage = await browser.newPage({ viewport });
   // Requests after a redirect are not routable in Playwright; the request event still shows where the browser went.
-  let providerHit; page.on('request', request => { if (request.url().startsWith('https://idp.example/')) providerHit = request.url(); });
-  await page.goto(origin);
-  const dialog = page.locator('dialog.auth-dialog'); await dialog.waitFor();
-  const sso = dialog.locator('button[data-sso="1"]');
+  await outboundPage.goto(origin);
+  const outboundDialog = outboundPage.locator('dialog.auth-dialog'); await outboundDialog.waitFor();
+  const sso = outboundDialog.locator('button[data-sso="1"]');
   assert.equal(await sso.textContent(), 'Sign in with SSO');
-  assert.equal(await dialog.locator('input').count(), 2, 'password sign-in stays available');
+  assert.equal(await outboundDialog.locator('input').count(), 2, 'password sign-in stays available');
   // The browser leaves for the provider through the WebUI's own start endpoint.
-  const started = page.waitForRequest(request => request.url() === origin + '/api/auth/oidc/start' && request.isNavigationRequest());
-  await sso.click();
-  await started;
-  for (let i = 0; i < 100 && !providerHit; i++) await page.waitForTimeout(50);
-  assert.equal(providerHit, 'https://idp.example/realms/r/auth?client_id=hayate', 'the browser went to the provider');
+  const started = outboundPage.waitForRequest(request => request.url() === origin + '/api/auth/oidc/start' && request.isNavigationRequest());
+  const redirected = outboundPage.waitForRequest(request => request.url().startsWith('https://idp.example/'), { timeout: 5000 });
+  const [, providerRequest] = await Promise.all([started, redirected, sso.click()]);
+  assert.equal(providerRequest.url(), 'https://idp.example/realms/r/auth?client_id=hayate', 'the browser went to the provider');
+  // The fake external IdP can still navigate to a Chromium network-error page after the request is observed.
+  // Use a clean page for the independent callback fixture so that navigation cannot interrupt it.
+  await outboundPage.close();
+  const page = await browser.newPage({ viewport });
+  const dialog = page.locator('dialog.auth-dialog');
 
   // A real cross-site return from the provider: a page on another site navigates the browser to the
   // callback (Sec-Fetch-Site: cross-site). The proxy must pass it to the backend and follow its redirect.

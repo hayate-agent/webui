@@ -127,12 +127,12 @@
   /* Agents panel: the work of the open chat, to the RIGHT of the chat on wide screens, below it on narrow ones. */
   .work-panel { flex: none; margin: 12px 0 0; border: 1px solid var(--line); border-radius: 16px; background: var(--bg); overflow: hidden; display: flex; flex-direction: column; min-height: 0; }
   .work-panel[hidden] { display: none; }
-  .work-panel-tabs { display: flex; flex-wrap: wrap; gap: 4px; padding: 8px 12px; border-bottom: 1px solid var(--line); }
-  .work-panel-tabs[hidden], .work-panel-inline[hidden], .work-panel-inline.is-collapsed { display: none; }
-  .work-panel-tabs button[aria-pressed="true"] { text-decoration: underline; text-underline-offset: .25em; font-weight: 700; }
-  .work-panel-accordion { border-top: 1px solid var(--line); padding-block: 4px; }
+  .work-panel-inline[hidden], .work-panel-inline.is-collapsed { display: none; }
+  /* Past runs / Open jobs: a fold with the same rhythm as the rest of the panel (cards 8px apart, the heading 8px above them). */
+  .work-panel-accordion { border-top: 1px solid var(--line); padding-top: 8px; }
+  .work-panel-accordion > .work-card { margin-top: 8px; }
   .work-panel-accordion > summary { cursor: pointer; }
-  .work-panel-idle { color: var(--muted); font-size: .85em; padding: 3px 4px 8px; }
+  .work-panel-idle { color: var(--muted); font-size: 12px; line-height: 1.4; padding: 0 2px; }
   .work-panel-inline { padding: 10px 12px; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
   .work-panel-inline-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   .workspace-job-controls form, .workspace-job-controls label { display: grid; gap: 5px; }
@@ -145,7 +145,10 @@
   .work-panel-title { font-size: 13px; font-weight: 600; }
   .work-panel-count { margin-right: auto; min-width: 0; font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .workspace-split > .work-panel { order: -1; margin: 8px 0 0; }
-  .work-panel-body { max-height: min(26dvh, 240px); overflow: auto; padding: 10px 12px; display: flex; flex-direction: column; gap: 10px; }
+  .work-panel-body { max-height: min(26dvh, 240px); overflow: auto; padding: 10px 12px; display: flex; flex-direction: column; justify-content: flex-start; align-content: flex-start; gap: 8px; }
+  .work-panel-body > .work-panel-heading { margin-top: 4px; }
+  .work-panel-body > .work-panel-heading:first-child { margin-top: 0; }
+  .work-panel-body > .work-card, .work-panel-accordion > .work-card { flex: none; }
   .work-panel-heading { font-size: 11px; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
   .work-card { border: 1px solid var(--line); border-radius: 12px; padding: 6px 9px; display: flex; flex-direction: column; gap: 3px; background: var(--panel); }
   .work-card[data-state="active"] { border-color: color-mix(in srgb, var(--accent, var(--fg)) 45%, var(--line)); }
@@ -225,6 +228,16 @@
   .work-task > .work-icon { margin-top: 0; width: 13px; height: 13px; }
   .work-task-label { min-width: 0; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .work-task[data-state="completed"] .work-task-label { color: var(--muted); }
+  .work-dispatch-open { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; cursor: pointer; }
+  .work-dispatch-open:focus-visible { outline: 2px solid var(--accent, currentColor); outline-offset: 1px; }
+  .work-dispatch-open > .work-icon { width: 13px; height: 13px; flex: 0 0 auto; }
+  .work-dispatch-open { flex-wrap: wrap; row-gap: 1px; }
+  /* What the step does (up to two lines), then role · model on its own line under it: both stay readable in a narrow panel. */
+  .work-dispatch-open > .work-task-label { flex: 1 1 0; min-width: 0; white-space: normal; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
+  span.work-dispatch-open { cursor: default; }
+  .work-dispatch-step[data-planned="true"] { opacity: .7; }
+  .work-card[data-stale="true"].work-dispatch { opacity: .7; }
+  .work-dispatch-role { min-width: 0; flex: 1 0 100%; padding-left: 19px; font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
   .work-task-more, .work-panel-more { font-size: 11px; color: var(--muted); }
   .work-task-more-button { padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
   .work-task-more-button:focus-visible { outline: 2px solid var(--accent, var(--fg)); outline-offset: 2px; border-radius: 4px; }
@@ -295,6 +308,17 @@
   .workspace-pinned { margin: 0 0 6px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
   .workspace-pin-mark { display: inline-block; flex: none; width: 8px; height: 8px; margin-right: 7px; border-radius: 2px; background: var(--accent); transform: rotate(45deg) scale(.8); vertical-align: 1px; }
   .workspace-stream-row.is-pinned { position: relative; cursor: grab; }
+  .workspace-stream-row.is-reorderable { position: relative; cursor: grab; }
+  .workspace-agent-header [data-sort-button] .dock-icon { width: 15px; height: 15px; }
+  /* Dormant chats rest in their own folded area below the list: quiet, never removed. */
+  .workspace-dormant { margin: 8px 0 0; padding-top: 6px; border-top: 1px solid var(--line); }
+  .workspace-dormant > summary { cursor: pointer; padding: 4px 8px; font-size: 12px; color: var(--muted); list-style: none; user-select: none; }
+  .workspace-dormant > summary::-webkit-details-marker { display: none; }
+  .workspace-dormant > summary::before { content: '▸'; display: inline-block; width: 1em; transition: transform .12s ease-out; }
+  .workspace-dormant[open] > summary::before { transform: rotate(90deg); }
+  .workspace-dormant .workspace-stream-row { opacity: .72; }
+  .workspace-dormant .workspace-stream-row:hover, .workspace-dormant .workspace-stream-row:focus-within { opacity: 1; }
+  @media (prefers-reduced-motion: reduce) { .workspace-dormant > summary::before { transition: none; } }
   .workspace-stream-row.is-dragging { opacity: .45; }
   .workspace-stream-row.is-drop-before::before, .workspace-stream-row.is-drop-last::after { content: ''; position: absolute; left: 6px; right: 6px; height: 2px; border-radius: 1px; background: var(--accent); pointer-events: none; }
   .workspace-stream-row.is-drop-before::before { top: -1px; }
@@ -359,3 +383,8 @@
   .panel-dock { flex-direction: column; justify-content: flex-start; gap: 4px; padding: 12px 6px 0 4px; order: 9; }
   .panel-dock-button { width: 32px; height: 32px; }
 }
+
+  /* Arrow to the newest message: floats over the chat's lower edge, only away from the end. */
+  .chat-to-end { position: absolute; z-index: 40; right: 44px; bottom: 16px; width: 38px; height: 38px; padding: 0; border-radius: 9999px; border: 1px solid var(--line); background: var(--bg); color: var(--fg, inherit); font-size: 18px; line-height: 1; box-shadow: 0 4px 14px rgb(0 0 0 / .22); cursor: pointer; }
+  .chat-to-end:hover, .chat-to-end:focus-visible { background: var(--accent); color: #fff; outline: none; }
+  .chat-to-end[hidden] { display: none; }

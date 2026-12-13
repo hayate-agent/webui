@@ -49,6 +49,27 @@ test('dashboard default starts a canonical Hermes chat with the OpenUI guide', a
  } }]);
 });
 
+test('canonical Hermes records only the user row named by a terminal receipt and restores it on restart', async t => {
+ const { service, gateway, directory, root } = await fixture(t);
+ const dispatch = (input, owner = service) => owner.dispatch('messages', { streamId: 'session', ...input }, randomUUID());
+ await dispatch({ action: 'sessions', operation: 'set', sessionId: 'session', status: 'active' });
+ await dispatch({ action: 'read' });
+ const send = (mode, extra = {}) => dispatch({ action: 'send', text: 'Do not guess a row', id: randomUUID(), mode, ...extra });
+ assert.equal((await send('followUp')).deliveryStatus, 'follow-up-queued');
+ assert.equal((await send('steer', { controlRef: 7 })).deliveryStatus, 'steer-queued');
+ const emit = (sequence, data) => gateway.emit('event', { session_id: 'session', replay_epoch: 'native', seq: sequence, type: 'message.complete', payload: data });
+ emit(1, { status: 'complete' });
+ assert.equal((await dispatch({ action: 'read' })).messages[0].deliveryStatus, 'accepted', 'turn outcome alone does not identify a user message');
+ emit(2, { status: 'complete', persisted_turn: { user_row_id: 1 } });
+ assert.equal((await dispatch({ action: 'read' })).messages[0].deliveryStatus, 'incomplete', 'native todo remains open');
+ emit(3, { status: 'error', persisted_turn: { user_row_id: 1 } });
+ assert.equal((await dispatch({ action: 'read' })).messages[0].deliveryStatus, 'failed');
+ await service.stop();
+ const restarted = await createHermesService({ gateway: new Gateway(), directory, roots: [root], sharedSessions: ['session'] });
+ try { assert.equal((await dispatch({ action: 'read' }, restarted)).messages[0].deliveryStatus, 'failed'); }
+ finally { await restarted.stop(); }
+});
+
 test('dashboard mode preserves genuine steering and unrelated transports', () => {
  assert.deepEqual(captureDeliveryIntent(FEATURES, 'steer', { busy: false, controlRef: 7 }), { mode: 'followUp' });
  for (const activity of [{ busy: true }, { busy: false, busyUnknown: true }, {}]) {

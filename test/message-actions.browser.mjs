@@ -79,7 +79,9 @@ try {
  await editor.press('ArrowDown'); await editor.press('Enter');
  assert.equal(await editor.inputValue(), '/config ');
  assert.equal(sent.length, 0, 'accepting a suggestion does not send');
- await editor.fill('/co'); await editor.press('Escape');
+ await editor.fill('/co'); await page.getByRole('option', { name: '/compact Compact this chat' }).waitFor(); await editor.press('Escape');
+ // Escape closes the list; on a slow machine the list is redrawn once more after the key, so wait for it to be gone instead of counting at once.
+ await page.getByRole('listbox', { name: 'Slash commands' }).waitFor({ state: 'detached', timeout: 5000 });
  assert.equal(await page.getByRole('listbox', { name: 'Slash commands' }).count(), 0);
  catalog = [{ name: 'skill:example', kind: 'skill', description: 'An example' }];
  // Clear the old query before reopening (focus alone refreshes the old token).
@@ -112,10 +114,14 @@ try {
  const sentMessage = sent.find(item => item.action === 'send'); assert.ok(sentMessage, 'the message was sent');
  assert.equal(sentMessage.text, '> Working on it\n> second line\n\nYes please');
  assert.equal(await replyBar.isVisible(), false, 'the bar is gone after sending');
- await page.waitForSelector('.message-quote');
- const quoteBox = await page.locator('.workspace-content .message-quote').last().boundingBox();
- assert.ok(quoteBox && quoteBox.width > 60, 'the sent message shows the quote as a bar');
- assert.equal(await page.locator('.workspace-content article.message').filter({ hasText: 'Yes please' }).last().locator('p').last().textContent(), 'Yes please');
+ const sentRow = page.locator('.workspace-content article.message').filter({ has: page.getByText('Yes please', { exact: true }) });
+ // The chat may rerender after the composer clears. Wait for the quote in this
+ // message, not for any quote in the page followed by a separate global lookup.
+ const sentQuote = sentRow.locator('.message-quote');
+ await sentQuote.waitFor({ state: 'visible' });
+ const quoteWidth = await sentQuote.evaluate(quote => quote.getBoundingClientRect().width);
+ assert.ok(quoteWidth > 60, 'the sent message shows the quote as a bar');
+ assert.equal(await sentRow.locator('p').last().textContent(), 'Yes please');
  if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT.replace(/\.png$/, '-sent.png') });
  sent.length = 0;
  await editor.fill('');
