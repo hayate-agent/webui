@@ -16,14 +16,15 @@ test('agent proxy forwards only the known stream negotiation token, preserves id
   const origin = `http://127.0.0.1:${port}`;
   const dashboard = await createDashboard({ origin, upstream: `http://127.0.0.1:${backend.address().port}` });
   t.after(async () => { await dashboard.stop(); for (const ws of wss.clients) ws.terminate(); wss.close(); backend.closeAllConnections(); await new Promise(resolve => backend.close(resolve)); });
-  for (const features of ['stream-delta-v1, future-untrusted', 'future-untrusted', undefined]) {
+  const expected = { 'stream-delta-v1, future-untrusted': 'stream-delta-v1', 'durable-chat-v1,future-untrusted,stream-delta-v1': 'stream-delta-v1,durable-chat-v1' };
+  for (const features of ['stream-delta-v1, future-untrusted', 'durable-chat-v1,future-untrusted,stream-delta-v1', 'future-untrusted', undefined]) {
     const ws = new WebSocket(origin.replace('http:', 'ws:') + '/api/agent-link/v1/connect', 'hayate.agent-link.v1', { headers: {
       Authorization: 'Bearer ' + 'x'.repeat(43), 'X-Hayate-Agent-ID': '11111111-1111-4111-8111-111111111111',
       ...(features ? { 'X-Hayate-Agent-Features': features } : {}), 'X-Forwarded-User': 'forged', 'X-Private': 'not-forwarded',
     } });
     await once(ws, 'message');
     const headers = seen.at(-1);
-    assert.equal(headers['x-hayate-agent-features'], features?.startsWith('stream-delta-v1') ? 'stream-delta-v1' : undefined);
+    assert.equal(headers['x-hayate-agent-features'], expected[features]);
     assert.equal(headers['x-hayate-agent-id'], '11111111-1111-4111-8111-111111111111');
     assert.equal(headers.authorization, 'Bearer ' + 'x'.repeat(43));
     assert.equal(headers['x-forwarded-user'], undefined); assert.equal(headers['x-private'], undefined);

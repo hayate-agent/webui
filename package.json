@@ -29,6 +29,7 @@
     "test:hermes": "node --test test/hermes-*.test.mjs && node test/hermes.browser.mjs && node test/hermes-native-run.browser.mjs",
     "test:central-browser": "PI_WEBUI_CENTRAL_BROWSER_TEST=1 node test/pi.browser.mjs",
     "test:agent-parity-integration": "node test/agent-parity.integration.mjs",
+    "test:durable-chat-integration": "node test/durable-chat.integration.mjs",
     "test:work-items-machine-integration": "node --test test/work-items-machine.integration.mjs"
   },
   "dependencies": {

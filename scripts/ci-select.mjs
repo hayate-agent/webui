@@ -31,7 +31,7 @@ const runnable = file => unitTest(file) || integrationTest(file) || browserTest(
 // pinned Plugins backend, the PI runtime, a temporary copy); their repository dependencies are
 // literal. Any other computed import is untraceable and selected by every code change.
 export const EXTERNAL_DYNAMIC_IMPORTS = new Set([
-  'test/agent-parity.integration.mjs', 'test/registration.integration.mjs', 'test/standalone.integration.mjs', 'test/pairing.integration.mjs',
+  'test/agent-parity.integration.mjs', 'test/durable-chat.integration.mjs', 'test/registration.integration.mjs', 'test/standalone.integration.mjs', 'test/pairing.integration.mjs',
   'test/websocket.integration.mjs', 'test/enroll-prompt.browser.mjs', 'test/hermes-pairing.test.mjs',
   'test/pi-relay-native.test.mjs', 'test/pi-connector-reload.test.mjs', 'test/agent-read-contract.test.mjs',
   'test/message-time.test.mjs', 'test/work-items-machine-sync.test.mjs',

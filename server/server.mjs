@@ -224,7 +224,8 @@ export async function createDashboard({ origin, upstream, desktop, piUpstream, h
     upgrades++; let upstream;
     const instanceId = req.headers['x-hayate-instance-id'];
     const features = String(req.headers['x-hayate-agent-features'] ?? '').split(',').map(value => value.trim());
-    const supported = ['stream-delta-v1', 'work-items-central-v1'].filter(value => features.includes(value));
+    // durable-chat-v1 lets the backend outbox retry a chat under its stable id.
+    const supported = ['stream-delta-v1', 'work-items-central-v1', 'durable-chat-v1'].filter(value => features.includes(value));
     const remote = (backend.protocol === 'https:' ? httpsRequest : httpRequest)(new URL(req.url, backend), {
       agent: false, ca, servername: upstreamServername ?? apiOrigin.hostname,
       headers: { host: apiOrigin.host, connection: 'Upgrade', upgrade: 'websocket',
