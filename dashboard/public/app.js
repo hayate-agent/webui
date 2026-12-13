@@ -21,7 +21,6 @@ import { registerServiceWorker, syncThemeColor } from './pwa.js';
 import { preferences, applyToPage } from './preferences.js';
 import { openAppearance } from './appearance.js';
 import { installSpeechInput } from './speech-input.js';
-import { openSpeechSettings } from './speech-settings.js';
 // The keyboard must never cover the composer (see viewport-fit.js).
 createViewportFit();
 registerServiceWorker(); syncThemeColor();
@@ -56,7 +55,8 @@ async function request(url, body, method = body === undefined ? 'GET' : 'POST') 
     const action = method === 'GET' ? '' : ' The operation was not automatically retried.';
     throw Object.assign(Error(`The gateway returned an invalid response (HTTP ${response.status}).${action}`), { status: response.status });
   }
-  if (!response.ok) throw Object.assign(Error(result?.error || `HTTP ${response.status}`), { status: response.status });
+  if (!response.ok) throw Object.assign(Error(result?.error || `HTTP ${response.status}`), { status: response.status,
+    ...(typeof result?.code === 'string' ? { code: result.code } : {}), ...(typeof result?.queued === 'boolean' ? { queued: result.queued } : {}) });
   return result;
 }
 // Background update reads never invoke the foreground reauthentication/reload path.
@@ -296,7 +296,7 @@ $('theme').onclick = guarded(async () => {
   await preferences.update({ mode: dark ? 'light' : 'dark' });
 });
 $('appearance').onclick = () => openAppearance(notice);
-$('speech-settings').onclick = () => openSpeechSettings(notice);
+$('speech-settings').onclick = async () => (await import('/speech-settings.js')).openSpeechSettings(notice);
 $('rename').onclick = () => {
   if (!conversation) return;
   $('rename-input').value = conversation.title; $('rename-dialog').showModal();

@@ -21,7 +21,9 @@ import { rowButtonClass, headingButtonClass, iconButtonClass, actionRowClass, di
 import { styleControl, styleAlert } from './ui/control-class.js';
 import { createAccountMenu } from './account-menu.js';
 // Optional frontend projection. No project/agent/secret domain state is stored here.
-import { createClient, createLiveTransport } from '../client.js';
+import { createClient } from '../client.js';
+import { createLiveTransport } from './live-transport.js';
+import { createChatOutboxClient, isExplicitUnsupported } from './chat-outbox-client.js';
 import { discoverAgent, mergeSnapshot, keepKnown, failedSnapshot } from './agent-discovery.js';
 import { watchReload } from './reload-watch.js';
 import { createHistoryViewport } from './history-viewport.js';
@@ -61,7 +63,7 @@ import { installSpeechInput } from './speech-input.js';
 import { sendsOnEnter, labelEnterKey } from './enter-to-send.js';
 import { mountSlashCompletion } from './slash-completion.js';
 import { installTouchGestures } from './touch-gestures.js';
-import { openSpeechSettings } from './speech-settings.js';
+const openSpeechSettings = async notice => (await import('/speech-settings.js')).openSpeechSettings(notice);
 import { openDueSettings } from './work-items-due-settings.js';
 import { syncCentralWorkItems, stableUuid } from './work-items-central.js';
 export { discoverAgent };
@@ -316,7 +318,7 @@ export async function mountWorkspace({ request, notice, markdown, updates, reque
     if (!bar) { bar = node('progress'); bar.max = 1; bar.setAttribute('aria-label', 'Upload progress'); label = node('span', undefined, 'pct'); row.append(label, bar); }
     bar.value = fraction; label.textContent = `${Math.round(fraction * 100)} %`;
   }
-  const sendLabel = send.querySelector('span');
+  const sendLabel = send.querySelector('span'), defaultSendLabel = sendLabel?.textContent;
   async function uploadDraftImage(item, sendChunk) {
     uploading.set(item.id, 0); renderAttachments(); send.dataset.uploading = ''; const idle = sendLabel?.textContent;
     const update = fraction => {
@@ -704,7 +706,9 @@ export async function mountWorkspace({ request, notice, markdown, updates, reque
     if (live?.refused) throw Error(RESUME_REFUSALS[live.refused] ?? RESUME_REFUSALS.default);
     await showAgentStreams(agentId); await selectRemote(agentId, live.id);
   } });
-  chatColumn.append(chatArea, resumeBar.element, composerHost); split.append(stage.element, chatColumn, workPanel.element, dock.element);
+  const outboxStatus = node('p', '', 'workspace-chat-outbox-status');
+  outboxStatus.hidden = true; outboxStatus.setAttribute('role', 'status');
+  chatColumn.append(chatArea, resumeBar.element, outboxStatus, composerHost); split.append(stage.element, chatColumn, workPanel.element, dock.element);
   // The symbols at the right edge: what can be switched on or off for THIS chat. Nothing to switch = no dock, and a switched-off panel takes no room.
   syncDock = () => {
     const shown = stage.state, work = workPanel.state, items = [];
@@ -822,11 +826,12 @@ export async function mountWorkspace({ request, notice, markdown, updates, reque
     lastRoster = signature;
     const generation = ++rosterGeneration;
     clearTimeout(rediscoverTimer);
-    agentRoster = [...(unifiedLocal ? [{ id: 'local', name: state.agent }] : []), ...roster].map(agent => ({ ...agent, features: agentSnapshots.get(agent.id)?.features ?? agent.features }));
+    agentRoster = [...(unifiedLocal ? [{ id: 'local', name: state.agent }] : []), ...roster].map(agent => ({ ...agent, durableChat: agent.features?.includes('durable-chat-v1') === true, features: agentSnapshots.get(agent.id)?.features ?? agent.features }));
     agentPicker.setOptions([...(unifiedLocal ? [] : [{ value: 'local', label: capabilities['local-agent'] === false ? 'Choose an agent' : state.agent, disabled: capabilities['local-agent'] === false }]), ...agentRoster.map(agent => ({ value: agent.id, label: agent.name }))]);
     agentPicker.value = browsingAgent ?? 'local';
     // Paint the roster now. A slow or offline peer must not delay the sidebar or deep-link navigation.
     renderTree();
+    if (remoteSelection) { renderTargets(); refreshOutbox(); }
     if (restoreRevision !== undefined) { const pending = restoreRevision; restoreRevision = undefined; if (pending === navigationRevision) void run(() => navigation.restore())(); }
     const versionHistory = capabilities['runtime-version-history-v1'] === 1;
     updates?.setAgents(updateAgents, versionHistory);
@@ -1412,8 +1417,29 @@ export async function mountWorkspace({ request, notice, markdown, updates, reque
     }
     fragment.append(children(), standalone); if (dormantArea) fragment.append(dormantArea); return fragment;
   }
+  const durableChatAgent = selection => capabilities['chat-outbox-v1'] === 1 && selection && agentRoster.find(agent => agent.id === selection.agentId && agent.durableChat);
+  const canQueueOffline = selection => durableChatAgent(selection)?.connected === false && !selection.conversation?.readOnly && Boolean(selection.conversation || agentSnapshots.get(selection.agentId)?.streams?.some(stream => stream.id === selection.streamId));
+  const outbox = createChatOutboxClient({ request, onChange: (agentId, id) => {
+    if (remoteSelection?.agentId === agentId && remoteSelection.streamId === id) renderOutboxStatus();
+  } });
+  function renderOutboxStatus() {
+    const selection = remoteSelection;
+    const rows = !management && selection ? outbox.list(selection.agentId, selection.streamId) : [];
+    const outstanding = rows.filter(row => row.state === 'queued' || row.state === 'sending').length;
+    const failed = rows.filter(row => row.state === 'failed');
+    const latest = rows.reduce((a, b) => !a || b.updatedAt >= a.updatedAt ? b : a, undefined);
+    const text = [];
+    if (outstanding) text.push(`${outstanding} ${outstanding === 1 ? 'message' : 'messages'} saved by WebUI; awaiting agent admission.`);
+    if (failed.length) text.push(`${failed.length} ${failed.length === 1 ? 'message' : 'messages'} not confirmed by the agent. ${failed.at(-1).error?.message ?? ''}`.trim());
+    if (!text.length && latest?.state === 'delivered') text.push('Message accepted by the agent.');
+    outboxStatus.textContent = text.join(' '); outboxStatus.hidden = !text.length;
+  }
+  function refreshOutbox(selection = remoteSelection) {
+    if (durableChatAgent(selection)) void outbox.refresh(selection.agentId, selection.streamId).catch(() => {});
+  }
   function renderTargets() {
     renderFolder();
+    renderOutboxStatus();
     syncDraft();
     composer.hidden = management;
     const slashAgent = remoteSelection?.agentId ?? browsingAgent;
@@ -1425,7 +1451,11 @@ export async function mountWorkspace({ request, notice, markdown, updates, reque
       ...(slashStream ? { streamId: slashStream } : slashProject ? { projectId: slashProject } : slashCwd ? { cwd: slashCwd } : {}),
     });
     if (management) { agentLabel.hidden = true; projectLabel.hidden = true; chatContext.hidden = true; return; }
-    send.disabled = sending || creatingModelChat || !!remoteSelection?.modelPending || remoteSelection?.stale === true || capabilities['local-agent'] === false && !browsingAgent && !remoteSelection;
+    const offlineQueue = canQueueOffline(remoteSelection);
+    if (sendLabel && !uploading.size) sendLabel.textContent = offlineQueue ? 'Warteschlange' : defaultSendLabel;
+    send.setAttribute('aria-label', offlineQueue ? 'Queue message' : 'Send ↑');
+    send.title = offlineQueue ? 'Für spätere Zustellung speichern (Enter)' : 'Senden (Enter)';
+    send.disabled = sending || creatingModelChat || !!remoteSelection?.modelPending || remoteSelection?.conversation?.readOnly === true || (remoteSelection?.stale === true && !offlineQueue) || capabilities['local-agent'] === false && !browsingAgent && !remoteSelection;
     const existing = Boolean(streamId || remoteSelection);
     agentLabel.hidden = existing; projectLabel.hidden = existing; chatContext.hidden = !existing; myMessages.hidden = !existing;
     const agentId = remoteSelection?.agentId ?? browsingAgent;
@@ -1873,7 +1903,7 @@ export async function mountWorkspace({ request, notice, markdown, updates, reque
     piMode.hidden = !isPi; piStop.hidden = !isPi;
     const deliveryFeatures = agentSnapshots.get(selection.agentId)?.features ?? agent?.features;
     piMode.setOptions(deliveryModeOptions(deliveryFeatures));
-    input.disabled = conversation.readOnly === true; send.disabled = sending || creatingModelChat || !!selection.modelPending || conversation.readOnly === true;
+    input.disabled = conversation.readOnly === true; send.disabled = sending || creatingModelChat || !!selection.modelPending || conversation.readOnly === true || (selection.stale && !canQueueOffline(selection));
     resumeBar.show(conversation.readOnly === true && !conversation.stale && (agentSnapshots.get(selection.agentId)?.features ?? agentRoster.find(item => item.id === selection.agentId)?.features ?? []).includes(RESUME_FEATURE) && String(selection.streamId).startsWith('disk_'), { agentId: selection.agentId, streamId: selection.streamId });
     chatContext.hidden = false;
     const canPick = !conversation.readOnly && controls.canPickModel(selection.agentId);
@@ -2118,13 +2148,14 @@ export async function mountWorkspace({ request, notice, markdown, updates, reque
     remoteSelection?.viewport?.destroy();
     streamId = undefined; browsingAgent = agentId; remoteSelection = { agentId, streamId: id }; navigation.show({ kind: 'chat', agent: agentId, id }); renderTree(); renderTargets();
     workPanel.open(`${agentId}\u0000${id}`);
+    refreshOutbox();
     await showRemote(remoteSelection); input.focus();
   }
   if (capabilities['browser-live-v1'] === 1) {
     const socketURL = new URL('/api/workspace/live', location.href); socketURL.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
     let invalidating = false, changedAgain = false;
     const synchronize = async (event = {}) => {
-      if (event.resync || event.transport === 'fallback') invalidateRoster();
+      if (event.resync || event.transport === 'fallback') { invalidateRoster(); refreshOutbox(); }
       // Streaming selection: deltas arrive on the socket and are never re-read.
       // With a negotiated stream, invalidations are only sent when an event
       // could not be delivered (or the roster changed). Each one is repaired by
@@ -2146,7 +2177,7 @@ export async function mountWorkspace({ request, notice, markdown, updates, reque
       recent.push(frame.envelope); if (recent.length > 256) recent.splice(0, recent.length - 256);
       selection.stream?.receive(frame.envelope);
     };
-    transport = createLiveTransport({ socketURL: socketURL.href, revisionURL: '/api/workspace/revision', onChange: synchronize, onEvent, onRoster: invalidateRoster, onAck: workspace.onAck, onClose: workspace.onClose });
+    transport = createLiveTransport({ socketURL: socketURL.href, revisionURL: '/api/workspace/revision', onChange: synchronize, onEvent, onRoster: invalidateRoster, onChatStatus: outbox.receive, onAck: workspace.onAck, onClose: workspace.onClose });
     transport.start();
     window.addEventListener('pagehide', () => transport.stop());
     window.addEventListener('pageshow', () => transport.start());
@@ -2818,12 +2849,48 @@ export async function mountWorkspace({ request, notice, markdown, updates, reque
       })();
     });
   }
-  composer.onsubmit = event => { event.preventDefault(); if (sending || creatingModelChat || remoteSelection?.modelPending || remoteSelection?.stale) return; sending = true; let ownsSendLock = true; const submittedRevision = ++submissionRevision, submittedDraftRevision = draftRevision; send.disabled = true; renderAttachments(); run(async () => {
+  composer.onsubmit = event => { event.preventDefault(); if (sending || creatingModelChat || remoteSelection?.modelPending || remoteSelection?.conversation?.readOnly || (remoteSelection?.stale && !canQueueOffline(remoteSelection))) return; sending = true; let ownsSendLock = true; const submittedRevision = ++submissionRevision, submittedDraftRevision = draftRevision; send.disabled = true; renderAttachments(); run(async () => {
     try {
     if (!input.value.trim() && !mediaDrafts.list(activeDraftKey).length) return;
     const submittedAgent = remoteSelection?.agentId ?? browsingAgent;
     const submittedDraft = activeDraftKey, submittedReply = reply, submittedFeatures = [...(agentSnapshots.get(submittedAgent)?.features ?? agentRoster.find(agent => agent.id === submittedAgent)?.features ?? [])];
-    const submittedIntent = captureDeliveryIntent(submittedFeatures, piMode.value, remoteSelection?.conversation);
+    const queueTarget = remoteSelection, queueAgent = durableChatAgent(queueTarget);
+    const requestedMode = piMode.value;
+    const queuedDrafts = mediaDrafts.list(submittedDraft), offlineQueue = canQueueOffline(queueTarget);
+    if (offlineQueue && requestedMode === 'idle') throw Error('Send when idle requires a connected agent. Nothing was sent.');
+    const typedForQueue = input.value.trim();
+    const queueText = withReply(typedForQueue, submittedReply);
+    const queueKey = queueTarget && JSON.stringify(['backend-chat', queueTarget.agentId, queueTarget.streamId]);
+    const priorQueue = queueKey && attempts.get(queueKey);
+    const sameQueue = priorQueue?.text === queueText && !queuedDrafts.length;
+    // The outbox admits follow-ups; it does not implement the agent's atomic idle mode.
+    // An uncertain outbox attempt must never migrate to the live path.
+    const queueEligible = capabilities['chat-outbox-v1'] === 1 && queueTarget && requestedMode !== 'idle' && (offlineQueue || requestedMode === 'followUp') && !queuedDrafts.length && !/^\s*\//.test(typedForQueue);
+    let liveFallbackAttempt;
+    if (sameQueue && requestedMode === 'idle') throw Error('A previous submission is still unconfirmed. Nothing was resent.');
+    if (sameQueue || queueEligible) {
+      if (sameQueue && priorQueue.liveFallbackStarted) throw Error('Live delivery is unconfirmed. This message was not resent.');
+      if (capabilities['chat-outbox-v1'] !== 1) throw Error('Durable chat capability is unavailable. This message was not sent.');
+      const attempt = sameQueue ? priorQueue : { id: crypto.randomUUID(), agentId: queueTarget.agentId, streamId: queueTarget.streamId, text: queueText, mode: 'followUp' };
+      attempts.set(queueKey, attempt);
+      sessionStorage.setItem('workspace.pending', JSON.stringify([...attempts]));
+      try {
+        await outbox.submit(attempt);
+      } catch (error) {
+        if (!isExplicitUnsupported(error) || queueTarget?.stale || queueAgent?.connected === false) throw error;
+        liveFallbackAttempt = attempt;
+        attempt.liveFallbackStarted = true;
+        sessionStorage.setItem('workspace.pending', JSON.stringify([...attempts]));
+      }
+      if (!liveFallbackAttempt) {
+        attempts.delete(queueKey);
+        sessionStorage.setItem('workspace.pending', JSON.stringify([...attempts]));
+        if (draftRevision === submittedDraftRevision) clearSentDraft(submittedDraft, typedForQueue);
+        return;
+      }
+    }
+    if (offlineQueue) throw Error('Commands and attachments cannot be queued offline. Nothing was sent.');
+    const submittedIntent = captureDeliveryIntent(submittedFeatures, requestedMode, remoteSelection?.conversation);
     if (submittedAgent) rejectUnsupportedIdle(submittedFeatures, submittedIntent.mode);
     const submittedMode = !remoteSelection && !browsingAgent && capabilities['local-delivery-mode-v1'] !== 1 ? undefined : submittedIntent.mode, submittedControlRef = submittedIntent.controlRef;
     let submittedImages = [...mediaDrafts.list(submittedDraft)];
@@ -2867,7 +2934,7 @@ export async function mountWorkspace({ request, notice, markdown, updates, reque
       }
       // A changed image selection (or text, below) replaces an unconfirmed earlier attempt with a new submission; it never blocks the composer.
       if (attempt && ((attempt.imageDraftIdentity ?? '') !== imageDraftIdentity || attempt.mode !== submittedMode)) attempt = undefined;
-      attempt ??= { id: crypto.randomUUID(), creationKey: crypto.randomUUID(), text, mode: submittedMode };
+      attempt ??= { id: liveFallbackAttempt?.id ?? crypto.randomUUID(), creationKey: crypto.randomUUID(), text, mode: submittedMode };
       if (attempt.text !== text) {
         // Explicit operator policy: a different draft discards the old attempt,
         // never replays it. The new draft gets its own submission identity.
@@ -3005,7 +3072,9 @@ export async function mountWorkspace({ request, notice, markdown, updates, reque
           attempt.idleSubmitted = true;
           sessionStorage.setItem('workspace.pending', JSON.stringify([...attempts]));
         }
-        const deliveryRequest = peerRequest(agentId, 'messages', payload);
+        const deliveryRequest = liveFallbackAttempt
+          ? request(`/api/workspace/agents/${encodeURIComponent(agentId)}/request`, { capability: 'messages', input: payload })
+          : peerRequest(agentId, 'messages', payload);
         let delivery;
         try {
           if (detachedIdle) {
@@ -3055,6 +3124,7 @@ export async function mountWorkspace({ request, notice, markdown, updates, reque
         }
         if (detachedIdle && remoteSelection?.agentId === agentId && remoteSelection.streamId === remoteId) { remoteSelection.signature = undefined; void showRemote(remoteSelection, true).catch(() => {}); }
         if (delivery?.queued !== true) attempts.delete(key);
+        if (liveFallbackAttempt) attempts.delete(queueKey);
         consumeModelChoice?.();
         // The folder choice belongs to this submission until it is delivered: a retry after a failed or
         // unconfirmed first message stays the SAME attempt (same creation key, same chat, same folder).
