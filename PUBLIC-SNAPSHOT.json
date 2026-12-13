@@ -1,5 +1,5 @@
 {
-  "contentDigest": "52d5d220d08ace722f591daf5d66a8ed94989a5c0927db912feae33c02ef82cd",
+  "contentDigest": "4edc9a4b2c417edf7aa14d0b7a494d41101979c292cfc8fc85bba4204ca9e07e",
   "files": [
     {
       "mode": "100644",
@@ -44,7 +44,7 @@
     {
       "mode": "100644",
       "path": "PUBLIC-SOURCE.json",
-      "sha256": "9df0e3e0903c8edaa176dfba883164b3175b3865a08a11b608c02f282174502b"
+      "sha256": "2cec3ed9f77212497a5422bd760bc5ff72e5ffd3273867f6bebcd6e28381962c"
     },
     {
       "mode": "100644",
@@ -134,7 +134,7 @@
     {
       "mode": "100644",
       "path": "dashboard/public/app.js",
-      "sha256": "26734d099da7d05163fc2a8a66a39810b32da30e59373211125a49bd5d8c0397"
+      "sha256": "c1a336b8894dcb9659fb73a95a40e69013c00f28da617ca2bf12bf2ad9532784"
     },
     {
       "mode": "100644",
@@ -190,6 +190,11 @@
       "mode": "100644",
       "path": "dashboard/public/chat-output.css",
       "sha256": "d6a0066df8ee761f35b78923775891b47cb3fc38bfbc67d0b8f5ce34447c21cc"
+    },
+    {
+      "mode": "100644",
+      "path": "dashboard/public/chat-renderer.js",
+      "sha256": "6396c841ed06e12c2a7033fb29fe5430259c562cdd6f6bb6cae98bdcbaec0b67"
     },
     {
       "mode": "100644",
@@ -345,6 +350,11 @@
       "mode": "100644",
       "path": "dashboard/public/markdown-vendor.js",
       "sha256": "e82121797b0f085774380577bf6bb2484c98a9bcf38c4ff0452a0022bbde9cd7"
+    },
+    {
+      "mode": "100644",
+      "path": "dashboard/public/markdown.js",
+      "sha256": "c7b23e9a71a4f3644e3327f9e65bde59fad870535acd6173980bc8a183d622d2"
     },
     {
       "mode": "100644",
@@ -809,7 +819,7 @@
     {
       "mode": "100644",
       "path": "docs/AGENT-DASHBOARD-REFERENCE.md",
-      "sha256": "2c5d561803423419b0aa83cbfe5805bfc510a4d95c1071d7df5232dc8c66caab"
+      "sha256": "18643a1c862489ba8b2143b35332497de62be45eb24dcef55b0c7ec0a7f1d7f4"
     },
     {
       "mode": "100644",
@@ -1169,7 +1179,7 @@
     {
       "mode": "100644",
       "path": "pi-adapter/openui-guide.mjs",
-      "sha256": "29cac3582a731c95cc9333703334df7681d795e65215cea8cd3645779f0cd03a"
+      "sha256": "21fb6d5bf6eae919c351d54dbdd3ab977ffc40621f401a3e0d85a4e777e82e67"
     },
     {
       "mode": "100644",
@@ -1254,7 +1264,7 @@
     {
       "mode": "100644",
       "path": "scripts/build.mjs",
-      "sha256": "9c18e2dd2a3a45e6d2f49f5f1f6ae9e1aa714b58cd60ab3750126a8ea6f004bc"
+      "sha256": "bfc249bc4f282084a54d0352fcbf9e97025aaf4f36dc82157cd9ad088b338a5f"
     },
     {
       "mode": "100644",
@@ -1309,7 +1319,7 @@
     {
       "mode": "100644",
       "path": "scripts/openui-guide.mjs",
-      "sha256": "02b8fb2d50b26c3355160d225625fc36b8f0dcf45429d2de2fd475a9a3c6b479"
+      "sha256": "13b561a1af637d4914b56bfc67d5fab79b60468adec988dc0a43710ce3095ca8"
     },
     {
       "mode": "100644",
@@ -2129,7 +2139,7 @@
     {
       "mode": "100644",
       "path": "test/openui-block.test.mjs",
-      "sha256": "787a716247323e788cf468f39ae33a3619a1641606d10d434b8116ed5424ccb8"
+      "sha256": "e18a40bb368df2822d53a480636424148421bee544e45b1db6e9c68de3751fc2"
     },
     {
       "mode": "100644",
@@ -2779,5 +2789,5 @@
   ],
   "historyPolicy": "fresh public snapshot; no private ancestry or source author metadata",
   "schema": 1,
-  "sourceSHA": "a951ff772b3adf339e98c26f293e71f8862d8b3a"
+  "sourceSHA": "de162af514019af7d7479964c8e8fdc5ef2293d0"
 }
