@@ -1,15 +1,21 @@
 import { openWorkspaceDialog } from './ui/dialog.jsx';
+import { browserPreference, browserSupport, saveSpeechPreference } from './browser-speech.js';
 import { speechRequest } from './speech-input.js';
 
 export function openSpeechSettings(notice = () => {}) {
   return openWorkspaceDialog('Spracheingabe / Speech input', root => {
     const loading = document.createElement('p'); loading.textContent = 'Lade Einstellungen…'; root.append(loading);
     void (async () => {
-      let value = await speechRequest('/settings');
+      const stored = browserPreference();
+      let backendError = '';
+      let value = await speechRequest('/settings').catch(e => {
+        backendError = e.message;
+        return { enabled: false, provider: 'openai', models: [], baseUrl: '', model: '' };
+      });
       if (!root.open) return;
       loading.remove();
       const form = document.createElement('form'); root.append(form);
-      const text = document.createElement('p'); text.textContent = 'Audio wird nur zur Transkription übertragen. Das Ergebnis erscheint als bearbeitbarer Entwurf und wird nicht automatisch gesendet. „Lokal“ bedeutet auf dem WebUI-Server.'; form.append(text);
+      const text = document.createElement('p'); text.textContent = 'Das Ergebnis erscheint als bearbeitbarer Entwurf und wird nicht automatisch gesendet. Die Browser-Auswahl gilt nur auf diesem Gerät.'; form.append(text);
       const field = (label, type = 'text') => {
         const row = document.createElement('label'); row.textContent = label;
         const input = document.createElement('input'); input.type = type; row.append(input); form.append(row); return input;
@@ -19,8 +25,10 @@ export function openSpeechSettings(notice = () => {}) {
         for (const [id, title] of options) { const option = document.createElement('option'); option.value = id; option.textContent = title; input.append(option); }
         row.append(input); form.append(row); return input;
       };
-      const enabled = field('Spracheingabe aktivieren', 'checkbox'); enabled.checked = value.enabled;
-      const provider = select('Provider', [['openai', 'OpenAI-kompatibel (lokal / remote)'], ['whispercpp', 'whisper.cpp Server'], ['local', 'Lokales CPU-Modell (verwaltet)']]); provider.value = value.provider;
+      const enabled = field('Spracheingabe aktivieren', 'checkbox'); enabled.checked = stored?.enabled ?? value.enabled;
+      const provider = select('Provider', [['browser', 'Browser · Web Speech API'], ['device', 'Browser · nur auf diesem Gerät'], ['openai', 'OpenAI-kompatibel (lokal / remote)'], ['whispercpp', 'whisper.cpp Server'], ['local', 'CPU-Modell auf dem WebUI-Server']]); provider.value = stored?.provider ?? value.provider;
+      const language = field('Browsersprache (z. B. de-DE)'); language.value = stored?.lang ?? navigator.language;
+      const isBrowser = () => ['browser','device'].includes(provider.value);
       const base = field('API-Basis-URL'); base.value = value.baseUrl;
       const model = field('Modell'); model.value = value.model;
       const modelHelp = document.createElement('p'); modelHelp.textContent = 'Die Spracherkennung übernimmt das gewählte Modell automatisch. Keine Sprachumschaltung oder Sprachvorgabe. Passt die Erkennung nicht, Modell oder Provider wechseln.'; form.append(modelHelp);
@@ -48,18 +56,40 @@ export function openSpeechSettings(notice = () => {}) {
       });
       const cancel = action('Download abbrechen', async () => { await speechRequest('/models/cancel', {}); });
       const mode = () => {
+        const browser = isBrowser();
+        language.parentElement.hidden = !browser;
+        for (const control of [base,model,secret,remove]) control.parentElement.hidden = browser;
+        local.hidden = modelHelp.hidden = browser;
+        const issue = browser ? browserSupport(provider.value) : backendError;
+        save.disabled = !!issue && (!browser || enabled.checked);
+        error.textContent = issue;
+        if (browser) {
+          help.textContent = provider.value === 'device' ? 'Nur auf diesem Gerät. Benötigt Browser-Unterstützung und ein installiertes Sprachpaket. Kein automatischer Wechsel zu einem Server.' : 'Kein Audio-Upload an Hayate. Je nach Browser kann der Browseranbieter Audio auf seinen Servern verarbeiten.';
+          return;
+        }
         const managed = provider.value === 'local';
         base.disabled = managed; secret.disabled = managed; remove.disabled = managed;
         help.textContent = managed ? 'Lokales Modell vor dem Aufnehmen herunterladen und Einstellungen speichern. large-v3-turbo bietet eine stärkere Alternative zu base; CPU-Transkription kann deutlich länger dauern.'
           : provider.value === 'whispercpp' ? 'Basis-URL ohne /inference. Der Server muss Browseraudio dekodieren können (z. B. whisper-server --convert).'
           : 'Basis-URL z. B. https://api.openai.com/v1. Private/HTTP-Provider müssen vom Deployment über HAYATE_SPEECH_ALLOWED_ORIGINS freigegeben sein.';
       };
-      provider.onchange = () => { if (provider.value === 'local') model.value = 'large-v3-turbo'; mode(); }; mode(); update();
+      enabled.onchange = mode;
+      provider.onchange = () => { if (provider.value === 'local' && value.provider !== 'local') model.value = 'large-v3-turbo'; else if (provider.value === value.provider) model.value = value.model; mode(); }; mode(); update();
       form.onsubmit = async event => {
         event.preventDefault(); save.disabled = true; error.textContent = '';
         try {
+          if (isBrowser()) {
+            if (enabled.checked && browserSupport(provider.value)) throw Error(browserSupport(provider.value));
+            const lang = Intl.getCanonicalLocales(language.value.trim() || navigator.language)[0];
+            saveSpeechPreference({ provider: provider.value, enabled: enabled.checked, lang });
+            secret.value = ''; remove.checked = false;
+            error.textContent = 'Gespeichert. Die Auswahl gilt für diesen Browser.';
+            document.dispatchEvent(new Event('speech-settings-changed')); return;
+          }
+          if (backendError) throw Error(backendError);
           value = await speechRequest('/settings', { revision: value.revision, enabled: enabled.checked, provider: provider.value,
             baseUrl: base.value, model: model.value, ...(secret.value ? { apiKey: secret.value } : {}), removeKey: remove.checked });
+          if (browserPreference()) saveSpeechPreference(null);
           secret.value = ''; remove.checked = false; secret.placeholder = value.apiKeyConfigured ? 'Schlüssel gespeichert' : 'Optional';
           error.textContent = 'Gespeichert. Mikrofonbutton am Chat verwenden, um die Transkription zu testen.';
           document.dispatchEvent(new Event('speech-settings-changed')); update();
@@ -68,6 +98,7 @@ export function openSpeechSettings(notice = () => {}) {
       let timer;
       const poll = async () => {
         if (!root.open) return;
+        if (isBrowser() || backendError) { timer = setTimeout(poll, 2000); return; }
         try { const latest = await speechRequest('/settings'); value.job = latest.job; value.models = latest.models; update(); }
         catch (e) { error.textContent = e.message; }
         if (root.open) timer = setTimeout(poll, 2000);

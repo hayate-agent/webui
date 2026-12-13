@@ -1,3 +1,4 @@
+import { browserPreference, browserSupport, speechKey, startRecognition } from './browser-speech.js';
 import { sendsOnEnter } from './enter-to-send.js';
 // One recording belongs to one draft generation. No chat/model requests here.
 export async function speechRequest(...args) {
@@ -6,6 +7,12 @@ export async function speechRequest(...args) {
 
 export function installSpeechInput({ composer, input, send, button, status, key, notice, canStart = () => true }) {
   let settings, state = 'idle', generation = 0, stream, recorder, timer, upload;
+  let recognition, refreshId = 0;
+  const append = text => {
+    if (!text) return notice('Keine Sprache erkannt.');
+    input.value += (input.value && !/\s$/.test(input.value) ? '\n' : '') + text;
+    input.dispatchEvent(new Event('input', { bubbles: true })); input.focus();
+  };
   const tracksOff = () => { stream?.getTracks().forEach(track => track.stop()); stream = undefined; };
   let lastState;
   const announcement = document.createElement('span'); announcement.className = 'sr-only';
@@ -13,7 +20,9 @@ export function installSpeechInput({ composer, input, send, button, status, key,
   status.after(announcement);
   const paint = message => {
     button.hidden = !settings?.enabled;
-    button.disabled = !canStart() || input.disabled || !navigator.mediaDevices?.getUserMedia || !globalThis.MediaRecorder || !globalThis.isSecureContext || !['idle', 'recording'].includes(state);
+    const browser = ['browser','device'].includes(settings?.provider);
+    const unavailable = browser ? browserSupport(settings.provider) : !navigator.mediaDevices?.getUserMedia || !globalThis.MediaRecorder || !globalThis.isSecureContext;
+    button.disabled = !canStart() || input.disabled || !!unavailable || !['idle', 'recording'].includes(state);
     button.setAttribute('aria-label', state === 'recording' ? 'Stop recording' : state === 'transcribing' ? 'Transcribing speech' : 'Record speech');
     button.title = button.disabled && state === 'idle' ? 'Microphone needs HTTPS and a supported browser' : state === 'recording' ? 'Aufnahme stoppen · Esc zum Verwerfen' : 'Sprache aufnehmen';
     button.setAttribute('aria-pressed', String(state === 'recording'));
@@ -28,21 +37,45 @@ export function installSpeechInput({ composer, input, send, button, status, key,
   const reset = () => { clearInterval(timer); timer = undefined; tracksOff(); recorder = undefined; state = 'idle'; paint(''); };
   const abort = () => {
     generation++; upload?.abort(); upload = undefined;
+    try { recognition?.abort(); } catch { /* already stopped */ } recognition = undefined;
     if (recorder?.state === 'recording') recorder.stop();
     reset();
   };
   const refresh = async () => {
-    try { settings = await speechRequest('/settings'); if (!settings.enabled) abort(); paint(state === 'idle' ? '' : status.textContent); }
-    catch { settings = undefined; abort(); }
+    const id = ++refreshId;
+    try {
+      const next = browserPreference() ?? await speechRequest('/settings');
+      if (id !== refreshId) return;
+      if (!next.enabled || settings?.provider !== next.provider) abort();
+      settings = next; paint(state === 'idle' ? '' : status.textContent);
+    } catch { if (id === refreshId) { settings = undefined; abort(); } }
   };
   button.onclick = async () => {
-    if (state === 'recording') { state = 'stopping'; paint('Aufnahme wird beendet…'); clearInterval(timer); recorder.stop(); tracksOff(); return; }
+    if (state === 'recording') {
+      state = 'stopping'; paint('Aufnahme wird beendet…'); clearInterval(timer);
+      if (recognition) {
+        timer = setTimeout(() => { abort(); notice('Spracherkennung antwortet nicht.'); }, 10000);
+        try { recognition.stop(); } catch { abort(); notice('Spracherkennung wurde beendet.'); }
+      } else { recorder.stop(); tracksOff(); }
+      return;
+    }
     if (state !== 'idle' || !canStart()) return;
     const token = ++generation, draft = key();
     const recordingSettings = { ...settings };
     const current = () => token === generation && draft === key() && composer.isConnected && !composer.hidden;
     state = 'permission'; paint('Mikrofon wird freigegeben…');
     try {
+      if (['browser','device'].includes(recordingSettings.provider)) {
+        const finish = (text, error) => {
+          if (!current()) return;
+          recognition = undefined; reset();
+          if (error) notice(error); else append(text);
+        };
+        recognition = startRecognition(recordingSettings, text => finish(text), error => finish('', error));
+        state = 'recording'; paint('Aufnahme läuft · Browser');
+        timer = setTimeout(() => { if (current()) button.click(); else abort(); }, 120000);
+        return;
+      }
       const acquired = await navigator.mediaDevices.getUserMedia({ audio: true });
       if (!current()) { acquired.getTracks().forEach(track => track.stop()); return; }
       stream = acquired;
@@ -66,9 +99,7 @@ export function installSpeechInput({ composer, input, send, button, status, key,
           if (!audio.size) throw Error('Keine Aufnahme vorhanden.');
           const result = await speechRequest('/transcriptions', undefined, { method: 'POST', headers: { 'Content-Type': mimeType, 'X-Hayate-WebUI': '1' }, body: audio, signal: upload.signal });
           if (!current()) return;
-          if (!result.text) { notice('Keine Sprache erkannt.'); return; }
-          input.value += (input.value && !/\s$/.test(input.value) ? '\n' : '') + result.text;
-          input.dispatchEvent(new Event('input', { bubbles: true })); input.focus();
+          append(result.text);
         } catch (error) { if (current() && error.name !== 'AbortError') notice(error.message); }
         finally { if (current()) { upload = undefined; reset(); } }
       };
@@ -94,6 +125,8 @@ export function installSpeechInput({ composer, input, send, button, status, key,
   const hidden = () => { if (document.hidden) abort(); };
   document.addEventListener('visibilitychange', hidden);
   const changed = () => { abort(); void refresh(); };
+  const storage = event => { if (event.key === speechKey || event.key === null) changed(); };
+  window.addEventListener('storage', storage);
   document.addEventListener('speech-settings-changed', changed);
   window.addEventListener('pagehide', abort);
   // Catches lock/hide changes without observing every rendered chat token.
@@ -106,6 +139,7 @@ export function installSpeechInput({ composer, input, send, button, status, key,
   layoutObserver.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden'] });
   void refresh();
   return { cancel: abort, refresh, get busy() { return state !== 'idle'; }, destroy() {
+    refreshId++; window.removeEventListener('storage', storage);
     abort(); announcement.remove(); observer.disconnect(); layoutObserver.disconnect(); document.removeEventListener('visibilitychange', hidden); document.removeEventListener('speech-settings-changed', changed);
     window.removeEventListener('pagehide', abort); composer.removeEventListener('submit', blockSend, true); composer.removeEventListener('keydown', escape); input.removeEventListener('keydown', blockEnter, true);
   } };

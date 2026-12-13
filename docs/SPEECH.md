@@ -4,7 +4,11 @@ Speech input transcribes a microphone recording into the current chat draft. It
 works before the normal PI/Hayate send path; it does not change the chat model,
 submit a message automatically, store an audio attachment, or implement TTS.
 
-## Configure through the WebUI
+## Browser or backend
+
+In **Workspace settings → Spracheingabe / Speech input**, choose **Browser · Web Speech API** to dictate without uploading recordings to Hayate. The browser may use its vendor's cloud service. **Browser · nur auf diesem Gerät** requires `SpeechRecognition.processLocally` and an installed language pack; if unsupported it does not switch to a remote service. Set a BCP 47 language such as `de-DE`. The mode, enabled flag and language are stored on this browser/origin only. No transcript or credential is stored with this preference. Browser choices leave the shared backend unchanged. Select and save a server provider to switch back.
+
+## Configure a backend through the WebUI
 
 Open **Workspace settings (⋮) → Spracheingabe / Speech input**. The legacy view
 has a **Spracheingabe** header button. Enable the feature, choose the provider,
