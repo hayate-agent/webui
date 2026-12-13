@@ -4,7 +4,7 @@
 // `work-list-v1` AND there is something to show, and polls only while the chat is open and the tab is visible.
 import { stageButtonClass } from './ui/button-class.js';
 import { iconAction } from './icon-action.js';
-import { isMainThread, visibleWork, cardState, stepState, panelSections, orderOfRun, isLegacyChatOrder, summary, headerCount, dispatchChecklists, stepLabel } from './work-order.js';
+import { isMainThread, visibleWork, cardState, stepState, panelSections, orderOfRun, isLegacyChatOrder, summary, headerCount, parallelActivity, dispatchChecklists, stepLabel } from './work-order.js';
 import { layoutKey } from './layout-state.js';
 import { whenText, finishedRuns } from './work-time.js';
 export { isMainThread, visibleWork, summary };
@@ -282,6 +282,8 @@ export function createWorkPanel({ fetchWork, supported, showDetail, controlOrder
       // Main is always the first thing: an idle chat that only has open jobs still shows an idle Main, so the jobs never pass for current work.
       if (main.length) { body.append(el('div', 'work-panel-heading', 'Main thread')); section('', main); }
       else { body.append(el('div', 'work-panel-heading', 'Main thread')); body.append(el('div', 'work-panel-idle', 'No active chat turn')); }
+      const parallel = parallelActivity(live);
+      if (parallel && !stale) body.append(el('div', 'work-panel-heading', parallel));
       for (const group of liveDispatches) checklist(group);
       if (workers.length) { body.append(el('div', 'work-panel-heading', 'Dispatcher & worker runs')); section('', workers.sort((a, b) => Number(b.source === 'router') - Number(a.source === 'router'))); }
       if (pastDispatches.length) { const group = accordion('Past dispatches', pastDispatches.length); for (const item of pastDispatches) checklist(item, group); }

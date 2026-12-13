@@ -1,6 +1,7 @@
-/** Agent commands (send, stop, media chunks, dialog answers) with a stable opId.
+/** Agent commands with a stable opId. Chat sends go through the REST API;
+ * delivery and chat status can arrive independently on the live WebSocket.
  *
- * Preferred path: a `command` frame on the healthy live WebSocket, acknowledged
+ * Other commands prefer a `command` frame on the healthy live WebSocket, acknowledged
  * by an `ack` frame. Fallback: POST with the SAME opId. The server keeps one
  * ledger for both paths, so a command executes at most once even when a frame
  * was delivered but its acknowledgement was lost. Nothing is replayed blindly:
@@ -22,6 +23,7 @@ export function createCommandChannel({ transport, post, ackTimeoutMs = 30000, ti
   disconnected() { for (const opId of [...pending.keys()]) settle(opId, undefined); },
   async run({ agentId, capability, input, opId = issueOpId(now() + serverOffsetMs) }) {
    const frame = { type: 'command', opId, agentId, capability, input };
+   if (capability === 'messages' && input?.action === 'send') return post(frame);
    let outcome;
    if (!pending.has(opId) && transport.command?.(frame)) {
     outcome = await new Promise(resolve => pending.set(opId, { resolve, timer: timers.setTimeout(() => settle(opId, undefined), ackTimeoutMs) }));

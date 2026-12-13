@@ -119,8 +119,16 @@ try {
  // message, not for any quote in the page followed by a separate global lookup.
  const sentQuote = sentRow.locator('.message-quote');
  await sentQuote.waitFor({ state: 'visible' });
- const quoteWidth = await sentQuote.evaluate(quote => quote.getBoundingClientRect().width);
- assert.ok(quoteWidth > 60, 'the sent message shows the quote as a bar');
+ // A visible node can be detached between locator resolution and layout.
+ // Re-resolve the exact message on each frame and measure in the same DOM turn.
+ const quoteWidth = await page.waitForFunction(() => {
+   const row = [...document.querySelectorAll('.workspace-content article.message')]
+     .find(article => [...article.querySelectorAll('p')].some(p => p.textContent === 'Yes please'));
+   const width = row?.querySelector('.message-quote')?.getBoundingClientRect().width;
+   return width > 60 && width;
+ }, undefined, { timeout: 5000 });
+ assert.ok(await quoteWidth.jsonValue() > 60, 'the sent message shows the quote as a bar');
+ await quoteWidth.dispose();
  assert.equal(await sentRow.locator('p').last().textContent(), 'Yes please');
  if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT.replace(/\.png$/, '-sent.png') });
  sent.length = 0;

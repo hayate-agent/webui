@@ -9,7 +9,7 @@ import { navToggleClass } from './ui/button-class.js';
 
 const query = window.matchMedia('(max-width: 760px)');
 // Anything that navigates (conversation, project, agent, "new chat") closes the drawer;
-// expanding a project (summary chevron) and the per-item menus (⋮) keep it open.
+// expanding a project (summary chevron) and the per-item menus keep it open.
 const closers = '#new, #chats button, .workspace-stream-row > button:first-child, .workspace-agent-heading, .workspace-agent-heading-row > button:nth-child(2), .workspace-tree summary > button:first-child, .workspace-activity-item';
 const toggles = new Set();
 const HISTORY_MARK = 'hayateDrawer';

@@ -67,6 +67,12 @@ const ROLES = new Set(['simple', 'medium', 'high']);
 /** The Dispatcher sub-tasks of ONE dispatch as a checklist: each worker run that names a step and a complexity role (the agent reports both)
  * is one item "role · model", ordered by step number. The routing (classifier) run is not a sub-task. Records without a dispatch or without
  * step metadata (older agents, the plain worker strategy) are not grouped: they keep their own card. */
+export function parallelActivity(records) {
+  const active = records.filter(r => r.source === 'worker' && r.state === 'active' && r.dispatchId && !r.backgroundJob);
+  const count = new Set(active.map(r => r.dispatchId)).size;
+  return count > 1 ? `${count} parallel dispatches · ${active.length} active workers` : '';
+}
+
 export function dispatchChecklists(records) {
   const groups = new Map();
   for (const record of Array.isArray(records) ? records : []) {

@@ -25,11 +25,13 @@ body .workspace-screen>header{background:var(--bg);padding:16px 24px;border-bott
 body .workspace-screen>header .agent-picker{width:100%;max-width:170px;justify-self:end}
 body .workspace-screen>header .agent-picker select{width:100%;max-width:170px;min-width:0;text-overflow:ellipsis;padding:5px 8px;font-size:12px}
 body .workspace-screen>header>button{width:36px;max-width:36px;padding:4px;justify-self:end}
-body .workspace-tree .workspace-stream-row{display:grid;grid-template-columns:minmax(0,1fr) 36px;align-items:start;margin-left:4px}
+body .workspace-tree .workspace-stream-row{display:grid;grid-template-columns:minmax(0,1fr) 36px;align-items:center;margin-left:4px}
 body .workspace-tree .workspace-stream-row>button:first-child{display:-webkit-box;width:100%;min-width:0;white-space:normal;overflow-wrap:anywhere;line-height:1.45;-webkit-line-clamp:3;-webkit-box-orient:vertical;padding:8px 10px;text-align:left}
 body .workspace-tree .workspace-agent-heading{white-space:normal;overflow-wrap:anywhere;text-align:left;line-height:1.4}
 body .workspace-tree summary>button:first-child{-webkit-line-clamp:3;white-space:normal}
-body .workspace-tree .workspace-stream-row>button:last-child{align-self:start;margin-top:4px}
+body .workspace-tree .workspace-icon-button,body .chat-heading-controls .workspace-icon-button{display:grid;place-items:center;padding:0}
+body .workspace-tree .workspace-icon-button .dock-icon,body .chat-heading-controls .workspace-icon-button .dock-icon{width:16px;height:16px}
+.workspace-disclosure[aria-expanded=true] .dock-icon{transform:rotate(90deg)}
 body .workspace-screen>header h1{font-size:20px}
 body .workspace-screen>.workspace-error:not([hidden]){margin:12px 24px}
 body .workspace-content{padding:32px max(24px,calc((100% - 800px)/2));background:var(--panel);overflow-x:hidden;container:chat/inline-size}

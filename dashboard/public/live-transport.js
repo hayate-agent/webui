@@ -3,7 +3,7 @@
  * (`event`, stream-delta-v1) passed to `onEvent` without any HTTP read.
  * Mutations never enter its retry path.
  */
-export function createLiveTransport({ socketURL, revisionURL, onChange, onEvent, onAck, onClose = () => {}, onState = () => {}, WebSocketClass = WebSocket, fetcher = fetch, timers = globalThis, pollMs = 10000, retryMs = 15000 }) {
+export function createLiveTransport({ socketURL, revisionURL, onChange, onEvent, onAck, onRoster, onClose = () => {}, onState = () => {}, WebSocketClass = WebSocket, fetcher = fetch, timers = globalThis, pollMs = 10000, retryMs = 15000 }) {
  let socket, pollTimer, retryTimer, connectTimer, generation = 0, stopped = true, controller, revision;
  let mode = 'stopped', polling = false, refreshing = false, dirty = false;
  async function changed(event) {
@@ -63,6 +63,7 @@ export function createLiveTransport({ socketURL, revisionURL, onChange, onEvent,
    let frame; try { frame = JSON.parse(event.data); } catch { socket.close(1008); return; }
    if (frame.type === 'ack' && onAck && typeof frame.opId === 'string') { try { onAck(frame); } catch { onState('ack-error'); } return; }
    if (frame.type === 'event' && onEvent && frame.envelope && typeof frame.agentId === 'string') { try { onEvent(frame); } catch { onState('event-error'); } return; }
+   if (frame.type === 'roster') { try { onRoster?.(); } catch { onState('roster-error'); } return; }
    if (frame.type !== 'changed' || typeof frame.revision !== 'string') return;
    if (frame.revision === revision) return;
    revision = frame.revision;

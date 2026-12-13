@@ -38,7 +38,8 @@ export function createDashboardStage({ markdown, layout, onChange }) {
   const bar = document.createElement('div'); bar.className = 'dashboard-stage-bar';
   const title = document.createElement('strong'); title.className = 'dashboard-stage-title'; title.textContent = 'Dashboard';
   const button = (label, onclick) => { const item = document.createElement('button'); item.type = 'button'; item.className = stageButtonClass; item.textContent = label; item.onclick = onclick; return item; };
-  const previous = button('◀', () => step(-1)), next = button('▶', () => step(1)), latest = button('Latest', () => select(versions.length - 1));
+  const previous = button('', () => step(-1)), next = button('', () => step(1)), latest = button('Latest', () => select(versions.length - 1));
+  previous.append(dockIcon('chevron-left')); next.append(dockIcon('chevron-right'));
   const toggle = iconAction('dashboard', 'Collapse dashboard');
   toggle.onclick = () => {
     const collapse = !isCollapsed();
@@ -63,7 +64,8 @@ export function createDashboardStage({ markdown, layout, onChange }) {
   maximize.onclick = () => setMaximized(frame === undefined);
   previous.setAttribute('aria-label', 'Previous dashboard version'); next.setAttribute('aria-label', 'Next dashboard version');
   const position = document.createElement('span'); position.className = 'dashboard-stage-position'; position.setAttribute('role', 'status');
-  bar.append(title, previous, position, next, latest, maximize, toggle);
+  const pager = document.createElement('div'); pager.className = 'dashboard-stage-pager';
+  pager.append(previous, position, next); bar.append(title, pager, latest, maximize, toggle);
   const content = document.createElement('div'); content.className = 'dashboard-stage-body';
   element.append(bar, content);
   let versions = [], index = -1, selectedId, key, context, shownSignature, fresh = false;

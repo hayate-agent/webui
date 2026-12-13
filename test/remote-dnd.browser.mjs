@@ -112,8 +112,12 @@ try {
  const heads = { randy: page.locator('[data-agent-id="randy"] .workspace-agent-header'), akira: page.locator('[data-agent-id="akira"] .workspace-agent-header') };
  await drag(page, heads.randy, heads.akira, { x: 20, y: 3 }, false);
  assert.equal(await marked(page, '.workspace-agent-group[data-agent-id="akira"]', 'is-drop-before'), true, 'upper half: the line is above Akira');
- await heads.akira.hover({ position: { x: 20, y: 20 } });
- await page.mouse.move(...(await (async () => { const b = await page.locator('.workspace-agent-group[data-agent-id="akira"]').boundingBox(); return [b.x + 20, b.y + b.height - 4]; })()), { steps: 2 });
+ const akiraGroup = page.locator('.workspace-agent-group[data-agent-id="akira"]');
+ const lower = await akiraGroup.boundingBox();
+ // Native dragover is throttled. Keep moving within the lower half until Chromium delivers it.
+ for (let i = 0; i < 12 && !(await akiraGroup.evaluate(el => el.classList.contains('is-drop-after'))); i++) {
+  await page.mouse.move(lower.x + 20 + i % 2 * 4, lower.y + lower.height - 4, { steps: 3 });
+ }
  assert.equal(await marked(page, '.workspace-agent-group[data-agent-id="akira"]', 'is-drop-after'), true, 'lower half: the line is below Akira');
  await page.mouse.move(2, 2); await page.mouse.up(); await page.waitForTimeout(200);
  assert.deepEqual(await order(), ['akira', 'randy'], 'released outside: the order is unchanged');

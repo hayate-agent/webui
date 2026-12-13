@@ -3,10 +3,12 @@ import { createServer } from 'node:http';
 import { WebSocketServer } from 'ws';
 import { chromium } from 'playwright';
 import { createDashboard } from '../server/server.mjs';
-// Browser commands: healthy WS sends send/stop as acknowledged command frames
-// (no POST). A lost acknowledgement falls back to POST with the same opId.
+// Chat sends use REST even with a healthy WebSocket. Stop still uses a
+// command frame, with same-opId POST fallback if its acknowledgement is lost.
 const posts = [], frames = [], clients = new Set(); let dropNextAck = false;
-const agents = [{ id: 'peer', name: 'Remote PI', features: ['pi-host-v1', 'pi-live-v1'] }];
+const sleeping = { id: 'sleeping', name: 'Second agent', connected: false };
+const agents = [{ id: 'peer', name: 'Remote PI', features: ['pi-host-v1', 'pi-live-v1'] }, sleeping];
+let sleepingReads = 0;
 const backend = createServer(async (req, res) => {
  const url = new URL(req.url, 'http://fixture');
  const json = value => { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(value)); };
@@ -15,6 +17,7 @@ const backend = createServer(async (req, res) => {
  if (url.pathname === '/api/workspace/capabilities') return json({ workspaces: 1, 'agent-hub': 1, 'local-agent': false, 'browser-live-v1': 1, 'browser-commands-v1': 1 });
  if (url.pathname === '/api/workspace/state') return json({ agent: 'Central', streams: [], projects: [], settings: {} });
  if (url.pathname === '/api/workspace/agents') return json({ agents });
+ if (url.pathname === '/api/workspace/agents/sleeping/read') { sleepingReads++; return; } // Never answers.
  if (url.pathname === '/api/workspace/events') { res.writeHead(200, { 'Content-Type': 'text/event-stream' }); res.write(': ready\n\n'); return; }
  if (url.pathname === '/api/workspace/agents/peer/read') {
   const input = JSON.parse(url.searchParams.get('input'));
@@ -43,26 +46,39 @@ const browser = await chromium.launch({ headless: true });
 try {
  const page = await browser.newPage(); await page.goto(origin);
  await page.getByRole('button', { name: 'Live chat', exact: true }).click(); await page.getByText('History', { exact: true }).waitFor();
- await page.getByLabel('Next project step').fill('Over the socket');
+ const offline = page.getByRole('button', { name: 'Second agent · Offline', exact: true });
+ await offline.waitFor();
+ assert.equal(sleepingReads, 0, 'roster does not interrogate an agent marked offline');
+ const rosterChanged = () => { assert.ok(clients.size); for (const client of clients) client.send(JSON.stringify({ type: 'roster' })); };
+ const discovery = page.waitForRequest(item => new URL(item.url()).pathname === '/api/workspace/agents/sleeping/read');
+ sleeping.connected = true; rosterChanged();
+ await page.getByRole('button', { name: 'Second agent', exact: true }).waitFor();
+ await discovery;
+ sleeping.connected = false; rosterChanged();
+ await offline.waitFor(); // Even with the prior chat discovery held open.
+ await page.getByLabel('Next project step').fill('Over REST');
  await page.getByRole('button', { name: 'Send ↑', exact: true }).click();
  await page.waitForFunction(() => !document.querySelector('[aria-label="Next project step"]').value);
- const send = frames.find(frame => frame.input?.action === 'send');
- assert.ok(send, 'send travels as a WebSocket command'); assert.equal(send.input.text, 'Over the socket'); assert.match(send.opId, /^[0-9a-z]{1,11}-[0-9a-f-]{36}$/);
- assert.equal(posts.length, 0, 'healthy socket: no POST for send');
- await page.getByRole('button', { name: 'Stop PI', exact: true }).click();
+ const send = posts.find(post => post.body.input?.action === 'send');
+ assert.ok(send, 'send uses the backend REST endpoint');
+ assert.equal(send.path, '/api/workspace/agents/peer/request');
+ assert.equal(send.body.input.text, 'Over REST'); assert.match(send.body.opId, /^[0-9a-z]{1,11}-[0-9a-f-]{36}$/);
+ assert.equal(frames.some(frame => frame.input?.action === 'send'), false, 'no chat send over WebSocket');
+ const stop = page.getByRole('button', { name: 'Stop PI', exact: true });
+ await stop.click();
  await new Promise(resolve => setTimeout(resolve, 300));
  assert.ok(frames.some(frame => frame.input?.route?.endsWith('/abort')), 'stop travels as a WebSocket command');
- assert.equal(posts.length, 0, 'healthy socket: no POST for stop');
- // Lost acknowledgement: the socket closes before the ack. The browser falls
- // back to POST with the SAME opId, which the server ledger deduplicates.
- dropNextAck = true; const before = frames.length;
- await page.getByLabel('Next project step').fill('Ack lost');
- await page.getByRole('button', { name: 'Send ↑', exact: true }).click();
- while (frames.length === before) await new Promise(resolve => setTimeout(resolve, 20));
- for (const client of clients) client.terminate();
- await page.waitForFunction(() => !document.querySelector('[aria-label="Next project step"]').value);
- const lost = frames.at(-1), fallback = posts.find(post => post.body.input?.action === 'send');
- assert.equal(lost.input.text, 'Ack lost'); assert.ok(fallback, 'unacknowledged command falls back to POST');
+ assert.equal(posts.length, 1, 'healthy socket: no extra POST for stop');
+ // Close the socket without the next stop acknowledgement. POST must reuse its opId.
+ dropNextAck = true;
+ const lostFrame = Promise.all([...clients].map(client => new Promise(resolve => client.once('message', data => {
+  const frame = JSON.parse(data); client.terminate(); resolve(frame);
+ }))));
+ const response = page.waitForResponse(item => item.request().method() === 'POST' && item.url().endsWith('/api/workspace/agents/peer/request'));
+ await stop.click();
+ await response;
+ const [lost] = await lostFrame, fallback = posts.find(post => post.body.input?.route?.endsWith('/abort'));
+ assert.ok(fallback, 'unacknowledged stop falls back to POST');
  assert.equal(fallback.body.opId, lost.opId, 'POST reuses the opId (server dedup, never a second execution)');
- console.log('Browser commands: send/stop over WebSocket with ack, zero POST on healthy socket; lost ack falls back to POST with the same opId.');
+ console.log('Browser: live non-blocking offline roster, chat via REST, and WebSocket stop with same-opId POST fallback.');
 } finally { await browser.close(); await dashboard.stop(); for (const c of wss.clients) c.terminate(); wss.close(); backend.closeAllConnections(); await new Promise(resolve => backend.close(resolve)); }

@@ -20,6 +20,10 @@ const SHAPES = {
   tasks: [['path', 'm9 11 3 3L22 4'], ['path', 'M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11']],
   sort: [['path', 'M3 6h13M3 12h9M3 18h5M17 8v11M17 19l-3-3M17 19l3-3']],
   side: [['path', 'M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM9 3v18']],
+  'chevron-right': [['path', 'm10 6 6 6-6 6']],
+  'chevron-left': [['path', 'm14 6-6 6 6 6']],
+  'more-vertical': [['path', { d: 'M12 5h.01M12 12h.01M12 19h.01', 'stroke-width': 3 }]],
+  plus: [['path', 'M5 12h14M12 5v14']],
 };
 export const DOCK_ICONS = Object.keys(SHAPES);
 
