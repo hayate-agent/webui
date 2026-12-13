@@ -37,6 +37,8 @@ const markdownVendor = { name: 'markdown-vendor', setup(build) {
   build.onResolve({ filter: /^(marked|dompurify|\.\/markdown-vendor\.js)$/ }, () => ({ path: '/markdown-vendor.js', external: true }));
 } };
 await build({ entryPoints: ['dashboard/public/markdown-vendor.js'], bundle: true, format: 'esm', minify: true, legalComments: 'external', outfile: 'dist/public/markdown-vendor.js' });
+// Standalone presentation for desktop; no browser application shell.
+await build({ entryPoints: ['dashboard/public/chat-renderer.js'], bundle: true, jsx: 'automatic', format: 'esm', minify: true, legalComments: 'external', outfile: 'dist/public/chat-renderer.js', external: ['/dashboard.js'] });
 // Keep the workspace protocol SDK out of the chat bootstrap bundle.
 await build({ entryPoints: ['dashboard/client.js'], bundle: true, format: 'esm', minify: true, outfile: 'dist/public/workspace-sdk.js' });
 const workspaceSdk = { name: 'workspace-sdk', setup(build) {
