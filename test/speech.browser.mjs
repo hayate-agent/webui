@@ -143,6 +143,35 @@ try {
   assert.equal(await editor.inputValue(), beforeTimeout, 'timeout preserves existing draft');
   assert.equal(await mic.isEnabled(), true, 'timeout restores usable microphone');
   assert.equal(sent.length, 0, 'timeout never sends chat');
+  // Browser STT works without MediaRecorder or the Hayate transcription route.
+  const uploads = [];
+  page.on('request', req => { if (req.url().includes('/speech/v1/') && req.method() === 'POST') uploads.push(req.url()); });
+  await page.evaluate(() => {
+    window.MediaRecorder = undefined;
+    window.SpeechRecognition = class {
+      get processLocally() { return this.local; }
+      set processLocally(value) { this.local = value; }
+      start() { window.recognition = this; }
+      stop() { this.onresult({ results: [Object.assign([{ transcript: 'Im Browser.' }], { isFinal: true })] }); this.onend(); }
+      abort() { this.aborted = true; }
+    };
+  });
+  await page.getByRole('button', { name: 'Workspace settings', exact: true }).click();
+  await page.getByText('Spracheingabe / Speech input', { exact: true }).click();
+  await dialog.getByLabel('Provider', { exact: false }).first().selectOption('device');
+  await dialog.getByLabel(/Browsersprache/).fill('de-DE');
+  await dialog.getByRole('button', { name: 'Speichern', exact: true }).click();
+  await dialog.getByText(/Gespeichert. Die Auswahl/).waitFor();
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+  await mic.click();
+  assert.deepEqual(await page.evaluate(() => [window.recognition.processLocally,window.recognition.lang]), [true,'de-DE']);
+  await mic.click();
+  assert.equal(await editor.inputValue(), beforeTimeout + '\nIm Browser.');
+  await mic.click(); await editor.press('Escape');
+  assert.equal(await page.evaluate(() => window.recognition.aborted),true);
+  await page.evaluate(() => window.recognition.stop());
+  assert.equal(await editor.inputValue(),beforeTimeout + '\nIm Browser.');
+  assert.deepEqual(uploads,[]); assert.equal(sent.length,0);
   assert.deepEqual(errors, [], 'no browser runtime errors');
   console.log('speech browser: settings, recording, append, blocked send, cancel and chat switch PASS');
 } finally {
