@@ -1,6 +1,7 @@
 import { isOpenUIFence, mountOpenUIBlock } from './openui-block.js';
 import { isAppFence, APP_MARK } from './agent-app-marks.js';
 import { loadDashboard } from './dashboard-loader.js';
+import { mountDiagram, linkDocuments } from './markdown-vendor.js';
 import { getDashboardContext } from './dashboard-context.js';
 import { mountBeautifulCode } from './ui/beautiful-code.jsx';
 import { mountShell } from './ui/shell.jsx';
@@ -19,7 +20,6 @@ import { sendsOnEnter, labelEnterKey } from './enter-to-send.js';
 import { registerServiceWorker, syncThemeColor } from './pwa.js';
 import { preferences, applyToPage } from './preferences.js';
 import { openAppearance } from './appearance.js';
-import { createVersionWatch } from './version-watch.js';
 import { installSpeechInput } from './speech-input.js';
 import { openSpeechSettings } from './speech-settings.js';
 // The keyboard must never cover the composer (see viewport-fit.js).
@@ -59,6 +59,21 @@ async function request(url, body, method = body === undefined ? 'GET' : 'POST') 
   if (!response.ok) throw Object.assign(Error(result?.error || `HTTP ${response.status}`), { status: response.status });
   return result;
 }
+// Background update reads never invoke the foreground reauthentication/reload path.
+const requestUpdates = async (url, body) => {
+  const response = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(10000), ...(body === undefined ? {} : {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Hayate-WebUI': '1' }, body: JSON.stringify(body),
+  }) });
+  if (!response.ok) throw Object.assign(Error(`Update data unavailable (HTTP ${response.status})`), { status: response.status });
+  return response.json();
+};
+// This optional UI is not part of the chat bootstrap bundle.
+let updateCenter;
+const loadUpdates = () => updateCenter ??= import('/update-center.js')
+  .then(({ createUpdateCenter }) => createUpdateCenter({ request: requestUpdates }))
+  .catch(error => { updateCenter = undefined; throw error; });
+const updates = { open: () => loadUpdates().then(center => center.open()).catch(() => notice('Update history unavailable.')),
+  setAgents: (read, supported) => { void loadUpdates().then(center => center.setAgents(read, supported)).catch(() => {}); } };
 function guarded(fn) { return (...args) => Promise.resolve().then(() => fn(...args)).catch(error => notice(error.message)); }
 function element(tag, text, className) {
   const node = document.createElement(tag);
@@ -92,7 +107,7 @@ function mountAgentAppLazily(pre, source, { showCode }) {
 }
 // `live: false` (user text) keeps ```openui as plain code: only assistant output may become live UI.
 // `chip(source)`: in a chat with a dashboard stage the openui program is not drawn here but replaced by a small chip (see dashboard-stage.js).
-function markdown(text, { live = true, chip } = {}) {
+function markdown(text, { live = true, chip, documents, preview = false } = {}) {
   const body = element('div', undefined, 'body');
   // No raw HTML, images, SVG, styles, event handlers or model-defined UI controls.
   const html = marked.parse(text, { async: false });
@@ -110,6 +125,10 @@ function markdown(text, { live = true, chip } = {}) {
   }
   for (const pre of body.querySelectorAll('pre')) {
     const code = pre.querySelector('code');
+    if ((live || preview) && code?.classList.contains('language-mermaid')) {
+      mountDiagram(pre, code.textContent, mountBeautifulCode);
+      continue;
+    }
     if (live && chip && isOpenUIFence(code)) { pre.replaceWith(chip(code.textContent)); continue; }
     if (live && chip && isAppFence(code)) { pre.replaceWith(chip(APP_MARK + code.textContent)); continue; }
     if (live && isAppFence(code)) {
@@ -122,6 +141,7 @@ function markdown(text, { live = true, chip } = {}) {
     }
     mountBeautifulCode(pre, code?.className.replace(/^language-/, '') || 'Code');
   }
+  if (live && documents?.length) linkDocuments(body, documents, getDashboardContext(), source => markdown(source, { live: false, preview: true }));
   return body;
 }
 function messageNode(message) {
@@ -296,6 +316,7 @@ window.addEventListener('beforeunload', () => { listEvents?.close(); chatEvents?
 async function init() {
   styleAuthDialogs();
   await authenticate();
+  void loadUpdates().then(center => center.start(buildInfo)).catch(() => {});
   void speechInput.refresh();
   void mountPi({ request, markdown }).catch(() => { /* Optional PI failure must not block Hayate. */ });
   // Central PI hosts are normal workspace conversations. Do not mount a
@@ -306,7 +327,8 @@ async function init() {
   list = state.chats;
   // Reachable on every path (legacy or workspace): the drawer is the only conversation list on mobile.
   setupMobileNavigation([document.querySelector('main > header')]);
-  if (state.backends?.workspaces === 1 && await mountWorkspace({ request, notice, markdown })) return;
+  if (state.backends?.workspaces === 1 && await mountWorkspace({ request, notice, markdown, updates, requestUpdates })) return;
+  document.querySelector('main > header .actions')?.append(button('Updates & Changelog', updates.open));
   // Legacy view: the same profile menu, in its own header (the workspace header has one of its own).
   const legacyAccount = createAccountMenu(notice); if (legacyAccount) document.querySelector('main > header .actions')?.append(legacyAccount);
   const previous = sessionStorage.getItem('hayate.webui.chat');
@@ -318,24 +340,9 @@ async function init() {
 }
 guarded(init)();
 
-// Footer(s): the version of the bundle that is actually running, read from the served build.
-// The workspace composer owns the visible footer, the legacy view has its own; both are filled.
-fetch('/build-info.json', { cache: 'no-store' }).then(response => response.ok ? response.json() : Promise.reject(new Error(String(response.status)))).then(info => {
-  const ok = typeof info.version === 'string' && info.version.length < 64;
-  const text = ok ? `WebUI ${info.version}` : 'WebUI version unavailable';
-  const title = ok && info.revision ? `Hayate WebUI revision ${info.revision}` : 'Hayate WebUI (revision unknown)';
-  const fill = () => { for (const label of document.querySelectorAll('[data-webui-version]')) { if (label.textContent !== text) label.textContent = text; if (label.title !== title) label.title = title; } };
-  fill(); new MutationObserver(fill).observe(document.body, { childList: true, subtree: true });
-  // A deployment while this tab is open: say so, one click reloads (nothing is reloaded unasked: drafts stay until the operator decides).
-  const watch = createVersionWatch({
-    fetchInfo: () => fetch('/build-info.json', { cache: 'no-store' }).then(response => response.ok ? response.json() : Promise.reject(new Error(String(response.status)))),
-    onNewer: () => {
-      const bar = document.createElement('div'); bar.className = 'version-notice'; bar.setAttribute('role', 'status');
-      const text = document.createElement('span'); text.textContent = 'A newer version of the WebUI is available.';
-      const reload = document.createElement('button'); reload.type = 'button'; reload.textContent = 'Reload now'; reload.onclick = () => location.reload();
-      const later = document.createElement('button'); later.type = 'button'; later.textContent = 'Later'; later.onclick = () => bar.remove();
-      bar.append(text, reload, later); document.body.append(bar);
-    },
-  }).start(ok ? info.revision : undefined);
-  document.addEventListener('visibilitychange', () => { void watch.check(); });
-}).catch(() => { for (const label of document.querySelectorAll('[data-webui-version]')) label.textContent = 'WebUI version unavailable'; });
+// This stamp travels with the evaluated bundle, including offline shell loads.
+const buildInfo = __WEBUI_BUILD_INFO__;
+const versionText = `WebUI ${buildInfo.version}`;
+const versionTitle = buildInfo.revision ? `Hayate WebUI revision ${buildInfo.revision}` : 'Hayate WebUI (revision unknown)';
+const fillVersion = () => { for (const label of document.querySelectorAll('[data-webui-version]')) { if (label.textContent !== versionText) label.textContent = versionText; if (label.title !== versionTitle) label.title = versionTitle; } };
+fillVersion(); new MutationObserver(fillVersion).observe(document.body, { childList: true, subtree: true });

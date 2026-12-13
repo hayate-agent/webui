@@ -21,7 +21,7 @@ import { rowButtonClass, headingButtonClass, iconButtonClass, actionRowClass, di
 import { styleControl, styleAlert } from './ui/control-class.js';
 import { createAccountMenu } from './account-menu.js';
 // Optional frontend projection. No project/agent/secret domain state is stored here.
-import { createLiveTransport } from './live-transport.js';
+import { createClient, createLiveTransport } from '../client.js';
 import { discoverAgent, mergeSnapshot, keepKnown, failedSnapshot } from './agent-discovery.js';
 import { watchReload } from './reload-watch.js';
 import { createHistoryViewport } from './history-viewport.js';
@@ -40,7 +40,6 @@ import { renderRunList } from './work-history.js';
 import { createResumeBar, RESUME_FEATURE, RESUME_REFUSALS, SEND_REFUSALS } from './resume-bar.js';
 import { createRefreshHealth } from './refresh-health.js';
 import { createStreamState, visibleLiveText } from './stream-state.js';
-import { createCommandChannel } from './command-channel.js';
 import { appendNewer, prependOlder, chronological } from './history-window.js';
 import { mergeOutline, loadedOutline } from './rail-marks.js';
 import { createChatCache } from './chat-cache.js';
@@ -67,11 +66,29 @@ import { openDueSettings } from './work-items-due-settings.js';
 import { syncCentralWorkItems, stableUuid } from './work-items-central.js';
 export { discoverAgent };
 
-export async function mountWorkspace({ request, notice, markdown }) {
-  const capabilitiesRequested = Date.now();
-  const capabilities = await request('/api/workspace/capabilities');
-  // Server clock offset for opId issue times (midpoint estimate).
-  const serverOffsetMs = Number.isFinite(capabilities.serverTime) ? capabilities.serverTime - (capabilitiesRequested + Date.now()) / 2 : 0;
+export async function mountWorkspace({ request, notice, markdown, updates, requestUpdates }) {
+  let transport;
+  const workspace = await createClient(request).workspace({ command: frame => transport?.command(frame) ?? false });
+  const { capabilities, serverOffsetMs, peerRequest: requestPeer } = workspace;
+  const peerRequest = async (agentId, capability, input) => {
+    const result = await requestPeer(agentId, capability, input);
+    if (capability === 'messages' && ['read', 'around'].includes(input?.action) && Array.isArray(result?.messages)) {
+      for (const message of result.messages) {
+        if (!message.truncated || !Number.isSafeInteger(message.textLength) || message.textLength > 4 * 1024 * 1024) continue;
+        // Complete the text before caching, parsing Markdown or computing copy/reply actions.
+        let text = message.text;
+        try {
+          for (let n = 0; n < 64 && text.length < message.textLength; n++) {
+            const part = await requestPeer(agentId, 'messages', { action: 'around', streamId: input.streamId, messageId: message.id, textOffset: text.length });
+            if (part.messageId !== message.id || part.offset !== text.length || typeof part.chunk !== 'string' || !part.chunk || text.length + part.chunk.length > message.textLength) break;
+            text += part.chunk;
+            if (part.done && text.length === message.textLength) { message.text = text; delete message.truncated; break; }
+          }
+        } catch { /* Offline or older bridge: retain the visibly marked preview. */ }
+      }
+    }
+    return result;
+  };
   if (capabilities.workspaces !== 1) return;
   // The own agent is a regular protocol agent. Only the backend transport knows
   // that `local` is not a paired peer; all feature/render/action paths are shared.
@@ -199,34 +216,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
   async function newAgentChat(id) {
     agentPicker.value = id; await agentPicker.onchange(); input.focus();
   }
-  // Chat sends use REST; the live socket carries status independently.
-  // Other mutations can use a WebSocket command with a same-opId POST fallback.
-  // Older backends keep the plain POST.
-  let commands, transport; const readsInFlight = new Map();
-  const peerRequest = (agentId, capability, input) => {
-    // These are status reads (creation is independently idempotent by key).
-    // Do not fill the command replay ledger with fresh opIds while polling.
-    // Account setup links are short-lived secrets; never write responses to the command ledger.
-    if (input.action === 'hermes-mcp-server' || input.action === 'new-chat-models' || input.action === 'create' && input.async === true) return request(`/api/workspace/agents/${agentId}/request`, { capability, input });
-    const read = ['list', 'read', 'resolve', 'submission-status', 'fork-eligibility', 'changes', 'image-read', 'outline', 'around', 'work', 'work-step', 'models', 'directories', 'orders', 'slash-commands', 'external-mcp-orders', 'external-mcp-tools'].includes(input.action) || ['pi-chats', 'sessions'].includes(input.action) && ['list', 'preview'].includes(input.operation)
 
-      || capability === 'projects' && input.action === 'catalog' && ['providers', 'organizations', 'repositories'].includes(input.operation)
-      || input.action === 'dashboard-tools' && (input.op === 'list' || input.op === 'call' && input.readOnly === true);
-    if (read && capabilities['browser-live-v1'] === 1) {
-      // The same read asked twice at the same time (hover prefetch + click, panel + view) is ONE request; each caller gets its own copy.
-      const url = `/api/workspace/agents/${agentId}/read?${new URLSearchParams({ capability, input: JSON.stringify(input) })}`;
-      // Reopening the command menu must not reuse a pending discovery from its previous opening.
-      if (input.action === 'slash-commands') return request(url);
-      let shared = readsInFlight.get(url);
-      if (!shared) { shared = request(url); readsInFlight.set(url, shared); const done = () => { if (readsInFlight.get(url) === shared) readsInFlight.delete(url); }; shared.then(done, done); }
-      return shared.then(value => value && typeof value === 'object' ? structuredClone(value) : value);
-    }
-    if (capabilities['browser-commands-v1'] === 1) {
-      commands ??= createCommandChannel({ serverOffsetMs, transport: { command: () => false }, post: frame => request(`/api/workspace/agents/${frame.agentId}/request`, { opId: frame.opId, capability: frame.capability, input: frame.input }) });
-      return commands.run({ agentId, capability, input });
-    }
-    return request(`/api/workspace/agents/${agentId}/request`, { capability, input });
-  };
   const startupRequest = (agentId, input, stillCurrent = () => true) => {
     const features = agentSnapshots.get(agentId)?.features ?? agentRoster.find(agent => agent.id === agentId)?.features ?? [];
     if (!features.includes('async-chat-create-v1')) return peerRequest(agentId, 'streams', input);
@@ -578,6 +568,12 @@ export async function mountWorkspace({ request, notice, markdown }) {
   const split = node('div', undefined, 'workspace-split'), chatColumn = node('div', undefined, 'workspace-chat-column');
   // The agent's work (steps, router and subagent runs) stands to the RIGHT of the chat; it only exists for agents that announce `work-list-v1`.
   const featuresOf = agentId => agentSnapshots.get(agentId)?.features ?? agentRoster.find(item => item.id === agentId)?.features;
+  const versionQuery = new URLSearchParams({ capability: "messages", input: JSON.stringify({ action: "runtime-versions" }) });
+  const updateAgents = () => agentRoster.filter(agent => agent.id === 'local' || !agent.agentType || agent.agentType === 'hayate').map(agent => ({
+    id: agent.id, name: agent.name, revoked: agent.authorizationRevoked === true,
+    read: !agent.authorizationRevoked && agent.connected !== false && (agent.id === 'local' ? capabilities['local-runtime-versions-v1'] === 1 || featuresOf(agent.id)?.includes('runtime-versions-v1') : featuresOf(agent.id)?.includes('runtime-versions-v1'))
+      ? () => requestUpdates(`/api/workspace/agents/${encodeURIComponent(agent.id)}/read?${versionQuery}`) : undefined,
+  }));
   // Due-task settings live where the Work Items plugin runs: on the agent. The shared dashboard has none itself, so the
   // agents that announce `work-items-due-v1` are offered instead (the dialog decides by the dashboard's own answer).
   const openDue = () => openDueSettings({ request, notice, peer: (...args) => peerRequest(...args),
@@ -758,7 +754,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
     }
   } });
   let rediscoverTimer, restoreRevision, rosterGeneration = 0;
-  const rosterRequest = () => capabilities['agent-hub'] === 1 ? request('/api/workspace/agents').then(result => result.agents) : Promise.resolve([]);
+  const rosterRequest = workspace.agents;
   let rosterReady = false, rosterRefresh, rosterDirty = false, rosterRetryTimer;
   let rosterRetryDelay = 1000;
   function invalidateRoster() {
@@ -832,7 +828,9 @@ export async function mountWorkspace({ request, notice, markdown }) {
     // Paint the roster now. A slow or offline peer must not delay the sidebar or deep-link navigation.
     renderTree();
     if (restoreRevision !== undefined) { const pending = restoreRevision; restoreRevision = undefined; if (pending === navigationRevision) void run(() => navigation.restore())(); }
-    void discoverRoster(agentRoster.filter(agent => agent.connected !== false), generation).catch(() => {});
+    const versionHistory = capabilities['runtime-version-history-v1'] === 1;
+    updates?.setAgents(updateAgents, versionHistory);
+    void discoverRoster(agentRoster.filter(agent => agent.connected !== false), generation).then(() => { if (generation === rosterGeneration) updates?.setAgents(updateAgents, versionHistory); }).catch(() => {});
     scheduleWorkItemsSync(5000);
     return true;
   }
@@ -880,7 +878,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
     renderTree(); renderTargets();
     if (browsingAgent === id && !remoteSelection) renderDashboard();
   }
-  async function refresh() { state = await request('/api/workspace/state'); if (unifiedLocal && !remoteSelection && !browsingAgent) { browsingAgent = ownAgentId; peerState = agentSnapshots.get(ownAgentId); } render(); }
+  async function refresh() { state = await workspace.state(); if (unifiedLocal && !remoteSelection && !browsingAgent) { browsingAgent = ownAgentId; peerState = agentSnapshots.get(ownAgentId); } render(); }
   async function change(kind, id, patch) { await request(`/api/workspace/${kind}/${id}`, patch); await refresh(); }
   // Archive / remove of a chat ENDS it: whatever the agent is doing in it is stopped first, no refusal and no waiting. A stop that fails (nothing
   // running, an agent without turn control) never keeps the chat from being archived or removed.
@@ -2148,8 +2146,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
       recent.push(frame.envelope); if (recent.length > 256) recent.splice(0, recent.length - 256);
       selection.stream?.receive(frame.envelope);
     };
-    if (capabilities['browser-commands-v1'] === 1) commands = createCommandChannel({ serverOffsetMs, transport: { command: frame => transport?.command(frame) ?? false }, post: frame => request(`/api/workspace/agents/${frame.agentId}/request`, { opId: frame.opId, capability: frame.capability, input: frame.input }) });
-    transport = createLiveTransport({ socketURL: socketURL.href, revisionURL: '/api/workspace/revision', onChange: synchronize, onEvent, onRoster: invalidateRoster, onAck: frame => commands?.receive(frame), onClose: () => commands?.disconnected() });
+    transport = createLiveTransport({ socketURL: socketURL.href, revisionURL: '/api/workspace/revision', onChange: synchronize, onEvent, onRoster: invalidateRoster, onAck: workspace.onAck, onClose: workspace.onClose });
     transport.start();
     window.addEventListener('pagehide', () => transport.stop());
     window.addEventListener('pageshow', () => transport.start());
@@ -2661,6 +2658,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
       const agentId = remoteSelection?.agentId ?? browsingAgent ?? 'local';
       const source = agentSnapshots.get(agentId);
       popup(event, [['Appearance', () => openAppearance(message => notice(message))],
+        ...(updates ? [['Updates & Changelog', updates.open]] : []),
         ['Ruhend / Dormant', () => dormantDialog(undefined, '', { centralOnly: true })],
         ['Spracheingabe / Speech input', () => openSpeechSettings(message => notice(message))],
         ['Fällige Aufgaben / Due tasks', () => openDue()],
@@ -2673,6 +2671,7 @@ export async function mountWorkspace({ request, notice, markdown }) {
     const items = [['Appearance', () => openAppearance(message => notice(message))], ['Ruhend / Dormant', () => dormantDialog(undefined, '', { centralOnly: true })], ['Spracheingabe / Speech input', () => openSpeechSettings(message => notice(message))], ['Global settings', () => settingsDialog('global')], ['Archived / deleted items', () => dialog('Restore items', list => {
       for (const [kind, values] of [['projects', state.projects], ['streams', state.streams]]) for (const value of values.filter(v => v.archived || v.deleted)) list.append(button(`Restore ${value.title}`, async () => { await change(kind, value.id, { archived: false, deleted: false }); list.close(); }));
     })]];
+    if (updates) items.push(['Updates & Changelog', updates.open]);
     items.push(['Fällige Aufgaben / Due tasks', () => openDue()]);
     if (capabilities.credentials === 1) items.push(['Credentials', credentialsDialog]);
     if (capabilities['agent-hub'] === 1) items.push(['Agents', agentsDialog]);

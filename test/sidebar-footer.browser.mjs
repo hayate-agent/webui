@@ -49,7 +49,7 @@ try {
     const geometry = result.geometry; delete result.geometry;
     assert.deepEqual(result, { treeScrollsSideways: false, asideScrollsSideways: false, treeOverflowX: 'hidden', sidebarHasNoAccountButtons: true, profileInHeaderRight: true, profileLabel: 'Account', rowButtonsInsideTree: true }, `${width}px: ${JSON.stringify({ ...result, geometry })}`);
     await page.locator('#account-menu').click();
-    assert.deepEqual(await page.getByRole('menuitem').allTextContents(), ['Account settings', 'Sign out']);
+    assert.deepEqual(await page.getByRole('menuitem').allTextContents(), ['Account settings', 'Connected devices', 'Sign out']);
     await page.waitForTimeout(300); // Base UI positions the popup after its first frame
     const popup = await page.getByRole('menu').boundingBox(), trigger = await page.locator('#account-menu').boundingBox();
     assert.ok(popup.x >= 0 && popup.x + popup.width <= width, `${width}px: the account menu lies fully inside the window (${JSON.stringify(popup)})`);
@@ -80,7 +80,7 @@ try {
   assert.equal(await legacy.locator('#account-menu').count(), 1, 'exactly one profile button in the legacy view');
   assert.equal(await legacy.locator('aside #sign-out, aside #account-settings').count(), 0);
   await legacy.locator('#account-menu').click();
-  assert.deepEqual(await legacy.getByRole('menuitem').allTextContents(), ['Account settings', 'Sign out']);
+  assert.deepEqual(await legacy.getByRole('menuitem').allTextContents(), ['Account settings', 'Connected devices', 'Sign out']);
   const before = posts.length;
   await Promise.all([legacy.waitForEvent('load'), legacy.getByRole('menuitem', { name: 'Sign out' }).click()]);
   assert.ok(posts.slice(before).includes('/api/auth/logout'), 'legacy Sign out posts the logout');

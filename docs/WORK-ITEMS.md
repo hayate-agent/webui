@@ -1,5 +1,15 @@
 # Central Work Items
 
+## Pi: progress and timed continuation
+
+Install or update the Pi WebUI connector (`npm run pi:install-connector -- --update` for a bundle from this checkout) and reload Pi after enrollment. In TUI/RPC sessions with an enabled `work-items-webui-…` server in the user `mcp.json`, Pi exposes the native `work_item` tool in addition to MCP. It supports `create`, `list`, `get`, `update`, `complete`, `schedule`, `cancel` and `list_local`. Use a task reference from that connection, not a local router ID. Explicitly select a `connection` when multiple dashboards are paired.
+
+Successful Main `router_progress` records with a goal and checklist are mirrored when exactly one enabled Work Items connection participates. Set `hayateProgress: false` on an MCP entry to exclude it and reload. Only an opaque ID and counts per state are mirrored, not prompts or paths. The `webui.sync_progress` provider action binds the agent's own task without a second assignment chat. Legacy servers use an unassigned agent-authored task with a stable marker. Handoff is NOT completion: use `work_item` with `action: complete` after verifying delivery. Consult `list_local` for pending sync and linked references.
+
+Example: `{"action":"schedule","task":"task.webui-….…","id":"ci-942","at":"2030-01-03T14:30:00+01:00","next":"Read the outcome of run 942; do not repeat the push."}`. Reuse an ID only for the same check. Cancel with `{"action":"cancel","id":"ci-942"}`. `due` remains a calendar date, not a timer.
+
+The local owner stores checks in `<agent-dir>/work-item-wakes/state.sqlite` and checks every five seconds without model calls. At the due time, a live idle Pi rechecks ownership, read permission and completion, then submits a custom message, never a user prompt. A closed session is not forcibly opened; it catches up on the next launch with the same session ID, folder and connection. Busy sessions defer. Failed reads back off. `submitted` means submitted to Pi, not task completion; `dispatching` after interruption means delivery uncertain: reconcile session history before scheduling anything again. This is not a wall-clock guarantee while the host sleeps or the session is closed.
+
 The WebUI backend owns one central Work Items service (`server/work-items/`). Every agent connected to that WebUI (Hayate, Hermes, PI) uses the same tools as the local Work Items plugin: projects, tasks, assignments and provider actions.
 
 ## One WebUI = one connection

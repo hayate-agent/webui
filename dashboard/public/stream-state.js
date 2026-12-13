@@ -8,7 +8,7 @@ import { messageStatusBadge } from './message-status.js';
  * restarted producer (`epoch` changed) leads to exactly one bounded page reload.
  * This module never sends mutations and never replays anything.
  */
-export const MAX_LIVE_TEXT = 12000;
+const MAX_THINKING = 12000;
 /** The agent's silent-turn token is control, not an answer: never shown, also not when an older agent leaves several
  * of them (or one stuck to a previous answer) in its live preview. */
 export function visibleLiveText(text) {
@@ -28,8 +28,8 @@ export function createStreamState({ fetchChanges, reload, onUpdate = () => {}, o
     // Text that follows an ended message is the NEXT message: it replaces the ended one (still shown until its durable entry arrived).
     if (view.activity.ended) { view.activity.text = ''; delete view.activity.textAt; view.activity.ended = false; }
     if (!view.activity.text && Number.isFinite(data.at) && data.at > 0) view.activity.textAt = data.at;
-    view.activity.text = (view.activity.text + (data.delta ?? '')).slice(-MAX_LIVE_TEXT); view.activity.busy = true; break;
-   case 'thinking.delta': view.activity.thinking = (view.activity.thinking + (data.delta ?? '')).slice(-MAX_LIVE_TEXT); view.activity.busy = true; break;
+    view.activity.text = (view.activity.text + (data.delta ?? '')).slice(0, 4 * 1024 * 1024); view.activity.busy = true; break;
+   case 'thinking.delta': view.activity.thinking = (view.activity.thinking + (data.delta ?? '')).slice(-MAX_THINKING); view.activity.busy = true; break;
    case 'tool.status': {
     const tools = view.activity.executions; const index = tools.findIndex(tool => tool.id === data.id);
     const next = { ...(index >= 0 ? tools[index] : {}), ...data };

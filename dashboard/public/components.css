@@ -349,9 +349,20 @@
 .work-history-note, .work-history-empty { margin: 10px 0 0; font-size: 12px; color: var(--muted); }
 
 /* A newer WebUI was deployed while this tab was open. */
-.version-notice { position: fixed; z-index: 60; left: 50%; bottom: 16px; transform: translateX(-50%); display: flex; align-items: center; gap: 10px; max-width: calc(100vw - 24px); padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--text); box-shadow: 0 6px 24px rgb(0 0 0 / 25%); font-size: 13px; }
-.version-notice button { padding: 4px 10px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: inherit; font: inherit; cursor: pointer; }
-.version-notice button:first-of-type { background: var(--accent, var(--text)); color: var(--bg); }
+.version-notice { position: fixed; z-index: 60; right: 12px; bottom: max(16px, env(safe-area-inset-bottom)); width: min(390px, calc(100vw - 24px)); max-height: 65dvh; overflow: auto; overscroll-behavior: contain; display: grid; gap: 10px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); color: var(--text); box-shadow: 0 6px 24px rgb(0 0 0 / 25%); font-size: 13px; overflow-wrap: anywhere; }
+.update-actions, .update-dialog > header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.update-actions button, .update-dialog button { min-height: 36px; padding: 4px 10px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.update-actions [data-reload] { background: var(--accent, var(--text)); color: var(--bg); }
+.update-notice-items article + article, .update-history-event { border-top: 1px solid var(--line); margin-top: 8px; padding-top: 8px; }
+.update-notice-items h3, .update-dialog h2, .update-history :is(h3, h4, h5) { margin: 0 0 6px; font-weight: 650; }
+.update-component { margin-block: 4px; }
+.update-component ul { list-style: disc; margin: 4px 0; padding-inline-start: 20px; }
+.update-revision { color: var(--muted, var(--text)); margin: 2px 0; }
+.update-error:empty { display: none; }
+.update-dialog { box-sizing: border-box; margin: auto; max-width: min(640px, calc(100vw - 24px)); width: 100%; max-height: 85dvh; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); color: var(--text); padding: 16px; overflow: auto; overflow-wrap: anywhere; }
+.update-dialog::backdrop { background: rgb(0 0 0 / 50%); }
+.update-dialog > header { justify-content: space-between; margin-bottom: 12px; }
+.update-history h3:not(:first-child) { margin-top: 16px; }
 
 /* Folding panels away (every width): a panel that is switched off takes NO room; its symbol in the dock brings it back. Wide screens: the dock is a
    column at the right edge; below 1000px (tablet, phone) the panels are stacked above the chat and the dock is one slim row of the same symbols above them.

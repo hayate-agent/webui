@@ -10,10 +10,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
           cache: npm
+      - id: notes
+        run: |
+          revision=$(node scripts/package-release-notes.mjs "$GITHUB_REF_NAME" "$GITHUB_SHA")
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
       - run: npm ci --include=dev --ignore-scripts
       - run: npm run build && npm test
       - uses: docker/login-action@v3
@@ -24,6 +31,7 @@ jobs:
       - uses: docker/build-push-action@v6
         with:
           context: .
+          build-args: HAYATE_WEBUI_REVISION=${{ steps.notes.outputs.revision }}
           push: true
           tags: |
             ghcr.io/hayate-agent/webui:${{ github.ref_name }}
@@ -40,6 +48,7 @@ jobs:
         with:
           context: .
           target: frontend
+          build-args: HAYATE_WEBUI_REVISION=${{ steps.notes.outputs.revision }}
           push: true
           tags: |
             ghcr.io/hayate-agent/webui-frontend:${{ github.ref_name }}

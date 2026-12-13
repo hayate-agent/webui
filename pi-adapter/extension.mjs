@@ -1,4 +1,5 @@
 import net from 'node:net';
+import { registerWorkItems } from './work-item-extension.mjs';
 import { displayEvent, lineReader } from './wire-events.mjs';
 import { validatePromptImages } from './media.mjs';
 import { historyPage, historyOutline, historyAround } from './history-page.mjs';
@@ -24,6 +25,7 @@ export function connectorDirectory(env = process.env, configFile = path.join(hom
 /** Thin connector only: the adapter daemon is a separate process. Reads the
  * user service config; PI_WEBUI_BRIDGE_DIR remains available for isolated tests. */
 export default function piWebUIConnector(pi) {
+  registerWorkItems(pi);
   let socket, retry, generation = 0, active = false, context, bridgeDirectory, promptReserved = false, connected = false, lastConnected = 0;
   const diagnostic = (reason, ctx = context) => console.error(JSON.stringify({ component: 'pi-connector', at: new Date().toISOString(), session: ctx?.sessionManager.getSessionId(), reason }));
   const idleQueue = [];

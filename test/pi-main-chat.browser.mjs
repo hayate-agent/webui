@@ -133,7 +133,7 @@ try {
  const footer = await page.locator('[data-webui-version]:visible').first().innerText();
  assert.ok(await page.locator('[data-webui-version]:visible').first().evaluate(element => { const c = document.querySelector('.bui-composer').getBoundingClientRect(), f = element.getBoundingClientRect(); return f.top >= c.bottom - 1 && f.bottom <= innerHeight + 1 && f.height > 0; }), 'version footer is visible below the composer');
  const served = await (await page.request.get(`${origin}/build-info.json`)).json();
- assert.match(footer, /^WebUI \d+\.\d+\.\d+\+(\d+\.)?[a-f0-9]{7}$/, `footer shows a version (${footer})`);
+ assert.match(footer, /^WebUI \d+\.\d+\.\d+\+[a-f0-9]{7}(?:\.[a-f0-9]{12})?$/, `footer shows a version (${footer})`);
  assert.equal(footer, `WebUI ${served.version}`, 'footer equals the served build info');
  // One scroller per region: the page itself never scrolls, and a reload on a #/chat address
  // brings the open chat into view in the sidebar.

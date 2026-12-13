@@ -1,3 +1,5 @@
+import { createClient } from '../client.js';
+const client = createClient(call);
 let signingIn, accountAvailable = false;
 let renewalEnabled = false, renewing = false, nextRenewal = 0;
 let renewalTimer, pendingActivity = false;
@@ -36,7 +38,7 @@ async function call(path, data) {
 }
 export async function authenticate(force = false) {
   if (signingIn) return signingIn;
-  const status = await call('/api/auth');
+  const status = await client.auth();
   if (signingIn) return signingIn;
   if (!status.required) return;
   accountAvailable = true;
@@ -70,7 +72,7 @@ export async function authenticate(force = false) {
       event.preventDefault(); submit.disabled = true; error.textContent = '';
       try {
         const secret = password.value; password.value = '';
-        await call('/api/auth/login', { username: username.value, password: secret });
+        await client.login(username.value, secret);
         renewalEnabled = true; nextRenewal = Date.now() + 60000;
         dialog.close(); dialog.remove(); document.body.classList.remove('auth-locked'); resolve();
       } catch (failure) { error.textContent = failure.message; password.focus(); }
@@ -86,7 +88,7 @@ export function hasAccount() { return accountAvailable; }
 export async function signOut() {
   renewalEnabled = false; cancelPendingRenewal();
   try {
-    await call('/api/auth/logout', {});
+    await client.logout();
     for (const key of Object.keys(sessionStorage)) if (key.startsWith('workspace.') || key.startsWith('hayate.webui.')) sessionStorage.removeItem(key);
     location.reload();
   } catch { renewalEnabled = true; throw Error('Sign out failed · try again'); }
@@ -121,6 +123,6 @@ export async function accountSettings() {
   dialog.append(form); dialog.onclose = () => dialog.remove(); document.body.append(dialog); dialog.showModal();
 }
 export async function checkIdentity() {
-  const status = await call('/api/auth');
+  const status = await client.auth();
   if (status.required && !status.authenticated) { await authenticate(); location.reload(); }
 }

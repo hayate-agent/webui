@@ -1,7 +1,8 @@
 // Real WebUI -> dashboard API -> own Workspace and outbound WSS Workspace.
 // This complements the mandatory isolated browser matrix with real owner routing.
 import assert from 'node:assert/strict';
-import { chromium } from 'playwright';
+import { chromium, request as http } from 'playwright';
+import { connect } from '../dashboard/http-client.js';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { readFile } from 'node:fs/promises';
@@ -28,6 +29,12 @@ try {
   f.central.registerAdapter('hayate-wss', relay.adapter);
   const own = new Workspace({ home: f.centralHome, cwd: f.centralHome, agent: 'Own Hayate', executionContexts: { async bind() {} } });
   await own.open(); await own.channel.start(async () => {}); cleanup.push(() => own.stop());
+  const installed = new Map([own, f.workspace].map((workspace, index) => {
+    const part = { component: 'core', revision: (index ? 'b' : 'a').repeat(40) };
+    const state = { schema: 1, installation: crypto.randomUUID(), sequence: 0, events: [], active: [part] };
+    workspace.runtimeVersions = () => state;
+    return [workspace, state];
+  }));
   const identity = new Identity({ username: 'admin', password: await passwordRecord('fixture-password-long') }); cleanup.push(() => identity.stop());
   const entries = { identity, workspaces: own, 'agent-hub': f.central, 'agent-link-relay': relay };
   api = new WebUIChannel({ home: f.centralHome, port: backendPort, network: { host: '127.0.0.1', origin, keyFile: f.config.keyFile, certFile: f.config.certFile }, services: { get: name => entries[name] ? { version: 1, implementation: entries[name] } : undefined } });
@@ -46,6 +53,25 @@ try {
   await wait(() => client.status().connected && relay.list('operator').find(a => a.id === client.status().id)?.connected);
   await relay.accept('operator', client.status().id, f.central);
   const remoteId = f.central.list('operator')[0].id;
+  // A non-DOM SDK client follows the same gateway and remote workspace as the browser.
+  const jar = await http.newContext({ ignoreHTTPSErrors: true });
+  cleanup.push(() => jar.dispose());
+  const sdk = connect(origin, async (url, options) => {
+    const response = await jar.fetch(url, { method: options.method, headers: options.headers, data: options.body, maxRedirects: 0 });
+    return { ok: response.ok(), status: response.status(), json: () => response.json() };
+  });
+  await sdk.login('admin', 'fixture-password-long');
+  const remote = await sdk.workspace();
+  assert.ok((await remote.agents()).some(a => a.id === remoteId));
+  const ask = (capability, input) => remote.peerRequest(remoteId, capability, input);
+  assert.ok(Array.isArray((await ask('projects', { action: 'list' })).projects));
+  const created = await ask('streams', { action: 'create', title: 'SDK chat', projectId: null, idempotencyKey: crypto.randomUUID() });
+  const input = { action: 'send', streamId: created.id, id: crypto.randomUUID(), text: 'SDK hello' };
+  await ask('messages', input);
+  const conversation = await ask('messages', { action: 'read', streamId: created.id });
+  assert.ok(conversation.messages.some(m => m.text === input.text));
+  await sdk.logout();
+  assert.equal((await sdk.auth()).authenticated, false);
   const chats = [];
   for (const [id, workspace] of [['local', own], [remoteId, f.workspace]]) {
     // Dynamic shared projects must stream too, not only statically mapped projects.
@@ -58,6 +84,8 @@ try {
   const page = await browser.newPage({ ignoreHTTPSErrors: true, viewport: { width: 1440, height: 900 } });
   const errors = []; page.on('pageerror', e => errors.push(e.message));
   await page.goto(origin);
+  const versionEndpoint = origin + '/api/workspace/runtime-versions/v1';
+  assert.equal((await page.request.get(versionEndpoint)).status(), 401, 'Update state is inaccessible before sign-in');
   await page.getByLabel('Username', { exact: true }).fill('admin'); await page.getByLabel('Password', { exact: true }).fill('fixture-password-long');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   for (const { id, workspace, chat } of chats) {
@@ -71,6 +99,20 @@ try {
     // Owner events update the common renderer without a browser reload.
     await workspace.channel.send({ target: chat.id }, `Live ${id}`);
     await page.locator('.ui-chat-message').getByText(`Live ${id}`, { exact: true }).waitFor();
+  }
+  const visibleVersions = await page.request.get(versionEndpoint);
+  if (visibleVersions.status() === 200) {
+    const request = id => page.request.get(origin + `/api/workspace/agents/${id}/read?${new URLSearchParams({ capability: 'messages', input: JSON.stringify({ action: 'runtime-versions' }) })}`);
+    for (const [id, workspace] of [['local', own], [remoteId, f.workspace]]) {
+      const answer = await request(id); assert.equal(answer.status(), 200); assert.deepEqual(await answer.json(), installed.get(workspace));
+    }
+    await page.getByRole('button', { name: 'Workspace settings' }).click();
+    await page.getByRole('menuitem', { name: 'Updates & Changelog' }).click();
+    const versions = page.getByRole('dialog', { name: 'Updates & Changelog' });
+    await versions.getByText('Remote Hayate', { exact: true }).waitFor();
+    await versions.getByText(`After: ${'b'.repeat(40)}`, { exact: true }).waitFor();
+    await page.keyboard.press('Escape');
+    console.log('Runtime versions: authenticated local HTTP and approved outbound WSS report different active revisions.');
   }
   if (native) {
     const roster = await page.request.get(origin + '/api/work-items/v1/status');
