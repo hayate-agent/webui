@@ -74,7 +74,7 @@ export function openProjectBoard({ request, openChat }) {
   async function load() {
     status = await request('/api/work-items/v1/status');
     projects = (await op('list_projects', {})).projects;
-    selected ??= projects[0]?.ref;
+    if (!projects.some((p) => p.ref === selected)) selected = projects[0]?.ref;
     const picker = pick(
       'Projekt',
       projects.map((p) => [p.ref, p.title]),
@@ -104,6 +104,10 @@ export function openProjectBoard({ request, openChat }) {
     await render();
   }
   async function render() {
+    if (!selected) {
+      content.replaceChildren(el('p', 'Keine Projekte verfügbar. Lege über „Neues Projekt“ ein Projekt an.'));
+      return;
+    }
     const project = selected;
     const invoke = async (action, args) =>
       (await op('invoke_provider_action', { project, action: 'board.' + action, arguments: args })).result;

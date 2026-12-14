@@ -410,8 +410,8 @@ export function projectBoard({ get, put, tx, listTasks, permissions, stamp, anno
           board: {
             ...prior?.board,
             key: c.key,
-            after: c.after ?? [],
-            worker: c.worker ?? assigned ?? null,
+            after: c.after ?? prior?.board?.after ?? [],
+            worker: c.worker ?? assigned ?? prior?.board?.worker ?? null,
             ...(assigned ? { implementer: assigned } : {}),
           },
         };
@@ -435,7 +435,8 @@ export function projectBoard({ get, put, tx, listTasks, permissions, stamp, anno
       for (const t of byKey.values())
         if (changed.has(t.id)) {
           const complete = t.board.after.filter((k) => byKey.get(k).completed);
-          t.board.satisfied = complete;
+          // Replanning a waiting card must not erase the edges restored on reopen.
+          t.board.satisfied = [...new Set([...(t.board.satisfied ?? []), ...complete])];
           t.board.after = t.board.after.filter((k) => !byKey.get(k).completed);
           store(
             t,
