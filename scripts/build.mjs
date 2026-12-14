@@ -46,7 +46,8 @@ const workspaceSdk = { name: 'workspace-sdk', setup(build) {
 } };
 // Keep the infrequently opened speech settings out of the startup bundle.
 await build({ entryPoints: ['dashboard/public/speech-settings.js'], bundle: true, jsx: 'automatic', format: 'esm', minify: true, external: ['/speech-request.js'], outfile: 'dist/public/speech-settings.js' });
-await build({ entryPoints: ['dashboard/public/app.js'], bundle: true, jsx: 'automatic', format: 'esm', minify: true, legalComments: 'external', outfile: 'dist/public/app.js', external: ['/devices.js', '/dashboard.js', '/speech-request.js', '/speech-settings.js', '/startup-request.js', '/agent-administration.js', '/update-center.js'], define: { __WEBUI_BUILD_INFO__: JSON.stringify(info) }, plugins: [markdownVendor, workspaceSdk] });
+await build({ entryPoints: ['dashboard/public/app.js'], bundle: true, jsx: 'automatic', format: 'esm', minify: true, legalComments: 'external', outfile: 'dist/public/app.js', external: ['/project-board.js', '/devices.js', '/dashboard.js', '/speech-request.js', '/speech-settings.js', '/startup-request.js', '/agent-administration.js', '/update-center.js'], define: { __WEBUI_BUILD_INFO__: JSON.stringify(info) }, plugins: [markdownVendor, workspaceSdk] });
+await build({ entryPoints: ['dashboard/public/project-board.js'], bundle: true, format: 'esm', minify: true, outfile: 'dist/public/project-board.js' });
 await build({ entryPoints: ['dashboard/public/devices.js'], bundle: true, format: 'esm', minify: true, outfile: 'dist/public/devices.js' });
 await build({ entryPoints: ['dashboard/public/dashboard-entry.js'], bundle: true, jsx: 'automatic', format: 'esm', minify: true, outfile: 'dist/public/dashboard.js' });
 // The agent-app frame (docs/AGENT-APPS.md): its own bundle (React, recharts, lucide, sucrase, shadcn) loaded only inside the sandboxed iframe.
