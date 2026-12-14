@@ -1,5 +1,5 @@
 {
-  "contentDigest": "5cc9dd70bfd5e69ea2f7cc7901bfee4b1231165377b13657d98e1a5fbbedfd62",
+  "contentDigest": "70de08a193e456e0c271c8c363c0eb6f55471dd3edbcf1360a9a19a1154c0639",
   "files": [
     {
       "mode": "100644",
@@ -44,7 +44,7 @@
     {
       "mode": "100644",
       "path": "PUBLIC-SOURCE.json",
-      "sha256": "7ef6d81a530273233a7b04a33768e5c6673825f842abb60b82ba3aec27005440"
+      "sha256": "b65aad103d6e88c44bfb456bab0b813a02dd136e5b4a484dc6b1560c53c8f83a"
     },
     {
       "mode": "100644",
@@ -284,7 +284,7 @@
     {
       "mode": "100644",
       "path": "dashboard/public/history-viewport.js",
-      "sha256": "3f9a83118568caf5de3fcc7578c7e8ce2e986016c08d196d394f9b13bb23a7d5"
+      "sha256": "7b5b0ffb3c30cb7a450b53944168f552e0b120e712742353423240cdd000738a"
     },
     {
       "mode": "100644",
@@ -804,7 +804,7 @@
     {
       "mode": "100644",
       "path": "dashboard/public/workspace-client.js",
-      "sha256": "b493ebac2c93ceebbe523e986c6b1c9b5b9b890adaa4e0b03b6b945954268cab"
+      "sha256": "c39ac29181d3b7f6565e553e6e16e893003f7b7fb1967cac8ab858024fa60c7b"
     },
     {
       "mode": "100644",
@@ -2789,5 +2789,5 @@
   ],
   "historyPolicy": "fresh public snapshot; no private ancestry or source author metadata",
   "schema": 1,
-  "sourceSHA": "a51e3adcfb1b4a96afcc80b24286c15c4e3c97e8"
+  "sourceSHA": "abd21a10da8a9d127b093c2e284f3c28a0a01d26"
 }
