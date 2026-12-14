@@ -131,7 +131,7 @@ export function createHistoryViewport({ render, scroller, onEarlier, onEnd, guar
   return {
     element,
     update(next) {
-      const usingActions = rows.querySelector('.ui-chat-message:hover, .message-actions:focus-within');
+      const usingActions = rows.querySelector('.message-actions:hover, .message-actions:focus-within');
       // Strict: a reader who moved up even a little is NOT at the bottom, so a live update never pulls them back down.
       const atBottom = !usingActions && scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= 8;
       // Preserve an actual visible row across prepends and changed estimates.

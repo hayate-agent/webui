@@ -1936,7 +1936,7 @@ export async function mountWorkspace({ request, notice, markdown, updates, reque
     // Agent identity stays fixed; work/busy state belongs to the composer and work view.
     // Never overwrite it from polling or stream renders.
 
-    const usingMessageActions = body.querySelector('.ui-chat-message:hover, .ui-chat-message[data-selected], .message-actions:focus-within');
+    const usingMessageActions = body.querySelector('.message-actions:hover, .ui-chat-message[data-selected], .message-actions:focus-within');
     const nearBottom = !usingMessageActions && body.scrollHeight - body.scrollTop - body.clientHeight <= 8;
     const oldScrollTop = body.scrollTop;
     const expanded = new Set([...body.querySelectorAll('details[open][data-disclosure-id]')].map(item => item.dataset.disclosureId));
