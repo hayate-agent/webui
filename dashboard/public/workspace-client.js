@@ -729,15 +729,9 @@ export async function mountWorkspace({ request, notice, markdown, updates, reque
       if (work.finished) items.push({ id: 'runs', icon: 'runs', label: `Finished runs (${work.finished})`, onClick: () => workPanel.showFinished() });
     }
     // Due-task settings of the Work Items plugin: always in the dock, so the form is one click away (the dialog itself reports a missing or outdated plugin).
-    items.push({ id: 'project-board', icon: 'tasks', label: 'Projektsteuerung / Kanban', onClick: () => import('/project-board.js').then(({openProjectBoard}) => openProjectBoard({ request, openChat: async (agentId,{title,key,project,goal}) => {
+    items.push({ id: 'project-board', icon: 'kanban', label: 'Projektsteuerung / Kanban', onClick: () => import('/project-board.js').then(({openProjectBoard}) => openProjectBoard({ request, peer: peerRequest, openChat: async (agentId,{title,key,project,goal}) => {
       const stream = await startupRequest(agentId,{ action:'create',projectId:null,title:`Projekt · ${title}`,idempotencyKey:key });
-      await showAgentStreams(agentId);
-      await selectRemote(agentId, stream.id);
-      if (remoteSelection?.agentId !== agentId || remoteSelection.streamId !== stream.id) throw Error('Chat nicht verfügbar');
-      if (!input.value) {
-        input.value = `Projekt ${project}\nZiel: ${goal}\nBitte lies board.read über Work Items.\n`;
-        input.dispatchEvent(new Event('input',{bubbles:true}));
-      }
+      return stream.id;
     } })).catch(e => notice(e.message)) });
     items.push({ id: 'due-tasks', icon: 'tasks', label: 'Fällige Aufgaben / Due tasks', onClick: () => openDue() });
     dock.set(items);

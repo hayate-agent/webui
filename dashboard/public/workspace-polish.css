@@ -1,10 +1,52 @@
 /* Design-engineering pass: retain palette, prioritize hierarchy and quiet controls. */
-.project-board{width:min(96vw,1600px);max-width:96vw;height:92dvh;overflow:auto;padding:20px}
+html:has(.project-board[open]){overflow:hidden}
+dialog.project-board[open]{position:fixed;inset:0;margin:0;box-sizing:border-box;width:100%;height:100dvh;max-width:none;max-height:none;overflow:hidden;padding:0;border:0;border-radius:0;display:flex;flex-direction:column;background:var(--bg);color:var(--text)}
+.project-board::backdrop{background:var(--bg)}
+.project-board .pb-main{flex:1;min-height:0;display:flex;flex-direction:column;padding:14px clamp(10px,2vw,32px);overflow:auto}
+.project-board .pb-top{padding:10px clamp(10px,2vw,32px);margin:0;border-bottom:1px solid var(--line);background:var(--panel)}
+.project-board .pb-top select{flex:1;min-width:120px;max-width:min(44vw,560px)}
+.project-board .pb-top button:last-child{margin-left:auto}
+.project-board .pb-bar .pb-primary{background:var(--accent);color:var(--bg);font-weight:600}
+.project-board .pb-tabs{display:flex;gap:6px;overflow-x:auto;flex:none;margin-bottom:8px}
+.project-board .pb-tabs button{white-space:nowrap;font-size:12px;padding:4px 8px}
+.project-board .pb-drawer[open]{position:fixed;inset:0 0 0 auto;margin:0;width:min(560px,100%);height:100dvh;max-height:none;max-width:100%;border:0;border-radius:0;padding:24px;overflow:auto;box-shadow:-12px 0 40px #0002;overflow-wrap:anywhere}
+.project-board .pb-drawer h2{flex:1;font-size:19px;margin:0}
+.project-board .pb-drawer :is(textarea,input,select){width:100%;background:var(--panel);margin:8px 0}
+.project-board .pb-drawer textarea{min-height:110px}
+.project-board .pb-drawer button{margin-right:6px}
+.project-board .pb-detail p{white-space:pre-wrap}
+.project-board .pb-history p{padding:12px;background:var(--panel);border-radius:8px;font-size:14px}
+.project-board [role=alert]:empty{display:none}
+.project-board .pb-empty{text-align:center;color:var(--muted);font-size:13px}
+.project-board article{cursor:pointer;transition:border-color .15s,box-shadow .15s}
+.project-board article:hover{border-color:var(--accent);box-shadow:0 3px 10px #0001}
+.project-board .pb-layout{display:flex;flex:1;min-height:0;min-width:0}
+.project-board .pb-main{min-width:0}
+.project-board .pb-chat:not([hidden]){display:flex;flex-direction:column;min-height:0;gap:8px;width:clamp(320px,29vw,530px);padding:16px;border-left:1px solid var(--line);background:var(--panel)}
+.project-board .pb-chat .pb-bar{justify-content:space-between;margin:0}
+.project-board .pb-chat .pb-bar button,.project-board button.pb-dismiss{display:inline-grid;place-items:center;flex:none;width:34px;height:34px;min-width:0;line-height:1;font-size:23px;border:0;border-radius:50%;padding:0;color:var(--muted)}
+.project-board .pb-messages{flex:1;overflow:auto;min-height:0;white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px}
+.project-board .pb-messages p{padding:10px;background:var(--bg);border-radius:10px}
+.project-board .pb-messages strong{display:block;color:var(--accent)}
+.project-board .pb-messages .pb-user{margin-left:24px;background:var(--user)}
+.project-board .pb-chat textarea{background:var(--bg);min-height:80px}
+.project-board .pb-entry{border-left:2px solid var(--line);margin-left:6px;padding:0 0 16px 16px;position:relative}
+.project-board .pb-entry:before{content:'';position:absolute;left:-5px;top:7px;width:8px;height:8px;border-radius:50%;background:var(--accent)}
+.project-board .pb-entry time{margin-left:10px;font-size:12px;color:var(--muted)}
+.project-board .pb-entry p{margin:5px 0;line-height:1.55}
+.project-board .pb-latest{margin-top:8px;padding-top:6px;border-top:1px solid var(--line);white-space:normal}
+@media(max-width:760px){.project-board .pb-chat:not([hidden]){position:absolute;inset:auto 0 0;width:100%;height:72dvh;border-top:1px solid var(--line);box-shadow:0 -6px 24px #0002;z-index:3}}
+.project-board article strong{display:block;font-size:14px;line-height:1.45;margin-bottom:9px}
+.project-board article button{border:0;color:var(--accent);padding:4px 0}
+.project-board .pb-columns section h3{position:sticky;top:-10px;background:var(--panel);padding:8px 0;border-top:3px solid var(--line)}
+.project-board .pb-columns :is([data-lane=review],[data-lane=in_progress],[data-lane=done]) h3{border-color:var(--accent)}
+.project-board .pb-columns [data-lane=blocked] h3{border-color:var(--danger)}
+@media(max-width:760px){.project-board .pb-main>.pb-bar,.project-board .pb-top{flex-wrap:nowrap;overflow-x:auto;flex:none;white-space:nowrap;gap:6px}.project-board .pb-main>.pb-bar>*{flex:none}.project-board .pb-top strong{display:none}.project-board .pb-main .pb-columns{grid-template-columns:repeat(7,86vw);scroll-snap-type:x mandatory}.project-board .pb-columns section{scroll-snap-align:start}.project-board .pb-top select{min-width:44vw}.project-board .pb-top button:last-child{position:sticky;right:0;background:var(--bg)}}
 .project-board .pb-bar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:12px}
 .project-board [role=alert]{color:var(--danger)}
 .project-board select,.project-board textarea{display:block;color:var(--text);background:var(--bg);border:1px solid var(--line);border-radius:8px;max-width:100%;padding:8px;margin:6px 0}
-.project-board .pb-columns{display:grid;grid-template-columns:repeat(7,minmax(240px,1fr));gap:10px;overflow:auto;min-height:55vh;align-items:stretch}
-.project-board .pb-columns section{background:var(--panel);border-radius:12px;padding:10px;min-width:0}
+.project-board .pb-columns{display:grid;grid-template-columns:repeat(7,minmax(212px,1fr));grid-template-rows:minmax(0,1fr);gap:10px;overflow:auto;flex:1;min-height:180px;align-items:stretch}
+.project-board .pb-columns section{background:var(--panel);border-radius:12px;padding:10px;min-width:0;overflow-y:auto;overscroll-behavior:contain}
 .project-board h3{margin:4px 0 12px;color:var(--accent);font-size:15px}
 .project-board article{background:var(--bg);border:1px solid var(--line);border-radius:10px;margin-bottom:10px;padding:12px;overflow-wrap:anywhere;white-space:pre-wrap}
 .project-board small{display:block;color:var(--muted);font-size:12px}

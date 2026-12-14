@@ -81,7 +81,7 @@ export function createMachineSync({ service, origin, api, host, ca, servername, 
         const agent = service.agent(delivery.agentId);
         const receipt = await submit(delivery.agentId, 'assignment', { eventId: event.id, taskRef: event.task.ref }, agent?.features?.includes(ASYNC_FEATURE));
         await beforeAck(delivery, receipt);
-        service.ack(event.id);
+        service.ack(event.id, receipt);
         out.delivered.push({ agentId: delivery.agentId, events: [event.id], streamId: receipt.streamId, messageId: receipt.messageId });
       } catch (error) { out.failed.push({ agentId: delivery.agentId, step: 'delivery', events: [event.id], status: error.status ?? null }); log(`Work Items delivery to agent ${delivery.agentId} failed: ${error.message}`); }
     }
@@ -95,6 +95,13 @@ export function createMachineSync({ service, origin, api, host, ca, servername, 
         await syncRoster(out);
         if (out.roster !== 'ok') return out;
         await firstSetup(out);
+        for (const receipt of service.handoffs?.() ?? []) {
+          try {
+            const answer=await call(`/agents/${encodeURIComponent(receipt.agent)}/settled`,{eventId:receipt.event,streamId:receipt.stream});
+            if(answer.status===200 && answer.data?.settled===true)service.settled(receipt);
+          } catch { log('Assignment state unavailable; retaining evidence for next sync'); }
+        }
+        service.supervise?.();
         await deliver(out);
       } catch (error) { out.error = error.message; log(`Work Items sync failed: ${error.message}`); }
       return out;

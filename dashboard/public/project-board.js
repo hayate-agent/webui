@@ -1,3 +1,5 @@
+import { inspectRuns, recoverOrder } from './project-runs.js';
+import { projectChat } from './project-chat.js';
 import { stableUuid } from './work-items-central.js';
 
 const lanes = {
@@ -28,18 +30,28 @@ function pick(label, choices, value) {
   n.value = value ?? '';
   return n;
 }
-function section(title, ...nodes) {
-  const d = el('details');
-  d.append(el('summary', title), ...nodes);
-  return d;
-}
-export function openProjectBoard({ request, openChat }) {
+
+export function openProjectBoard({ request, openChat, peer }) {
   const dialog = el('dialog', undefined, 'project-board');
   dialog.setAttribute('aria-label', 'Projektsteuerung');
   const toolbar = el('div', undefined, 'pb-bar'),
     error = el('p'),
     content = el('div');
+  const chat=projectChat({el,field,openChat,peer});
+  const layout=el('div',undefined,'pb-layout');layout.append(content,chat.pane);
   error.setAttribute('role', 'alert');
+  toolbar.classList.add('pb-top'); content.className='pb-main';
+  const drawer=el('dialog',undefined,'pb-drawer');
+  const drawerError=el('p');drawerError.setAttribute('role','alert');
+  let filter='', owner='', opened, activeProject;
+  function show(title,...nodes){
+    const close=iconClose('Details schließen',()=>drawer.close());
+    const head=el('div',undefined,'pb-bar');head.append(close,el('h2',title));
+    drawer.setAttribute('aria-label',title);drawerError.textContent='';
+    drawer.replaceChildren(head,drawerError,...nodes);if(!drawer.open)drawer.showModal();drawer.scrollTop=0;
+  }
+  function section(title,...nodes){return button(title,()=>show(title,...nodes));}
+  drawer.onclose=()=>{opened=undefined;};
   let busy = false,
     selected,
     status,
@@ -51,6 +63,7 @@ export function openProjectBoard({ request, openChat }) {
     n.onclick = () => execute(fn);
     return n;
   }
+  function iconClose(label,fn){const n=button('×',fn);n.className='pb-dismiss';n.title=label;n.setAttribute('aria-label',label);return n;}
   async function execute(fn) {
     if (busy) return;
     busy = true;
@@ -59,7 +72,7 @@ export function openProjectBoard({ request, openChat }) {
     try {
       await fn();
     } catch (e) {
-      error.textContent = e.message;
+      (drawer.open?drawerError:error).textContent = e.message;
       dialog.scrollTop = 0;
     } finally {
       busy = false;
@@ -82,7 +95,7 @@ export function openProjectBoard({ request, openChat }) {
     );
     picker.onchange = () =>
       execute(async () => {
-        selected = picker.value;
+        chat.close();selected = picker.value; filter=''; owner=''; opened=undefined;
         content.replaceChildren();
         await render();
       });
@@ -95,11 +108,11 @@ export function openProjectBoard({ request, openChat }) {
         'Neues Projekt',
         newProject,
         button('Projekt anlegen', async () => {
-          selected = (await op('create_project', { title: newProject.value.trim() })).project.ref;
+          chat.close();selected = (await op('create_project', { title: newProject.value.trim() })).project.ref;
           await load();
         }),
       ),
-      button('Schließen', () => dialog.close()),
+      iconClose('Projektsteuerung schließen', () => dialog.close()),
     );
     await render();
   }
@@ -109,6 +122,9 @@ export function openProjectBoard({ request, openChat }) {
       return;
     }
     const project = selected;
+    const oldScroll=activeProject===project ? [...content.querySelectorAll('[data-lane]')].map(col=>col.scrollTop) : [];
+    const oldLeft=activeProject===project ? content.querySelector('.pb-columns')?.scrollLeft : 0;
+    activeProject=project;
     const invoke = async (action, args) =>
       (await op('invoke_provider_action', { project, action: 'board.' + action, arguments: args })).result;
     const board = await invoke('read', {});
@@ -128,17 +144,14 @@ export function openProjectBoard({ request, openChat }) {
     limit.type = 'number';
     limit.min = 1;
     limit.max = 32;
-    const budget = field('Verbleibende Starts', board.budget);
-    budget.type = 'number';
-    budget.min = 0;
-    budget.max = 10000;
+    const remind=field('Statusprüfung nach Minuten',board.remindMinutes??30);remind.type='number';remind.min=0;remind.max=10080;
     const save = (paused) =>
       change('configure', {
         goal: goal.value,
         controller: lead.value,
         workers: [...team.selectedOptions].map((o) => o.value),
         limit: Number(limit.value),
-        budget: Number(budget.value),
+        remindMinutes:Number(remind.value),
         paused,
       });
     const settings = section(
@@ -149,30 +162,32 @@ export function openProjectBoard({ request, openChat }) {
       team,
       el('small', 'Parallele Implementierungen'),
       limit,
-      el('small', 'Verbleibende Implementierungsstarts inkl. Nacharbeit'),
-      budget,
+      el('small','Statusprüfung bei Stillstand nach Minuten · 0 = aus'),remind,
       button('Aktivieren / Speichern', () => save(false)),
       button('Dispatch pausieren', () => save(true)),
     );
-    settings.open = !board.controller;
+    settings.className='pb-settings';
     const summary = el('div', undefined, 'pb-bar');
     summary.append(
       el('strong', `${board.cards.filter((t) => t.lane === 'done').length} / ${board.cards.length} abgenommen`),
-      el('span', board.paused ? 'Pausiert' : `Aktiv · ${board.budget} Starts übrig`),
+      el('span', board.archived?'Archiviert':board.paused ? 'Pausiert' : 'Aktiv'),
       el('span', names.get(board.controller) ?? 'Kein Controller'),
     );
-    if (board.controller)
-      summary.append(
-        button('Projektchat', async () => {
-          await openChat(board.controller, {
-            title: projectTitle.slice(0, 90),
-            key: await stableUuid(project, board.controller),
-            project,
-            goal: board.goal,
-          });
-          dialog.close();
-        }),
-      );
+    const talk=async card=>{
+      if(drawer.open)drawer.close();
+      await chat.open(board.controller,{title:projectTitle.slice(0,90),name:names.get(board.controller)??'Steuerung',key:await stableUuid(project,board.controller),project,goal:board.goal},card);
+    };
+    if(!board.archived)summary.append(settings);
+    if(board.controller && !board.archived)summary.append(button('Projektchat',()=>talk()));
+    if(project.split('.')[2]!==btoa('default').replaceAll('=','')){
+      const lifecycle=async(operation,confirm)=>{
+        await invoke('lifecycle',{version:board.version,operation,...(confirm?{confirm}:{})});chat.close();drawer.close();await load();
+      };
+      if(board.archived){
+        const confirm=field('Projektname zur Bestätigung');
+        summary.append(button('Wiederherstellen',()=>lifecycle('restore')),section('Projekt löschen',el('p',`Alle lokalen Aufgaben und Kommentare endgültig löschen. Externe Chats, laufende Aufträge und Repositories bleiben bestehen. Bestätige mit ${projectTitle.slice(9)}`),confirm,button('Endgültig löschen',()=>lifecycle('delete',confirm.value))));
+      }else summary.append(section('Archivieren',el('p','Neue Zuweisungen pausieren. Bereits laufende Aufträge werden nicht abgebrochen.'),button('Projekt archivieren',()=>lifecycle('archive'))));
+    }
     const title = field('Aufgabentitel'),
       description = field('Akzeptanzkriterien', '', 'textarea');
     const brief = field(
@@ -239,20 +254,27 @@ export function openProjectBoard({ request, openChat }) {
             take,
           ),
         );
-      actions.append(
-        button('Neue Aufgabe direkt einplanen', async () => {
-          if (!title.value.trim()) {
-            title.closest('details').open = true;
-            title.focus();
-            return;
-          }
-          await change('plan', {
-            cards: [{ key: crypto.randomUUID(), title: title.value.trim(), description: description.value }],
-          });
-        }),
-      );
+      const create=actions.firstElementChild, openCreate=create.onclick;
+      create.onclick=async()=>{await openCreate();if(drawer.contains(title))drawer.append(button('Direkt einplanen',()=>change('plan',{cards:[{key:crypto.randomUUID(),title:title.value.trim(),description:description.value}]})));};
     }
     const columns = el('div', undefined, 'pb-columns');
+    const search=field('Aufgaben suchen',filter);search.type='search';
+    const who=pick('Verantwortlich',[['','Alle Beteiligten'],['unassigned','Nicht zugewiesen'],...agents],owner);
+    const tabs=el('div',undefined,'pb-tabs');
+    const apply=()=>{
+      filter=search.value;owner=who.value;
+      for(const col of columns.children){
+        let count=0;
+        for(const box of col.querySelectorAll('article')){
+          box.hidden=!box.searchText.includes(filter.trim().toLowerCase()) || Boolean(owner && !box.people.includes(owner));
+          if(!box.hidden) count++;
+        }
+        col.querySelector('h3').textContent=`${lanes[col.dataset.lane]} · ${count}`;
+        col.querySelector('.pb-empty').hidden=!!count;
+      }
+    };
+    search.oninput=who.onchange=apply;
+    actions.firstElementChild.className='pb-primary';actions.prepend(search,who);
     async function move(t, lane, note = '') {
       if (!t.managed) {
         if (lane !== 'ready') throw Error('Bestehende Aufgaben zuerst über Bereit übernehmen.');
@@ -265,6 +287,7 @@ export function openProjectBoard({ request, openChat }) {
       col.dataset.lane = lane;
       const cards = board.cards.filter((t) => t.lane === lane);
       col.append(el('h3', `${label} · ${cards.length}`));
+      tabs.append(button(`${label} ${cards.length}`,()=>{col.scrollIntoView({block:'nearest',inline:'start'});col.scrollTop=0;}));
       col.ondragover = (e) => e.preventDefault();
       col.ondrop = (e) => {
         e.preventDefault();
@@ -272,7 +295,9 @@ export function openProjectBoard({ request, openChat }) {
       };
       for (const t of cards) {
         const box = el('article');
-        box.draggable = true;
+        box.draggable = Boolean(!board.archived && board.controller && (t.managed || lane==='backlog'));
+        box.people=t.assignees.length?t.assignees.map(a=>a.slice(6)):[t.worker??'unassigned'];
+        box.searchText=[t.title,t.description,t.key].join(' ').toLowerCase();
         box.ondragstart = () => {
           drag = t;
         };
@@ -284,6 +309,25 @@ export function openProjectBoard({ request, openChat }) {
           el('strong', t.title),
           el('small', owners.join(', ') || (t.managed ? (names.get(t.worker) ?? 'Team') : 'Nicht gesteuert')),
         );
+        if (t.source) {
+          const link = el('a', 'Quelle');
+          link.href = t.source;
+          link.target = '_blank';
+          link.rel = 'noopener noreferrer';
+          box.append(link);
+        }
+        if (t.evidence) {
+          const e = t.evidence;
+          const link = el('a', `PR · ${e.state} · ${e.sha.slice(0, 8)}`);
+          link.href = e.url;
+          link.target = '_blank';
+          link.rel = 'noopener noreferrer';
+          box.append(
+            link,
+            el('small', `CI: ${e.ci} · Review: ${e.review} · ${e.comments} PR-Kommentare`),
+            el('small', `Letzte Änderung: ${e.observedAt}`),
+          );
+        }
         if (t.after?.length)
           box.append(
             el(
@@ -294,13 +338,20 @@ export function openProjectBoard({ request, openChat }) {
         if (t.acceptedBy)
           box.append(el('small', 'Abnahme: ' + (names.get(t.acceptedBy.slice(6)) ?? t.acceptedBy)));
         const note = field('Kommentar oder Begründung', '', 'textarea');
-        const detail = section(
-          `Details · ${t.comments.length}`,
-          el('small', `ID: ${t.id} · ${t.key}`),
-          el('p', t.description ?? ''),
-        );
-        for (const c of t.comments)
-          detail.append(el('p', `${names.get(c.author.slice(6)) ?? c.author} · ${c.createdAt}\n${c.text}`));
+        const detail=el('div',undefined,'pb-detail');
+        detail.append(el('small',`${label} · ${owners.join(', ')||'Team'}`),el('p',t.description??''));
+        const history=el('div',undefined,'pb-history');
+        for (const c of [...t.comments].reverse()) {
+          const entry=el('div',undefined,'pb-entry');
+          const author=names.get(c.author.slice(6))??({operator:'Du',system:'System'}[c.author]??c.author);
+          const transition=c.text.match(/^(\w+) → (\w+)(?:: )?/);
+          entry.append(el('strong',author),el('time',new Date(c.createdAt).toLocaleString('de-DE',{dateStyle:'short',timeStyle:'short'})));
+          if(transition)entry.append(el('small',`${lanes[transition[1]]??transition[1]} → ${lanes[transition[2]]??transition[2]}`));
+          const text=c.text.slice(transition?.[0].length??0);
+          if(text.length>420){const more=el('details');more.append(el('summary',text.slice(0,155)+' …'),el('p',text));entry.append(more);}else if(text)entry.append(el('p',text));
+          history.append(entry);
+        }
+        if(board.controller&&!board.archived)detail.append(button('Feedback im Projektchat',()=>talk(t)));
         detail.append(
           note,
           button('Kommentieren', async () => {
@@ -338,16 +389,69 @@ export function openProjectBoard({ request, openChat }) {
               button('Verwerfen', () => move(t, 'rejected', note.value)),
             );
         }
-        box.append(detail);
+        if (lane==='blocked' && t.managed && owners.length) detail.append(button('Zuweisung mit Begründung lösen',()=>change('release',{id:t.id,note:note.value.trim()})));
+        if(board.archived)for(const n of detail.querySelectorAll('button,textarea,select'))n.remove();
+        detail.append(el('h3','Verlauf · Neueste zuerst'),history,el('small',`ID: ${t.id} · ${t.key}`));
+        if(t.comments.length){const latest=t.comments.at(-1);box.append(el('small',`${new Date(latest.createdAt).toLocaleDateString('de-DE')} · ${latest.text.slice(0,88)}`,'pb-latest'));}
+        const inspect=()=>{opened=t.id;show(t.title,detail);};
+        box.append(button(`Details · ${t.comments.length}`,inspect));
+        box.onclick=e=>{if(!e.target.closest('button,a'))inspect();};
+        if(opened===t.id)inspect();
         col.append(box);
       }
-      columns.append(col);
+      col.append(el('p','Keine Aufgaben','pb-empty'));columns.append(col);
     }
-    content.replaceChildren(summary, settings, actions, columns);
+    const usage = el('div');
+    if (peer)
+      summary.append(
+        button('Verbrauch & Aufträge', async () => {
+          const { runs, totals, missing } = await inspectRuns(board.cards, peer);
+          usage.replaceChildren(
+            el(
+              'p',
+              `${runs.length} Sitzungen · ${totals.input} Eingabe · ${totals.output} Ausgabe · Cache ${totals.cacheRead} gelesen / ${totals.cacheWrite} geschrieben · ${totals.cost > 0 ? totals.cost.toFixed(5)+' USD Teilbetrag' : 'Keine belastbare Kostensumme'} · ${missing} unvollständig`,
+            ),
+          );
+          show('Verbrauch & Aufträge',usage);
+          usage.append(button('Abrechnung exportieren',()=>{
+            const entries=runs.map(({card,agent,streamId,bill,usage,readFailed})=>({card,agent,streamId,bill,usage,...(readFailed ? {readFailed:true} : {})}));
+            const link=el('a'); link.download='projektabrechnung.json';
+            link.href=URL.createObjectURL(new Blob([JSON.stringify({project,asOf:new Date().toISOString(),totals,missing,entries},null,2)],{type:'application/json'}));
+            link.click();setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+          }));
+          for (const run of runs) {
+            const task = board.cards.find((t) => t.id === run.card);
+            const line = el(
+              'p',
+              `${task.title} · ${names.get(run.agent) ?? run.agent} · ${run.readFailed ? 'Sitzung konnte nicht gelesen werden' : run.usage ? `${run.usage.input} in / ${run.usage.output} out · ${run.model ?? 'Modell unbekannt'} · ${run.bill.label}` : 'keine Verbrauchsdaten'}`,
+            );
+            for (const order of run.orders)
+              line.append(
+                button(`Auftrag ${order} fortsetzen`, async () => {
+                  const fresh = await invoke('read', {});
+                  if (
+                    fresh.paused ||
+                    !fresh.cards
+                      .find((t) => t.id === run.card)
+                      ?.sessions?.some((s) => s.current && s.stream === run.streamId && s.agent === run.agent && s.messageId === run.session.messageId && s.event === run.session.event)
+                  )
+                    throw Error('Zuordnung geändert oder pausiert');
+                  await recoverOrder(peer, run, order);
+                  await render();
+                }),
+              );
+            usage.append(line);
+          }
+        }),
+      );
+    if(drawer.open && !opened)drawer.close();
+    if(board.archived)actions.replaceChildren(search,who);
+    content.replaceChildren(summary, actions, tabs, columns);apply();
+    columns.scrollLeft=oldLeft??0;oldScroll.forEach((v,i)=>{columns.children[i].scrollTop=v;});
   }
-  dialog.append(toolbar, error, content);
+  dialog.append(toolbar, error, layout, drawer);
   document.body.append(dialog);
-  dialog.onclose = () => dialog.remove();
+  dialog.onclose = () => {chat.close();dialog.remove();};
   dialog.showModal();
   void execute(load);
 }

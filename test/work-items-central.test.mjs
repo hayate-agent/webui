@@ -124,7 +124,7 @@ test('project ACLs are defined and viewed by agents and operators through provid
   assert.equal(project.split('.')[1], service.connection);
   const caps = await service.tool(agent('peter'), 'describe_capabilities', { project });
   assert.equal(caps.ok, true, JSON.stringify(caps));
-  assert.deepEqual(caps.actions.map(a => a.id), ['board.read', 'board.configure', 'board.delegate', 'board.plan', 'board.move', 'webui.get_project_acl', 'webui.set_project_acl']);
+  assert.deepEqual(caps.actions.map(a => a.id), ['board.ingest', 'board.evidence', 'board.release', 'board.lifecycle', 'board.read', 'board.configure', 'board.delegate', 'board.plan', 'board.move', 'webui.get_project_acl', 'webui.set_project_acl']);
   // Agent peter restricts the project: PI may only read.
   const set = await service.tool(agent('peter'), 'invoke_provider_action', { project, action: 'webui.set_project_acl',
     arguments: { entries: [{ principal: 'agent:peter', permissions: PERMISSIONS }, { principal: 'agent:pi', permissions: ['read'] }] } });
@@ -463,6 +463,19 @@ test('end to end: enrollment over the connector, then the real PI/Hermes MCP cli
   assert.deepEqual(hermesListed.map(x => x.tool).sort(), [...PLUGIN_OPS].sort());
   const tasks = await hermesTools.call(hermesListed.find(x => x.tool === 'list_tasks').name, {});
   assert.deepEqual(tasks.tasks.map(x => x.title), ['Via PI MCP']); // both agents work on the same WebUI's data
+  const pi = (name,args)=>piTools.call(listed.find(x=>x.tool===name).name,args);
+  const hermes = (name,args)=>hermesTools.call(hermesListed.find(x=>x.tool===name).name,args);
+  for(const [lead,worker,controller,dev] of [[pi,hermes,'pi','hermes'],[hermes,pi,'hermes','pi']]) {
+    const project=(await lead('create_project',{title:`Board ${controller}`})).project.ref;
+    const configured=await (await a.browser('/ops/invoke_provider_action',{project,action:'board.configure',arguments:{version:0,goal:'Acceptance',controller,workers:[dev],limit:1,paused:false}})).json();
+    assert.equal(configured.ok,true);
+    await lead('invoke_provider_action',{project,action:'board.plan',arguments:{version:1,cards:[{key:'test',title:'Implement'}]}});
+    const task=(await worker('list_tasks',{project})).tasks[0].ref;
+    await worker('invoke_provider_action',{task,action:'internal.add_comment',arguments:{text:'Evidence'}});
+    assert.equal((await worker('complete_task',{task})).task.nativeStatus,'review');
+    await lead('invoke_provider_action',{task,action:'internal.add_comment',arguments:{text:'Verified'}});
+    assert.equal((await lead('complete_task',{task})).task.completed,true);
+  }
   const providers = await hermesTools.call(hermesListed.find(x => x.tool === 'list_providers').name, {});
   assert.equal(providers.ok, true);
 });

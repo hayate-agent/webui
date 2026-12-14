@@ -105,7 +105,9 @@ export function jsonPrefix(text, bytes) {
 /** Token and context figures like PI's TUI footer, derived only from the branch itself.
  * `tokens` is the last successful assistant turn's context size (what the next prompt
  * starts from); `totals` are session sums. Pure and bounded: one walk over the branch. */
+import { account } from './project-pricing.mjs';
 export function sessionUsage(entries, leafId) {
+ let ledger;
  const byId = new Map(entries.map(entry => [entry.id, entry]));
  const totals = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 };
  let entry = byId.get(leafId), tokens, provider, model, thinkingLevel; const seen = new Set();
@@ -113,10 +115,15 @@ export function sessionUsage(entries, leafId) {
  while (entry && !seen.has(entry.id)) {
   seen.add(entry.id);
   const message = entry.type === 'message' ? entry.message : undefined;
-  if (message?.role === 'assistant' && message.usage) {
+  if (message?.role === 'assistant') {
    const usage = message.usage;
-   totals.input += num(usage.input); totals.output += num(usage.output); totals.cacheRead += num(usage.cacheRead); totals.cacheWrite += num(usage.cacheWrite); totals.cost += num(usage.cost?.total);
-   if (tokens === undefined && message.stopReason !== 'aborted' && message.stopReason !== 'error') {
+   ledger = account({ledger}, {...usage, model:message.model, costUsd:usage?.cost?.total, missingUsage:!usage});
+   for (const key of ['input', 'output', 'cacheRead', 'cacheWrite']) {
+    totals[key] += num(usage?.[key]);
+    if (!Number.isSafeInteger(usage?.[key]) || usage[key] < 0) ledger.incompleteCounters = [...new Set([...(ledger.incompleteCounters ?? []), key])];
+   }
+   if (usage) totals.cost += num(usage.cost?.total);
+   if (usage && tokens === undefined && message.stopReason !== 'aborted' && message.stopReason !== 'error') {
     tokens = num(usage.totalTokens) || num(usage.input) + num(usage.output) + num(usage.cacheRead) + num(usage.cacheWrite);
     provider ??= message.provider; model ??= message.model;
    }
@@ -124,7 +131,7 @@ export function sessionUsage(entries, leafId) {
   else if (entry.type === 'thinking_level_change') thinkingLevel ??= entry.thinkingLevel;
   entry = byId.get(entry.parentId);
  }
- return { tokens: tokens ?? null, provider, model, thinkingLevel, totals };
+ return { tokens: tokens ?? null, provider, model, thinkingLevel, totals, ...(ledger ? {ledger} : {}) };
 }
 
 // Use native branch order, not creation timestamps: a steer is inserted only
