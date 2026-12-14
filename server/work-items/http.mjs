@@ -111,6 +111,7 @@ export function createWorkItemsHttp({ service, operator, origin, connectAgent, m
         return json(res, 200, { connection: service.connection, label: service.label, mcpUrl, token: grant.token, expiresAt: grant.expiresAt });
       }
       const principal = await signedIn(req);
+      if (route === '/assignment-index' && req.method === 'GET') return json(res,200,{entries:service.assignmentIndex()});
       if (route === '/status' && req.method === 'GET') return json(res, 200, { connection: service.connection, label: service.label, storage: service.storageBackend, ...(machineSync ? { machineSync: true } : {}),
         mcpUrl, agents: service.agents().filter(a => a.connected).map(({ id, name, agentType, features, grantExpiresAt, installRequestedAt }) => ({ id, name, agentType,
           connected: Number(grantExpiresAt) > now(), push: features.includes(CENTRAL_FEATURE), installRequestedAt: installRequestedAt ?? null })) });
@@ -144,9 +145,10 @@ export function createWorkItemsHttp({ service, operator, origin, connectAgent, m
         return json(res, 200, { connection: service.connection, label: service.label, deliveries: deliveries() });
       }
       if (route === '/deliveries' && req.method === 'POST') {
-        const { delivered } = await body(req);
+        const { delivered, receipt } = await body(req);
         if (!Array.isArray(delivered) || delivered.length > 500 || delivered.some(seq => !Number.isSafeInteger(seq) || seq < 1)) throw status(400, 'Invalid delivery receipt');
-        for (const seq of delivered) service.ack(seq);
+        if(receipt && (delivered.length!==1 || typeof receipt.streamId!=='string' || !/^[\w-]{1,160}$/.test(receipt.streamId) || typeof receipt.messageId!=='string' || !/^[\da-f-]{36}$/i.test(receipt.messageId)))throw status(400,'Invalid stream receipt');
+        for (const seq of delivered) service.ack(seq,receipt);
         return json(res, 200, { acknowledged: delivered.length });
       }
       throw status(404, 'Not found');

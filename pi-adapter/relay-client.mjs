@@ -272,7 +272,7 @@ export async function startRelayClient({ stateFile, endpoint, adapterOrigin, Web
       // BOTH creates a writable-looking ghost whose every read/send gets 409.
       if (!connected.has(id) && savedNatives.has(id)) knownChats.delete(id);
     }
-    return { streams: [...knownChats.values()].filter(session => chosen(session)?.status === 'active').map(({ native, ...session }) => ({ ...session, unavailable: !connected.has(session.id) })), features: [...await draftFeatures(), 'standalone-chats', 'idempotent-stream-create', 'pi-chat-bindings', 'chat-fork-v1', 'fork-eligibility-v1', 'fork-from-message-v1', 'timeline-outline-v1', 'resume-saved-v1'] };
+    return { streams: [...knownChats.values()].filter(session => chosen(session)?.status === 'active').map(({ native, ...session }) => ({ ...session, ...(native && session.readOnly ? {previousStreamId:native}:{}), unavailable: !connected.has(session.id) })), features: [...await draftFeatures(), 'standalone-chats', 'idempotent-stream-create', 'pi-chat-bindings', 'chat-fork-v1', 'fork-eligibility-v1', 'fork-from-message-v1', 'timeline-outline-v1', 'resume-saved-v1'] };
   }
   if (frame.capability === 'messages' && input.action === 'pi-chats') {
     if (input.operation === 'list') { const result = await request('/api/pi/sessions'); const selected = await bindings.list(); return { sessions: result.sessions.map(session => ({ ...session, chatStatus: selected[session.id]?.status ?? 'unselected' })) }; }

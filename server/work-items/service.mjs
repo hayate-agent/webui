@@ -57,8 +57,11 @@ export function createWorkItemsService({ storage, instanceId, label = 'WebUI', n
   const visible = t => { const { comments, completedAt, createdAt, updatedAt, sessions, ...rest } = t; return { ...rest, ...board.context(t) }; };
   /** Newly assigned agents get a durable event: pulled with list_assignment_events, pushed over AgentLink by deliver(). */
   const announce = (t, before = []) => {
-    for (const user of t.assignees ?? []) if (user.startsWith('agent:') && !before.includes(user))
-      storage.append(scope, { type: 'assignment_added', agent: user.slice(6), detectedAt: stamp(), taskId: t.id, ...(t.board ? { assignment:t.board.assignment } : {}) }, now());
+    for (const user of t.assignees ?? []) if (user.startsWith('agent:') && !before.includes(user)) {
+      const event={type:'assignment_added',agent:user.slice(6),detectedAt:stamp(),taskId:t.id,...(t.board?{assignment:t.board.assignment}:{})};
+      const seq=storage.append(scope,event,now());
+      put('assignment-link',String(seq),{...event,seq});
+    }
   };
   const board = projectBoard({ get, put, tx, listTasks: () => storage.list(scope,'task'), permissions, stamp, announce,
     removeProject(project,rows) {
@@ -264,7 +267,11 @@ export function createWorkItemsService({ storage, instanceId, label = 'WebUI', n
     if (!grant || grant.expiresAt <= now() || !connected(grant.agentId)) return undefined;
     return { kind: 'agent', id: grant.agentId };
   }
-  const prune = () => storage.prune({ now: now(), ...retention });
+  const prune = () => {
+    const result=storage.prune({now:now(),...retention});
+    for(const link of storage.list(scope,'assignment-link'))if(!get('task',link.taskId))storage.remove(scope,'assignment-link',String(link.seq));
+    return result;
+  };
   // Pushes only tasks the agent may read NOW: an ACL change or a move into a restricted project stops delivery.
   const pending = (agentId, limit = 50) => {
     if (limit <= 0) return [];
@@ -297,12 +304,38 @@ export function createWorkItemsService({ storage, instanceId, label = 'WebUI', n
     }
     storage.ack(scope,seq);
   });
+  // Backfill existing rows before startup pruning. Durable links follow task lifetime.
+  tx(()=>{
+    if(get('migration','assignment-links-v1'))return;
+    let cursor=0;
+    for(;;){
+      const batch=storage.events(scope,cursor,100);if(!batch.length)break;
+      for(const event of batch){cursor=event.seq;if(get('task',event.taskId))put('assignment-link',String(event.seq),event);}
+    }
+    put('migration','assignment-links-v1',{done:true});
+  });
+  function assignmentIndex() {
+    const uuid = (key,salt) => {
+      const bytes=createHash('sha256').update(`${salt}\n${key}`).digest().subarray(0,16);
+      bytes[6]=(bytes[6]&15)|64; bytes[8]=(bytes[8]&63)|128;
+      return bytes.toString('hex').replace(/^(........)(....)(....)(....)(............)$/,'$1-$2-$3-$4-$5');
+    };
+    const projects=new Set(storage.list(scope,'project').map(p=>p.id));
+    const out=[], tasks=new Map(storage.list(scope,'task').filter(t=>projects.has(projectOf(t))).map(t=>[t.id,t]));
+    for(const event of storage.list(scope,'assignment-link')){
+      const t=tasks.get(event.taskId);if(!t)continue;
+      const key=`wi-assign-${connection}-${event.agent}-${event.seq}`;
+      out.push({agent:event.agent,task:t.id,event:event.seq,createdAt:event.detectedAt,creationKey:uuid(key,'chat'),messageId:uuid(key,'message')});
+    }
+    for(const t of tasks.values())for(const session of t.sessions??[])out.push({task:t.id,agent:session.agent,stream:session.stream,event:session.event,messageId:session.messageId});
+    return out;
+  }
   const supervise = () => {
     for (const p of storage.list(scope,'project')) {
       if (!p.archived && get('board',p.id)?.controller) board.supervise(p.id, now());
     }
   };
-  return { connection, scope, label, supervise, handoffs:board.handoffs, settled:board.settled, recordEvidence: board.recordEvidence, run, tool, adapter, permissions, getAcl, setAcl, syncAgents, issueGrant, finishEnrollmentGrant, authenticate, prune, pending, ack,
+  return { connection, scope, label, assignmentIndex, supervise, handoffs:board.handoffs, settled:board.settled, recordEvidence: board.recordEvidence, run, tool, adapter, permissions, getAcl, setAcl, syncAgents, issueGrant, finishEnrollmentGrant, authenticate, prune, pending, ack,
     agent: id => get('agent', id), agents: () => storage.list(scope, 'agent'), record: (kind, id, data) => data === undefined ? get(kind, id) : put(kind, id, data) };
 }
 export { ops, problem, WorkError };

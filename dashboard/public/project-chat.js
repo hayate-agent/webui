@@ -15,15 +15,31 @@ export function projectChat({el,field,openChat,peer}) {
     const header=el('div',undefined,'pb-bar'), hide=el('button','×');hide.setAttribute('aria-label','Chat schließen');hide.onclick=close;
     header.append(el('strong',opts.name),hide);
     const messages=el('div',undefined,'pb-messages');messages.setAttribute('role','log');
-    const editor=field('Feedback an die Projektsteuerung',drafts.get(key)??'','textarea');
+    const editor=field(opts.streamId?`Nachricht an ${opts.name}`:'Feedback an die Projektsteuerung',drafts.get(key)??'','textarea');
     const send=el('button','Senden','pb-primary'),status=el('small','Verbinde …');send.disabled=true;
     const subject=el('small',context?.title??opts.title);
-    pane.replaceChildren(header,subject,messages,status,editor,send);pane.hidden=false;
+    const older=el('button','Ältere Nachrichten');older.hidden=true;
+    pane.replaceChildren(header,subject,older,messages,status,...(opts.readOnly?[]:[editor,send]));pane.hidden=false;
     let streamId;
-    try{streamId=await openChat(id,opts);if(!streamId)throw Error('Chat nicht verfügbar');}
+    try{streamId=opts.streamId??await openChat(id,opts);if(!streamId)throw Error('Chat nicht verfügbar');}
     catch(e){status.textContent=e.message;active=null;return;}
     if(current!==generation)return;
-    let loading=false, last='';
+    let loading=false, last='',before;const history=new Map();
+    const paint=()=>{
+      messages.replaceChildren(...[...history.values()].filter(m=>['user','assistant'].includes(m.role)&&m.text).map(m=>{
+        const item=el('p',undefined,'pb-'+m.role);item.append(el('strong',m.role==='user'?'Du':opts.name),document.createTextNode(m.text));return item;
+      }));
+      older.hidden=!before;
+    };
+    older.onclick=async()=>{
+      if(!before||loading)return;loading=true;
+      try{const page=await peer(id,'messages',{action:'read',streamId,before});if(current!==generation)return;
+        const height=messages.scrollHeight, existing=[...history];history.clear();
+        for(const m of page.messages??[])history.set(m.id,m);
+        for(const [k,m] of existing)history.set(k,m);
+        before=page.before;paint();messages.scrollTop+=messages.scrollHeight-height;
+      }catch(e){status.textContent=e.message;}finally{loading=false;}
+    };
     const read=async()=>{
       if(loading||current!==generation||document.hidden)return;
       loading=true;
@@ -34,23 +50,26 @@ export function projectChat({el,field,openChat,peer}) {
         const signature=JSON.stringify(rows.map(m=>[m.id,m.text]));
         if(last!==signature){
           const follow=!last||messages.scrollHeight-messages.clientHeight-messages.scrollTop<48;
-          messages.replaceChildren(...rows.map(m=>{
-            const item=el('p',undefined,'pb-'+m.role);item.append(el('strong',m.role==='user'?'Du':opts.name),document.createTextNode(m.text));return item;
-          }));
+          if(!last)before=snap.before;
+          for(const m of rows)history.set(m.id,m);
+          paint();
           if(follow)messages.scrollTop=messages.scrollHeight;last=signature;
         }
         status.textContent=snap.busy?'In Bearbeitung …':rows.length?'':'Noch keine Nachrichten';
       }catch(e){status.textContent=e.message;}finally{loading=false;}
     };
-    send.disabled=false;editor.focus();
+    send.disabled=!!opts.readOnly;editor.focus();
     send.onclick=async()=>{
       if(send.disabled||!editor.value.trim()||current!==generation)return;
       const text=`Projekt ${opts.project}\nZiel: ${opts.goal}\n${context?`Karte: ${context.id} · ${context.title}\n`:''}Feedback: ${editor.value.trim()}`;
       if(attempt?.text!==text||attempt.streamId!==streamId)attempt={id:crypto.randomUUID(),text,streamId};
       const payload=attempt;send.disabled=true;editor.disabled=true;
       try{
-        const receipt=await peer(id,'messages',{action:'send',...payload});
-        if(receipt?.accepted!==true)throw Error('Zustellung nicht bestätigt');
+        const receipt=await peer(id,'messages',{action:'send',...payload}).catch(()=>null);
+        if(receipt?.accepted!==true && !['handled','queued','steered'].includes(receipt?.disposition)){
+          const known=await peer(id,'messages',{action:'submission-status',streamId,id:payload.id});
+          if(known?.status!=='accepted')throw Error('Zustellung nicht bestätigt');
+        }
         if(current!==generation)return;
         editor.value='';drafts.delete(key);attempt=null;await read();
       } catch(e){status.textContent=e.message;}finally{send.disabled=false;editor.disabled=false;editor.focus();}

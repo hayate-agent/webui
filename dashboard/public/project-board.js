@@ -31,7 +31,7 @@ function pick(label, choices, value) {
   return n;
 }
 
-export function openProjectBoard({ request, openChat, peer }) {
+export function openProjectBoard({ request, openChat, peer, loadAssignments=async()=>[] }) {
   const dialog = el('dialog', undefined, 'project-board');
   dialog.setAttribute('aria-label', 'Projektsteuerung');
   const toolbar = el('div', undefined, 'pb-bar'),
@@ -43,7 +43,7 @@ export function openProjectBoard({ request, openChat, peer }) {
   toolbar.classList.add('pb-top'); content.className='pb-main';
   const drawer=el('dialog',undefined,'pb-drawer');
   const drawerError=el('p');drawerError.setAttribute('role','alert');
-  let filter='', owner='', opened, activeProject;
+  let filter='', owner='', opened, activeProject, assignments=[];
   function show(title,...nodes){
     const close=iconClose('Details schließen',()=>drawer.close());
     const head=el('div',undefined,'pb-bar');head.append(close,el('h2',title));
@@ -86,6 +86,7 @@ export function openProjectBoard({ request, openChat, peer }) {
   };
   async function load() {
     status = await request('/api/work-items/v1/status');
+    assignments=await loadAssignments().catch(()=>[]);
     projects = (await op('list_projects', {})).projects;
     if (!projects.some((p) => p.ref === selected)) selected = projects[0]?.ref;
     const picker = pick(
@@ -128,6 +129,15 @@ export function openProjectBoard({ request, openChat, peer }) {
     const invoke = async (action, args) =>
       (await op('invoke_provider_action', { project, action: 'board.' + action, arguments: args })).result;
     const board = await invoke('read', {});
+    for(const entry of assignments){
+      const card=board.cards.find(t=>t.id===entry.task);
+      if(!card)continue;
+      card.sessions??=[];
+      const prior=card.sessions.find(s=>s.agent===entry.agent && (s.stream===entry.stream||s.stream===entry.previous));
+      if(prior && entry.previous)Object.assign(prior,{stream:entry.stream,readOnly:true,current:false});
+      if(!prior)card.sessions.push({...entry,current:false});
+      else if(entry.createdAt)prior.createdAt=entry.createdAt;
+    }
     const agents = status.agents.map((a) => [a.id, a.name]);
     const names = new Map(agents);
     const projectTitle = projects.find((p) => p.ref === project).title;
@@ -351,6 +361,19 @@ export function openProjectBoard({ request, openChat, peer }) {
           if(text.length>420){const more=el('details');more.append(el('summary',text.slice(0,155)+' …'),el('p',text));entry.append(more);}else if(text)entry.append(el('p',text));
           history.append(entry);
         }
+        if(t.sessions?.length){
+          detail.append(el('h3','Zuweisungen & Gespräche'));
+          for(const session of [...t.sessions].sort((a,b)=>b.event-a.event)){
+            const name=names.get(session.agent)??session.agent;
+            const when=session.createdAt?new Date(session.createdAt).toLocaleString('de-DE',{dateStyle:'short',timeStyle:'short'}):`#${session.event}`;
+            const conversation=button(`${name} · ${when}${session.current?' · aktuell':''}`,async()=>{
+              drawer.close();
+              await chat.open(session.agent,{key:`${project}/${t.id}/${session.agent}/${session.stream}`,project,goal:board.goal??projectTitle,name,streamId:session.stream,readOnly:board.archived||session.readOnly},t);
+            });
+            conversation.dataset.assignmentChat='';
+            detail.append(conversation);
+          }
+        }
         if(board.controller&&!board.archived)detail.append(button('Feedback im Projektchat',()=>talk(t)));
         detail.append(
           note,
@@ -390,7 +413,7 @@ export function openProjectBoard({ request, openChat, peer }) {
             );
         }
         if (lane==='blocked' && t.managed && owners.length) detail.append(button('Zuweisung mit Begründung lösen',()=>change('release',{id:t.id,note:note.value.trim()})));
-        if(board.archived)for(const n of detail.querySelectorAll('button,textarea,select'))n.remove();
+        if(board.archived)for(const n of detail.querySelectorAll('button:not([data-assignment-chat]),textarea,select'))n.remove();
         detail.append(el('h3','Verlauf · Neueste zuerst'),history,el('small',`ID: ${t.id} · ${t.key}`));
         if(t.comments.length){const latest=t.comments.at(-1);box.append(el('small',`${new Date(latest.createdAt).toLocaleDateString('de-DE')} · ${latest.text.slice(0,88)}`,'pb-latest'));}
         const inspect=()=>{opened=t.id;show(t.title,detail);};
