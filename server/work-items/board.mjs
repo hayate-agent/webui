@@ -12,6 +12,29 @@ const card = s.obj(
 );
 const lanes = ['backlog', 'ready', 'in_progress', 'review', 'done', 'rejected', 'blocked'];
 export const boardActions = [
+  action(
+    'board.ingest',
+    'Controller: import linked work into the unassigned backlog without dispatch',
+    s.obj({ items: list(s.obj({ url: s.str, title: short, description: s.long }, ['url', 'title'])) }, ['items']),
+  ),
+  action(
+    'board.evidence',
+    'Controller: report external project evidence, never automatic approval',
+    s.obj(
+      {
+        id,
+        url: s.str,
+        sha: { type: 'string', pattern: '^[a-f0-9]{40,64}$' },
+        state: { type: 'string', enum: ['open', 'closed', 'merged'] },
+        ci: { type: 'string', enum: ['pending', 'success', 'failure', 'error', 'warning', 'unknown'] },
+        review: { type: 'string', enum: ['approved', 'changes', 'missing'] },
+        comments: { type: 'integer', minimum: 0 },
+      },
+      ['id', 'url', 'sha', 'state', 'ci', 'review', 'comments'],
+    ),
+  ),
+  action('board.release', 'Operator recovery: park an orphaned blocked assignment and retain the evidence in history', s.obj({version,id,note:s.str},['version','id','note'])),
+  action('board.lifecycle','Operator: archive, restore or permanently delete an archived project',s.obj({version,operation:{type:'string',enum:['archive','restore','delete']},confirm:s.str},['version','operation'])),
   action('board.read', 'Read project goal, team, cards, dependencies and versions', s.obj({})),
   action(
     'board.configure',
@@ -23,7 +46,8 @@ export const boardActions = [
         controller: id,
         workers: list(id),
         limit: { type: 'integer', minimum: 1, maximum: 32 },
-        budget: { type: 'integer', minimum: 0, maximum: 10000 },
+        budget: { type: 'integer', minimum: 0, maximum: 10000 }, // ignored legacy input
+        remindMinutes: {type:'integer', minimum:0, maximum:10080},
         paused: { type: 'boolean' },
       },
       ['version', 'goal', 'controller', 'workers', 'limit', 'paused'],
@@ -42,25 +66,29 @@ export const boardActions = [
   action(
     'board.move',
     'Transition a managed card; worker submits evidence for review, controller accepts or returns with feedback. Operator can override.',
-    s.obj({ version, id, lane: { type: 'string', enum: lanes }, note: s.str }, ['version', 'id', 'lane']),
+    s.obj({ version, id, acknowledgeEvidence:id, lane: { type: 'string', enum: lanes }, note: s.str }, ['version', 'id', 'lane']),
   ),
 ];
 const invalid = (message) => fail('invalid_input', message);
 const denied = () => fail('forbidden', 'Project controller or operator required');
-const defaults = { version: 0, workers: [], limit: 2, budget: 50, paused: true };
+const defaults = { version: 0, workers: [], limit: 2, paused: true };
 const keyOf = (t) => t.board?.key ?? t.id;
 const user = (id) => `agent:${id}`;
 const active = (t) => t.board && ['in_progress', 'review'].includes(t.nativeStatus);
 
-export function projectBoard({ get, put, tx, listTasks, permissions, stamp, announce }) {
+export function projectBoard({ get, put, tx, listTasks, permissions, stamp, announce, removeProject }) {
   const permitted = (agent, project) => {
     const p = permissions({ kind: 'agent', id: agent }, project);
     return p.has('read') && p.has('write');
   };
   const tasks = (project) => listTasks().filter((t) => (t.project ?? 'default') === project);
-  const config = (project) => get('board', project) ?? defaults;
+  function config(project) {
+    const {budget: ignored, ...cfg} = get('board',project) ?? defaults;
+    return {remindMinutes:30,...cfg};
+  }
   function save(project, cfg) {
-    put('board', project, { ...cfg, version: cfg.version + 1 });
+    const {budget: ignored, ...settings}=cfg;
+    put('board', project, { ...settings, version: cfg.version + 1 });
   }
   function context(t) {
     if (!t.board) return {};
@@ -72,11 +100,13 @@ export function projectBoard({ get, put, tx, listTasks, permissions, stamp, anno
             ...t.board,
             goal: cfg.goal,
             version: cfg.version,
+            evidence: t.evidence,
             instructions:
-              'Read internal.list_comments. Resolve the blocker via board.move to ready with new evidence or leave blocked for the operator. Do not retry unchanged work.',
+              'Read current evidence and internal.list_comments. Pass pendingEvidence as acknowledgeEvidence to board.move with a decision note. Resolve to ready or yield via blocked. Do not retry unchanged work.',
           },
         },
       };
+    if (t.board.reminder) return {extra:{board:{...t.board,goal:cfg.goal,version:cfg.version,instructions:'Read board.read and check the listed cards. Resolve pending decisions or contact the responsible agent once. Never duplicate implementation or review. Record the outcome with internal.add_comment, then complete_task on this reminder.'}}};
     if (t.board.planning)
       return {
         extra: {
@@ -99,7 +129,7 @@ export function projectBoard({ get, put, tx, listTasks, permissions, stamp, anno
           role: t.nativeStatus === 'review' ? 'controller' : 'implementer',
           instructions:
             t.nativeStatus === 'review'
-              ? 'Check evidence and internal.list_comments independently. Accept with complete_task or use project board.move to ready with feedback. Use board.read and board.plan for follow-up tasks.'
+              ? 'Check evidence and internal.list_comments independently. Accept with complete_task or use project board.move to ready with specific feedback. When accepting a supporting review, also resolve the parent review now using its existing evidence. Do not request another review of that review.'
               : 'Implement within the project goal. Post evidence using internal.add_comment, then complete_task submits for initial review, not final acceptance.',
         },
       },
@@ -134,7 +164,6 @@ export function projectBoard({ get, put, tx, listTasks, permissions, stamp, anno
     const done = new Set(rows.filter((t) => t.completed).map(keyOf));
     let dispatched = false;
     const busy = new Set(rows.filter((t) => !t.completed).flatMap((t) => t.assignees));
-    let budget = cfg.budget;
     let capacity =
       cfg.limit -
       rows.filter(
@@ -142,7 +171,7 @@ export function projectBoard({ get, put, tx, listTasks, permissions, stamp, anno
           !t.completed && t.nativeStatus !== 'review' && t.assignees.some((a) => cfg.workers.includes(a.slice(6))),
       ).length;
     for (const t of rows) {
-      if (capacity <= 0 || budget <= 0) break;
+      if (capacity <= 0) break;
       if (!t.board || t.nativeStatus !== 'ready' || !t.board.after.every((k) => done.has(k))) continue;
       const worker = cfg.workers.find(
         (a) => (!t.board.worker || a === t.board.worker) && !busy.has(user(a)) && permitted(a, project),
@@ -162,12 +191,11 @@ export function projectBoard({ get, put, tx, listTasks, permissions, stamp, anno
       );
       busy.add(user(worker));
       capacity--;
-      budget--;
       dispatched = true;
     }
-    if (dispatched) save(project, { ...cfg, budget });
+    if (dispatched) save(project, cfg);
   }
-  function move(principal, t, lane, note) {
+  function move(principal, t, lane, note, acknowledgement) {
     const project = t.project,
       cfg = config(project);
     const human = principal.kind === 'operator',
@@ -175,8 +203,22 @@ export function projectBoard({ get, put, tx, listTasks, permissions, stamp, anno
     const actor = human ? 'operator' : user(principal.id);
     const worker = t.nativeStatus === 'in_progress' && t.assignees.includes(actor);
     if (!human && !lead && !(worker && ['review', 'blocked'].includes(lane))) denied();
-    if (!human && (cfg.paused || !permitted(principal.id, project))) denied();
-    if (lane === t.nativeStatus) return t;
+    const finishing=worker && lane==='review' || lead && lane==='done' && t.assignees.includes(actor);
+    if (!human && ((cfg.paused && !finishing) || !permitted(principal.id, project))) denied();
+    if (t.nativeStatus === 'blocked' && t.board.pendingEvidence) {
+      if (!lead || !t.assignees.includes(actor) || lane==='done') invalid('Pending evidence requires controller review via board.move');
+      if (acknowledgement !== t.board.pendingEvidence) return {...t, retained:true};
+      if (!note?.trim()) invalid('Record the evidence decision');
+      t = {...t, board:{...t.board,pendingEvidence:false}};
+    }
+    if (lane === t.nativeStatus) {
+      if (lane === 'blocked' && (lead || human) && t.assignees.length && note?.trim()) {
+        const released = store({ ...t, assignees: [] }, t, actor, note);
+        save(project, cfg);
+        return released;
+      }
+      return t;
+    }
     // A controller cannot release an implementer's assignment while it is still running.
     // Planning requests are assigned to the controller itself and retain their close/reject flow.
     if (!human && lead && !worker && t.nativeStatus === 'in_progress' && !t.board.planning)
@@ -192,8 +234,8 @@ export function projectBoard({ get, put, tx, listTasks, permissions, stamp, anno
       !t.comments.slice(t.board.reviewStart ?? 0).some((c) => c.author === actor && c.text.trim())
     )
       invalid('Record review evidence before acceptance');
-    if (!human && lane === 'ready' && (t.board.returns ?? 0) >= 2)
-      invalid('Repeated returns require operator intervention');
+    if (!human && lane === 'ready' && t.board.lastReturn && note?.trim() === t.board.lastReturn && t.board.lastSubmission === t.board.assignment && t.board.lastReturnEvidence === t.evidence?.observedAt)
+      invalid('Unchanged feedback already dispatched; provide new evidence');
     if (t.board.planning && !['done', 'rejected'].includes(lane))
       invalid('Planning can only be closed or rejected');
     if (
@@ -214,11 +256,16 @@ export function projectBoard({ get, put, tx, listTasks, permissions, stamp, anno
       invalid('Comment with evidence before submitting');
     if (!human && lead && ['ready', 'rejected'].includes(lane) && !note?.trim()) invalid('Feedback required');
     const assignees = lane === 'review' || (lane === 'blocked' && worker) ? [user(cfg.controller)] : [];
-    const board = { ...t.board };
+    const board = { ...t.board, pendingEvidence:false, handoff:false };
     if (lane === 'review') board.reviewStart = t.comments.length;
-    if (lane === 'ready') board.returns = human ? 0 : (board.returns ?? 0) + 1;
-    if (lane === 'done') board.acceptedBy = actor;
-    else delete board.acceptedBy;
+    if (lane === 'ready') { board.lastSubmission=t.board.assignment; board.lastReturn = note?.trim(); board.lastReturnEvidence = t.evidence?.observedAt; }
+    if (lane === 'done') {
+      board.acceptedBy = actor;
+      board.acceptedSha = t.evidence?.sha ?? null;
+    } else {
+      delete board.acceptedBy;
+      delete board.acceptedSha;
+    }
     store(
       { ...t, board, nativeStatus: lane, assignees },
       t,
@@ -263,6 +310,22 @@ export function projectBoard({ get, put, tx, listTasks, permissions, stamp, anno
         rows = tasks(project);
       const human = principal.kind === 'operator',
         actor = human ? 'operator' : user(principal.id);
+      if (operation === 'board.lifecycle') {
+        if (!human || project==='default') denied();
+        if (input.version!==cfg.version) invalid('Board changed; refresh before retrying');
+        const record=get('project',project);
+        if (input.operation==='delete') {
+          if (!cfg.archived || input.confirm!==record.title) invalid('Archive first and confirm exact project name');
+          removeProject(project,rows); return {deleted:true};
+        }
+        const archived=input.operation==='archive';
+        if (archived!==Boolean(cfg.archived)) {
+          put('project',project,{...record,archived});
+          save(project,{...cfg,archived,paused:true});
+        }
+        return {archived};
+      }
+      if (cfg.archived && operation!=='board.read') invalid('Archived project is read only');
       if (operation === 'board.read')
         return {
           ...cfg,
@@ -282,14 +345,86 @@ export function projectBoard({ get, put, tx, listTasks, permissions, stamp, anno
             ...t.board,
             assignees: t.assignees,
             comments: t.comments,
+            evidence: t.evidence ?? null,
+            source: t.source ?? null,
+            sessions: human
+              ? (t.sessions ?? []).map((session) => ({
+                  ...session,
+                  current: t.assignees.includes(user(session.agent)) && session.assignment === t.board?.assignment,
+                }))
+              : undefined,
           })),
         };
-      if (input.version !== cfg.version) invalid('Board changed; refresh before retrying');
+      if (operation === 'board.ingest' || operation === 'board.evidence') {
+        if (!human && (principal.id !== cfg.controller || cfg.paused || !perms.has('write'))) denied();
+        const link = (value) => {
+          let u;
+          try {
+            u = new URL(value);
+          } catch {
+            invalid('Invalid source');
+          }
+          if (u.protocol !== 'https:' || u.username || u.password || u.search || u.hash) invalid('Invalid source');
+          return u.href;
+        };
+        if (operation === 'board.evidence') {
+          const { id, ...snapshot } = input;
+          const changed = recordEvidence(project, id, { ...snapshot, url: link(snapshot.url) }, actor);
+          const task = get('task', id);
+          return {
+            changed,
+            accepted:
+              !cfg.paused && task.completed && task.board?.acceptedSha === snapshot.sha && !!task.board.acceptedBy &&
+              snapshot.state === 'open' && snapshot.ci === 'success' && snapshot.review === 'approved',
+          };
+        }
+        let imported = 0;
+        for (const item of input.items) {
+          const source = link(item.url);
+          if (rows.some((t) => t.source === source || t.description?.split(/[\s·]+/).includes(source))) continue;
+          const t = {
+            id: randomUUID(),
+            project,
+            source,
+            title: item.title,
+            description: item.description ?? '',
+            nativeStatus: 'open',
+            completed: false,
+            assignees: [],
+            author: actor,
+            comments: [],
+            createdAt: stamp(),
+            updatedAt: stamp(),
+          };
+          put('task', t.id, t);
+          rows.push(t);
+          imported++;
+        }
+        if (imported) save(project, cfg);
+        return { imported };
+      }
+      if (input.version !== cfg.version) {
+        // A stale caller may observe the new evidence, never apply a stale mutation.
+        const owned = operation === 'board.move' && input.lane === 'blocked' && principal.id === cfg.controller &&
+          rows.find(t => t.id === input.id && t.nativeStatus === 'blocked' && t.board?.pendingEvidence && t.assignees.includes(actor));
+        if (owned && input.version < cfg.version && !cfg.paused && perms.has('write')) {
+          return {version:cfg.version,retained:true,evidence:owned.evidence,instruction:'Concurrent update. No change applied. Assess the evidence and refresh before any transition.'};
+        }
+        invalid('Board changed; refresh before retrying');
+      }
+      if (operation === 'board.release') {
+        if (!human) denied();
+        const t = rows.find(row=>row.id===input.id && row.board && row.nativeStatus==='blocked');
+        if (!t || !input.note.trim()) invalid('Select blocked work and record the recovery reason');
+        store({...t,assignees:[],board:{...t.board,pendingEvidence:false}},t,actor,`Operator released assignment; evidence retained: ${input.note}`);
+        save(project,cfg);
+        return {version:cfg.version+1};
+      }
       if (operation === 'board.move') {
         const t = rows.find((row) => row.id === input.id && row.board);
         if (!t) invalid('Not a managed project card');
-        move(principal, t, input.lane, input.note);
-        return { version: config(project).version };
+        const moved = move(principal, t, input.lane, input.note, input.acknowledgeEvidence);
+        return { version: config(project).version, ...(moved.retained ? { retained:true, evidence:moved.evidence, acknowledgeEvidence:moved.board.pendingEvidence, instruction:'Assess this evidence, then repeat board.move with acknowledgeEvidence and a decision note.' } : {}) };
       }
       if (operation === 'board.configure') {
         if (!human) denied();
@@ -411,6 +546,7 @@ export function projectBoard({ get, put, tx, listTasks, permissions, stamp, anno
             ...prior?.board,
             key: c.key,
             after: c.after ?? prior?.board?.after ?? [],
+            satisfied: c.after === undefined ? (prior?.board?.satisfied ?? []) : [],
             worker: c.worker ?? assigned ?? prior?.board?.worker ?? null,
             ...(assigned ? { implementer: assigned } : {}),
           },
@@ -450,5 +586,89 @@ export function projectBoard({ get, put, tx, listTasks, permissions, stamp, anno
       return { version: config(project).version, planned: changed.size };
     });
   }
-  return { run, move, context, reconcile, config };
+  function recordEvidence(project, id, snapshot, actor = 'integration') {
+    return tx(() => {
+      const task = get('task', id);
+      if (!task || (task.project ?? 'default') !== project) invalid('Wrong project binding');
+      const old = task.evidence;
+      if (old && old.url !== snapshot.url) invalid('Conflicting PR binding');
+      if (old && Object.keys(snapshot).every((k) => old[k] === snapshot[k])) return false;
+      const cfg = config(project);
+      const evidence = { ...snapshot, observedAt: stamp() };
+      const note = `${snapshot.url} @ ${snapshot.sha.slice(0, 12)} · ${snapshot.state} · CI: ${snapshot.ci} · Review: ${snapshot.review} · Comments: ${snapshot.comments}`;
+      const next = {
+        ...task,
+        evidence,
+        updatedAt: stamp(),
+        comments: [...task.comments, { id: randomUUID(), text: note, author: actor, createdAt: stamp() }],
+      };
+      // Only a material change to blocked work can trigger a fresh controller turn.
+      // Never wake on comments alone, bypass acceptance, or interrupt an active worker.
+      const changed = !old || ['sha', 'state', 'ci', 'review'].some((k) => old[k] !== snapshot[k]);
+      if (changed && task.board?.acceptedSha) next.board = { ...task.board, acceptedSha: null };
+      if (changed && task.board && task.nativeStatus === 'blocked' && task.assignees.length) {
+        next.board = {...task.board, pendingEvidence: randomUUID()};
+      }
+      if (
+        changed &&
+        task.board &&
+        task.nativeStatus === 'blocked' &&
+        task.assignees.length === 0 &&
+        !cfg.paused &&
+        permitted(cfg.controller, project) &&
+        ['success', 'failure', 'error'].includes(snapshot.ci)
+      ) {
+        next.board = { ...task.board, assignment: randomUUID(), recoveries: (task.board.recoveries ?? 0) + 1 };
+        next.assignees = [user(cfg.controller)];
+        announce(next, []);
+        save(project, cfg);
+      } else save(project, cfg);
+      put('task', id, next);
+      return true;
+    });
+  }
+  function supervise(project, now) {
+    return tx(()=>{
+      const cfg=config(project), interval=cfg.remindMinutes*60000;
+      if(!interval || cfg.paused || cfg.archived || !cfg.controller || !permitted(cfg.controller,project) || !permissions({kind:'agent',id:cfg.controller},project).has('assign'))return;
+      const rows=tasks(project), owner=user(cfg.controller);
+      if(rows.some(t=>t.board?.reminder && !t.completed && t.assignees.includes(owner)))return;
+      const prior=get('supervision',project)??{seen:{}};
+      if(prior.at!==undefined && now-prior.at<interval)return;
+      const done=new Set(rows.filter(t=>t.completed).map(keyOf));
+      const due=rows.filter(t=>t.board && !t.board.reminder && ['blocked','in_progress','review','ready'].includes(t.nativeStatus) &&
+        !(t.nativeStatus==='ready' && !t.board.after.every(k=>done.has(k))) && now-Date.parse(t.updatedAt)>=interval &&
+        prior.seen[t.id]!==`${t.board.assignment}:${t.updatedAt}`);
+      if(!due.length)return;
+      // A single project reminder, never reassign or restart the workers being inspected.
+      const reminder = rows.find(t=>t.board?.reminder);
+      const id=reminder?.id??randomUUID();
+      const keys=due.slice(0,40).map(t=>`${t.id} (${t.nativeStatus})`).join(', ');
+      const description=`Projektprüfung: ${keys}. Lies board.read und die aktuellen Kommentare. Prüfe bestehende Aufträge und Ergebnisse, kläre offene Reviews und koordiniere die zuständigen Agenten. Keine Doppelstarts, keine Review-Kaskade. Bei unverändertem externem Hindernis genau eine konkrete Blockade dokumentieren. Ergebnis als internal.add_comment, dann complete_task für diese Erinnerung.`;
+      store({id,project,title:'Projektprüfung · '+get('project',project).title.slice(0,100),description,author:'system',createdAt:reminder?.createdAt??stamp(),comments:reminder?.comments.slice(-8)??[],board:{key:id,planning:true,reminder:true,after:[]},nativeStatus:'in_progress',assignees:[owner]},reminder,'system',`Statusprüfung für ${due.length} Aufgaben`);
+      const seen=Object.fromEntries(rows.filter(t=>prior.seen[t.id]).map(t=>[t.id,prior.seen[t.id]]));
+      for(const task of due.slice(0,40))seen[task.id]=`${task.board.assignment}:${task.updatedAt}`;
+      put('supervision',project,{seen,at:now});save(project,cfg);
+    });
+  }
+  function handoffs() {
+    return listTasks().flatMap(t => {
+      if (!t.board?.pendingEvidence || t.nativeStatus !== 'blocked' || t.board.handedOff === t.board.pendingEvidence || !['success','failure','error'].includes(t.evidence?.ci)) return [];
+      const cfg=config(t.project);
+      if(cfg.paused || !t.assignees.includes(user(cfg.controller)))return [];
+      const session=t.sessions?.find(s=>s.assignment===t.board.assignment && s.agent===cfg.controller);
+      return session ? [{id:t.id,event:session.event,stream:session.stream,agent:session.agent,pending:t.board.pendingEvidence}] : [];
+    });
+  }
+  function settled(receipt) {
+    return tx(()=>{
+      const current=handoffs().find(h=>h.id===receipt.id && h.event===receipt.event && h.stream===receipt.stream && h.agent===receipt.agent && h.pending===receipt.pending);
+      if(!current)return false;
+      const t=get('task',current.id), cfg=config(t.project);
+      if(!permitted(current.agent,t.project))return false;
+      const next={...t,board:{...t.board,assignment:randomUUID(),handoff:true,handedOff:t.board.pendingEvidence,recoveries:(t.board.recoveries??0)+1}};
+      put('task',t.id,next);announce(next,[]);save(t.project,cfg);return true;
+    });
+  }
+  return { run, move, context, reconcile, config, recordEvidence, handoffs, settled, supervise };
 }

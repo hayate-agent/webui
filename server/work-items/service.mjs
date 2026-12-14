@@ -46,6 +46,7 @@ export function createWorkItemsService({ storage, instanceId, label = 'WebUI', n
     return out;
   }
   const require = (principal, projectId, permission) => {
+    if (permission!=='read' && get('project',projectId ?? DEFAULT_PROJECT.id)?.archived) fail('forbidden','Archived project is read only');
     if (!permissions(principal, projectId ?? DEFAULT_PROJECT.id).has(permission)) fail('forbidden', `Missing ${permission} permission on this project`);
   };
   const projectOf = t => t.project ?? DEFAULT_PROJECT.id;
@@ -53,20 +54,30 @@ export function createWorkItemsService({ storage, instanceId, label = 'WebUI', n
   const checkUsers = ids => { const known = new Set(users().map(u => u.id)); for (const id of ids) if (!known.has(id)) fail('not_found', 'User not found'); };
   const stamp = () => new Date(now()).toISOString();
   const status = (t, value) => ({ ...t, completed: value === 'done', nativeStatus: value, completedAt: value === 'done' ? (t.completedAt ?? stamp()) : null });
-  const visible = t => { const { comments, completedAt, createdAt, updatedAt, ...rest } = t; return { ...rest, ...board.context(t) }; };
+  const visible = t => { const { comments, completedAt, createdAt, updatedAt, sessions, ...rest } = t; return { ...rest, ...board.context(t) }; };
   /** Newly assigned agents get a durable event: pulled with list_assignment_events, pushed over AgentLink by deliver(). */
   const announce = (t, before = []) => {
     for (const user of t.assignees ?? []) if (user.startsWith('agent:') && !before.includes(user))
       storage.append(scope, { type: 'assignment_added', agent: user.slice(6), detectedAt: stamp(), taskId: t.id, ...(t.board ? { assignment:t.board.assignment } : {}) }, now());
   };
-  const board = projectBoard({ get, put, tx, listTasks: () => storage.list(scope,'task'), permissions, stamp, announce });
+  const board = projectBoard({ get, put, tx, listTasks: () => storage.list(scope,'task'), permissions, stamp, announce,
+    removeProject(project,rows) {
+      for(const row of rows) storage.remove(scope,'task',row.id);
+      storage.remove(scope,'supervision',project);
+      for(const kind of ['acl','board','project']) storage.remove(scope,kind,project);
+    },
+  });
   const editable = (principal,t) => {
     if (!t.board || principal.kind === 'operator') return;
-    if (board.config(t.project).paused || !t.assignees.includes(agentKey(principal))) fail('forbidden','Only the current participant may edit a managed task');
+    if (!t.assignees.includes(agentKey(principal))) fail('forbidden','Only the current participant may edit a managed task');
   };
   const edit = (principal, id, permission, fn, mode) => tx(() => {
-    const t = find(get('task', id), 'Task'); require(principal, projectOf(t), permission);
+    const t = find(get('task', id), 'Task');
+    const finishing=principal.kind==='agent' && t.assignees.includes(agentKey(principal)) && ['comment','done'].includes(mode);
+    if (!finishing) require(principal,projectOf(t),permission);
+    else if (!permissions(principal,projectOf(t)).has(permission)) fail('forbidden','Missing permission');
     if (t.board) {
+      if (mode === 'done' && t.board.pendingEvidence) fail('invalid_input','Pending evidence requires controller review via board.move');
       if (mode === 'done') return visible(board.move(principal,t,t.nativeStatus === 'in_progress' && !t.board.planning && principal.kind !== 'operator' ? 'review' : 'done'));
       editable(principal,t);
       if (mode !== 'comment') fail('forbidden','Managed tasks use board.move and internal.add_comment');
@@ -82,7 +93,7 @@ export function createWorkItemsService({ storage, instanceId, label = 'WebUI', n
       status: 'ready',
       list_tasks: () => storage.list(scope, 'task').filter(t => permissions(principal, projectOf(t)).has('read')).map(visible),
       get_task: ({ task }) => { const t = find(get('task', task), 'Task'); require(principal, projectOf(t), 'read'); return visible(t); },
-      list_projects: () => storage.list(scope, 'project').filter(p => permissions(principal, p.id).has('read')).map(({ id, title }) => ({ id, title })),
+      list_projects: () => storage.list(scope, 'project').filter(p => permissions(principal, p.id).has('read')).map(({ id, title, archived }) => ({ id, title: archived ? `[Archiv] ${title}` : title })),
       get_project: ({ project }) => { const p = find(get('project', project), 'Project'); require(principal, p.id, 'read'); return { id: p.id, title: p.title }; },
       create_project: ({ title }) => { const p = { id: randomUUID(), title, createdAt: stamp(), createdBy: agentKey(principal) }; put('project', p.id, p); return { id: p.id, title }; },
       list_assignable_users: ({ text }) => users().filter(u => !text || u.name.toLowerCase().includes(text.toLowerCase())),
@@ -274,8 +285,24 @@ export function createWorkItemsService({ storage, instanceId, label = 'WebUI', n
     }
     return rows;
   };
-  const ack = seq => storage.ack(scope, seq);
-  return { connection, scope, label, run, tool, adapter, permissions, getAcl, setAcl, syncAgents, issueGrant, finishEnrollmentGrant, authenticate, prune, pending, ack,
+  const ack = (seq,receipt) => tx(()=>{
+    if (receipt?.streamId) {
+      const e=storage.events(scope,seq-1,1)[0];
+      const t=e?.seq===seq && get('task',e.taskId);
+      if (t && currentDelivery(t,e) && !t.sessions?.some(s=>s.event===seq)) {
+        const session={event:seq,agent:e.agent,stream:receipt.streamId,assignment:e.assignment,
+          messageId:receipt.messageId, expectedPrefix:`New Work Items assignment in ${connection}: ${taskRef(t).ref}.`};
+        put('task',t.id,{...t,sessions:[...(t.sessions??[]),session]});
+      }
+    }
+    storage.ack(scope,seq);
+  });
+  const supervise = () => {
+    for (const p of storage.list(scope,'project')) {
+      if (!p.archived && get('board',p.id)?.controller) board.supervise(p.id, now());
+    }
+  };
+  return { connection, scope, label, supervise, handoffs:board.handoffs, settled:board.settled, recordEvidence: board.recordEvidence, run, tool, adapter, permissions, getAcl, setAcl, syncAgents, issueGrant, finishEnrollmentGrant, authenticate, prune, pending, ack,
     agent: id => get('agent', id), agents: () => storage.list(scope, 'agent'), record: (kind, id, data) => data === undefined ? get(kind, id) : put(kind, id, data) };
 }
 export { ops, problem, WorkError };

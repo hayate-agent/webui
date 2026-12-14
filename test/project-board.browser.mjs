@@ -24,6 +24,7 @@ try {
       : service.tool({ kind: 'operator' }, path.split('/').pop(), data),
   );
   await page.goto('http://localhost/');
+  for(const name of ['style','workspace-polish','mobile']) await page.addStyleTag({path:`dist/public/${name}.css`});
   await page.evaluate(async () => {
     const { openProjectBoard } = await import('/project-board.js');
     openProjectBoard({ request: async (path) => {
@@ -33,35 +34,51 @@ try {
     } });
   });
   await page.getByText('Keine Projekte verfügbar.', { exact: false }).waitFor();
-  await page.getByText('Schließen', { exact: true }).click();
-  await page.locator('dialog').waitFor({ state: 'detached' });
+  await page.getByLabel('Projektsteuerung schließen').click();
+  await page.locator('.project-board').waitFor({ state: 'detached' });
   await page.evaluate(async () => {
     const { openProjectBoard } = await import('/project-board.js');
     openProjectBoard({
       request: window.request,
       openChat: (id, params) => {
-        window.chat = { id, ...params };
+        window.chat = { id, ...params };return 'test-stream';
       },
+      peer:async(id,cap,input)=>{if(input.action==='send'){window.sent=input;return {accepted:true};}return {messages:window.sent?[{role:'assistant',id:'a',text:'Antwort'}]:[]};},
     });
   });
   const click = (name) => page.getByText(name, { exact: true }).first().click();
-  await page.getByLabel('Projektziel').fill('Ship the feature');
+  await click('Projektziel & Team');
+  await page.getByLabel('Projektziel',{exact:true}).fill('Ship the feature');
   await page.getByLabel('Steuerungsagent', { exact: true }).selectOption('Controller');
   await page.getByLabel('Team', { exact: true }).selectOption('Coder');
   await click('Aktivieren / Speichern');
   await click('Aufgabe anlegen');
   await page.getByLabel('Aufgabentitel').fill('Test <img>');
   await click('In Backlog');
-  await page.locator('article summary').click();
+  for (const [width,height] of [[1440,900],[390,844]]) {
+    await page.setViewportSize({width,height});
+    assert.deepEqual(await page.locator('.project-board').boundingBox(),{x:0,y:0,width,height});
+  }
+  await page.getByLabel('Aufgaben suchen').fill('absent');
+  assert.equal(await page.locator('article:visible').count(),0);
+  await page.getByLabel('Aufgaben suchen').fill('Test');
+  await page.locator('article strong').click();
   await page.getByLabel('Kommentar oder Begründung').fill('Evidence');
   await click('Kommentieren');
-  await page.getByText('Details · 1', { exact: true }).click();
+  await page.locator('.pb-history').getByText(/Evidence/).waitFor();
   await click('Verschieben');
   await page.locator('[data-lane=in_progress] article').waitFor();
   assert.equal(service.pending('Coder').length, 1);
   assert.equal(await page.locator('article img').count(), 0);
-  await click('Projektchat');
-  await page.locator('dialog').waitFor({ state: 'detached' });
+  await click('Feedback im Projektchat');
+  await page.getByLabel('Feedback an die Projektsteuerung').fill('Review bitte');
+  await click('Senden');await page.getByText('Antwort',{exact:false}).first().waitFor();
+  assert.match(await page.evaluate(()=>window.sent.text),/Karte: .*Test <img>.*\nFeedback: Review bitte/);
+  await page.getByLabel('Chat schließen').click();
+  assert.equal(await page.locator('article').evaluate(n=>getComputedStyle(n).cursor),'pointer');
+  assert.equal(await page.getByText(/Starts übrig/).count(),0);
+  await page.getByLabel('Projektsteuerung schließen').click();
+  await page.locator('.project-board').waitFor({ state: 'detached' });
   assert.equal(await page.evaluate(() => window.chat.id), 'Controller');
   console.log('Project board browser flow passed');
 } finally {
