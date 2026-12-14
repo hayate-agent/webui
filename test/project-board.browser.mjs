@@ -26,6 +26,17 @@ try {
   await page.goto('http://localhost/');
   await page.evaluate(async () => {
     const { openProjectBoard } = await import('/project-board.js');
+    openProjectBoard({ request: async (path) => {
+      if (path.endsWith('status')) return { agents: [] };
+      if (path.endsWith('list_projects')) return { ok: true, projects: [] };
+      throw Error('Unexpected request without a project');
+    } });
+  });
+  await page.getByText('Keine Projekte verfügbar.', { exact: false }).waitFor();
+  await page.getByText('Schließen', { exact: true }).click();
+  await page.locator('dialog').waitFor({ state: 'detached' });
+  await page.evaluate(async () => {
+    const { openProjectBoard } = await import('/project-board.js');
     openProjectBoard({
       request: window.request,
       openChat: (id, params) => {

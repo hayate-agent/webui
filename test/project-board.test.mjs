@@ -28,6 +28,23 @@ test('18 existing items in SQLite: no duplicates on adoption or restart, isolate
   assert.equal((await reopened.run(operator,'list_tasks',{project})).tasks.length,18);
 });
 
+test('replanning preserves satisfied and waiting edges when a prerequisite reopens', async () => {
+  const { change, read } = await setup();
+  await change(operator, 'configure', { ...config, paused: true });
+  await change(operator, 'plan', { cards: [
+    { key: 'A', title: 'First' }, { key: 'B', title: 'Second' },
+    { key: 'C', title: 'Third', after: ['A', 'B'], worker: 'dev' },
+  ] });
+  const [a, , c] = (await read()).cards;
+  await change(operator, 'move', { id: a.id, lane: 'done' });
+  await change(operator, 'plan', { cards: [{ existing: c.id, key: 'C' }] });
+  await change(operator, 'move', { id: a.id, lane: 'ready' });
+  const updated = (await read()).cards.find((card) => card.id === c.id);
+  assert.deepEqual(updated.after.sort(), ['A', 'B']);
+  assert.deepEqual(updated.satisfied, []);
+  assert.equal(updated.worker, 'dev');
+});
+
 const operator = { kind: 'operator' },
   agent = (id) => ({ kind: 'agent', id });
 const team = ['lead', 'dev', 'second'].map((id) => ({ id, name: id }));
