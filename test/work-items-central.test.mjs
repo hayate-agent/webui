@@ -98,6 +98,23 @@ test('assignment push re-checks the current read permission (ACL change after as
   assert.equal(service.pending('hermes').length, 1, 'default ACL restored: delivery resumes');
 });
 
+test('pending scans beyond stale and other agents events without retiring temporarily restricted assignments', async () => {
+  const storage = memoryStorage();
+  const service = createWorkItemsService({ storage, instanceId: 'instance-aaaa-1111' });
+  service.syncAgents([{ id: 'peter', name: 'Peter' }, { id: 'hermes', name: 'Hermes' }]);
+  const peter = await userRef(service, 'Peter'), hermes = await userRef(service, 'Hermes');
+  const held = await service.tool(operator, 'create_task', { title: 'Held', assignees: [peter] });
+  service.setAcl(operator, 'default', [{ principal: 'agent:hermes', permissions: PERMISSIONS }]);
+  for (let i = 0; i < 1000; i++) storage.append(service.scope, { type: 'assignment_added', agent: 'peter', taskId: 'missing', detectedAt: '2026-01-01T00:00:00.000Z' });
+  const valid = await service.tool(operator, 'create_task', { title: 'Valid', assignees: [hermes] });
+  assert.deepEqual(service.pending('hermes').map(e => e.task.ref), [valid.task.ref]);
+  assert.deepEqual(service.pending('peter'), []);
+  service.setAcl(operator, 'default', []);
+  assert.deepEqual(service.pending('peter').map(e => e.task.ref), [held.task.ref]);
+  service.ack(service.pending('hermes')[0].id);
+  assert.deepEqual(service.pending('hermes'), []);
+});
+
 test('project ACLs are defined and viewed by agents and operators through provider actions', async () => {
   const service = createWorkItemsService({ storage: memoryStorage(), instanceId: 'instance-aaaa-1111' });
   service.syncAgents([{ id: 'peter', name: 'Peter' }, { id: 'pi', name: 'PI', agentType: 'pi' }]);
@@ -107,7 +124,7 @@ test('project ACLs are defined and viewed by agents and operators through provid
   assert.equal(project.split('.')[1], service.connection);
   const caps = await service.tool(agent('peter'), 'describe_capabilities', { project });
   assert.equal(caps.ok, true, JSON.stringify(caps));
-  assert.deepEqual(caps.actions.map(a => a.id), ['webui.get_project_acl', 'webui.set_project_acl']);
+  assert.deepEqual(caps.actions.map(a => a.id), ['board.read', 'board.configure', 'board.delegate', 'board.plan', 'board.move', 'webui.get_project_acl', 'webui.set_project_acl']);
   // Agent peter restricts the project: PI may only read.
   const set = await service.tool(agent('peter'), 'invoke_provider_action', { project, action: 'webui.set_project_acl',
     arguments: { entries: [{ principal: 'agent:peter', permissions: PERMISSIONS }, { principal: 'agent:pi', permissions: ['read'] }] } });

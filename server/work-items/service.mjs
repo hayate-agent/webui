@@ -7,6 +7,8 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { WorkItems, ops, problem, schema as s, action, validate, task as taskView, fail, patch, WorkError } from './contract.mjs';
 
+import { projectBoard, boardActions } from './board.mjs';
+
 export const PERMISSIONS = ['read', 'write', 'assign', 'manage'];
 export const DEFAULT_PROJECT = { id: 'default', title: 'Inbox' };
 export const CENTRAL_FEATURE = 'work-items-central-v1';
@@ -51,15 +53,28 @@ export function createWorkItemsService({ storage, instanceId, label = 'WebUI', n
   const checkUsers = ids => { const known = new Set(users().map(u => u.id)); for (const id of ids) if (!known.has(id)) fail('not_found', 'User not found'); };
   const stamp = () => new Date(now()).toISOString();
   const status = (t, value) => ({ ...t, completed: value === 'done', nativeStatus: value, completedAt: value === 'done' ? (t.completedAt ?? stamp()) : null });
-  const visible = t => { const { comments, completedAt, createdAt, updatedAt, ...rest } = t; return rest; };
+  const visible = t => { const { comments, completedAt, createdAt, updatedAt, ...rest } = t; return { ...rest, ...board.context(t) }; };
   /** Newly assigned agents get a durable event: pulled with list_assignment_events, pushed over AgentLink by deliver(). */
   const announce = (t, before = []) => {
     for (const user of t.assignees ?? []) if (user.startsWith('agent:') && !before.includes(user))
-      storage.append(scope, { type: 'assignment_added', agent: user.slice(6), detectedAt: stamp(), taskId: t.id }, now());
+      storage.append(scope, { type: 'assignment_added', agent: user.slice(6), detectedAt: stamp(), taskId: t.id, ...(t.board ? { assignment:t.board.assignment } : {}) }, now());
   };
-  const edit = (principal, id, permission, fn) => tx(() => {
+  const board = projectBoard({ get, put, tx, listTasks: () => storage.list(scope,'task'), permissions, stamp, announce });
+  const editable = (principal,t) => {
+    if (!t.board || principal.kind === 'operator') return;
+    if (board.config(t.project).paused || !t.assignees.includes(agentKey(principal))) fail('forbidden','Only the current participant may edit a managed task');
+  };
+  const edit = (principal, id, permission, fn, mode) => tx(() => {
     const t = find(get('task', id), 'Task'); require(principal, projectOf(t), permission);
-    const next = { ...t, ...fn(t), updatedAt: stamp() }; put('task', id, next); announce(next, t.assignees); return visible(next);
+    if (t.board) {
+      if (mode === 'done') return visible(board.move(principal,t,t.nativeStatus === 'in_progress' && !t.board.planning && principal.kind !== 'operator' ? 'review' : 'done'));
+      editable(principal,t);
+      if (mode !== 'comment') fail('forbidden','Managed tasks use board.move and internal.add_comment');
+      require(principal, projectOf(t), 'read');
+    }
+    const next = { ...t, ...fn(t), updatedAt: stamp() }; put('task', id, next); announce(next, t.assignees);
+    if (!t.board && !t.completed && next.completed) board.reconcile(projectOf(next), board.config(projectOf(next)));
+    return visible(next);
   });
 
   function adapter(principal) {
@@ -73,14 +88,23 @@ export function createWorkItemsService({ storage, instanceId, label = 'WebUI', n
       list_assignable_users: ({ text }) => users().filter(u => !text || u.name.toLowerCase().includes(text.toLowerCase())),
       create_task: ({ project, assignees = [], title, description, due }) => tx(() => {
         if (project) find(get('project', project), 'Project');
-        require(principal, project, 'write'); if (assignees.length) { require(principal, project, 'assign'); checkUsers(assignees); }
+        require(principal, project, 'write');
+        if (assignees.length && principal.kind !== 'operator' && board.config(project ?? DEFAULT_PROJECT.id).controller) fail('forbidden','Use board.plan for project assignments');
+        if (assignees.length) { require(principal, project, 'assign'); checkUsers(assignees); }
         const t = status({ id: randomUUID(), project: project ?? null, assignees, title, description: description ?? null, due: due ?? null, author: agentKey(principal), comments: [], createdAt: stamp(), updatedAt: stamp() }, 'open');
         put('task', t.id, t); announce(t); return visible(t);
       }),
       update_task: ({ task, ...a }) => edit(principal, task, 'write', () => patch(a, { title: 'title', description: 'description', due: 'due' })),
-      set_task_project: ({ task, project }) => edit(principal, task, 'write', () => { find(get('project', project), 'Project'); require(principal, project, 'write'); return { project }; }),
-      set_task_assignees: ({ task, assignees }) => edit(principal, task, 'assign', () => { checkUsers(assignees); return { assignees }; }),
-      complete_task: ({ task }) => edit(principal, task, 'write', t => status(t, 'done')),
+      set_task_project: ({ task, project }) => edit(principal, task, 'write', t => {
+        find(get('project', project), 'Project'); require(principal, project, 'write');
+        if (principal.kind !== 'operator' && (board.config(projectOf(t)).controller || board.config(project).controller)) fail('forbidden','Managed project boundary');
+        return { project };
+      }),
+      set_task_assignees: ({ task, assignees }) => edit(principal, task, 'assign', t => {
+        if (!t.board && principal.kind !== 'operator' && board.config(projectOf(t)).controller) fail('forbidden','Use board.plan for project assignments');
+        checkUsers(assignees); return { assignees };
+      }),
+      complete_task: ({ task }) => edit(principal, task, 'write', t => status(t, 'done'), 'done'),
       reopen_task: ({ task }) => edit(principal, task, 'write', t => status(t, 'open')),
       // `account`: the user id of the caller on THIS WebUI, so an agent can list its own assignments (assignee = user.<connection>.<account>).
       describe: ({ task, project }) => ({ ...(task || project ? {} : { account: agentKey(principal) }), actions: task ? [
@@ -88,6 +112,7 @@ export function createWorkItemsService({ storage, instanceId, label = 'WebUI', n
         action('internal.list_comments', 'Read comments', s.obj({})),
         action('internal.set_status', 'Move the task to a status', s.obj({ status: { type: 'string', enum: ['open', 'in_progress', 'done'] } }, ['status'])),
       ] : project ? [
+        ...boardActions,
         action('webui.get_project_acl', 'Read who may read, write, assign or manage this project (no ACL: every connected agent may do everything)', s.obj({})),
         action('webui.set_project_acl', 'Replace the project ACL; principals: operator, agents (every connected agent), agent:<id>. An empty list restores the default.', aclSchema),
       ] : principal.kind === 'agent' ? [
@@ -97,10 +122,12 @@ export function createWorkItemsService({ storage, instanceId, label = 'WebUI', n
         }, ['key', 'title', 'description', 'revision'])),
       ] : [] }),
       async invoke_provider_action({ task, project, action: id, arguments: args }) {
+        if (id.startsWith('board.')) return { result: board.run(principal,project,id,args) };
         if (id === 'webui.sync_progress') return tx(() => {
           const owner = agentKey(principal), key = hash(`${owner}:${args.key}`);
           const binding = get('progress', key);
           const prior = binding && find(get('task', binding.taskId), 'Task');
+          if (prior?.board) fail('forbidden','Managed project task');
           if (prior && prior.author !== owner) fail('forbidden', 'Different task owner');
           const projectId = prior ? projectOf(prior) : DEFAULT_PROJECT.id;
           require(principal, projectId, 'read'); require(principal, projectId, 'write');
@@ -119,7 +146,7 @@ export function createWorkItemsService({ storage, instanceId, label = 'WebUI', n
         if (id === 'webui.set_project_acl') return { result: setAcl(principal, project, args.entries) };
         if (id === 'internal.list_comments') { const t = find(get('task', task), 'Task'); require(principal, projectOf(t), 'read'); return { result: t.comments }; }
         if (id === 'internal.set_status') return { task: edit(principal, task, 'write', t => status(t, args.status)) };
-        return { task: edit(principal, task, 'write', t => ({ comments: [...t.comments, { id: randomUUID(), text: args.text, author: agentKey(principal), createdAt: stamp() }] })) };
+        return { task: edit(principal, task, 'write', t => ({ comments: [...t.comments, { id: randomUUID(), text: args.text, author: agentKey(principal), createdAt: stamp() }] }), 'comment') };
       },
     };
   }
@@ -139,6 +166,14 @@ export function createWorkItemsService({ storage, instanceId, label = 'WebUI', n
     });
   }
 
+  function currentDelivery(t, e) {
+    if (!t) return false;
+    if (!t.board && !board.config(projectOf(t)).controller) return true;
+    if (t.completed || !t.assignees.includes(`agent:${e.agent}`)) return false;
+    if (!t.board) return true;
+    const cfg = board.config(t.project);
+    return !cfg.paused && t.board.assignment === e.assignment && permissions({kind:'agent',id:e.agent},t.project).has('write');
+  }
   /** Events of the calling agent (all for the operator), in the plugin's list_assignment_events shape. */
   const events = principal => ({
     list(after, limit) {
@@ -148,7 +183,8 @@ export function createWorkItemsService({ storage, instanceId, label = 'WebUI', n
         for (const e of batch) {
           cursor = latest = e.seq;
           if (principal.kind === 'agent' && e.agent !== principal.id) continue;
-          const t = get('task', e.taskId); if (!t || !permissions(principal, projectOf(t)).has('read')) continue;
+          const t = get('task', e.taskId);
+          if (!t || (principal.kind === 'agent' && t.board && !currentDelivery(t,e)) || !permissions(principal, projectOf(t)).has('read')) continue;
           rows.push({ id: e.seq, type: e.type, detectedAt: e.detectedAt, task: taskRef(t) }); if (rows.length >= limit) break;
         }
       }
@@ -181,6 +217,10 @@ export function createWorkItemsService({ storage, instanceId, label = 'WebUI', n
           features: Array.isArray(a.features) ? a.features.filter(f => typeof f === 'string').slice(0, 200) : [], connected: true, seenAt: stamp() });
       }
       for (const a of storage.list(scope, 'agent')) if (!ids.has(a.id) && a.connected) put('agent', a.id, { ...a, connected: false });
+      for (const project of storage.list(scope,'project')) {
+        const cfg = get('board',project.id);
+        if (cfg && !cfg.paused) board.reconcile(project.id,cfg);
+      }
       return [...ids];
     });
   }
@@ -215,9 +255,25 @@ export function createWorkItemsService({ storage, instanceId, label = 'WebUI', n
   }
   const prune = () => storage.prune({ now: now(), ...retention });
   // Pushes only tasks the agent may read NOW: an ACL change or a move into a restricted project stops delivery.
-  const pending = (agentId, limit = 50) => storage.pending(scope, 1000).filter(e => e.agent === agentId)
-    .flatMap(e => { const t = get('task', e.taskId); return t && permissions({ kind: 'agent', id: agentId }, projectOf(t)).has('read') ? [{ id: e.seq, type: e.type, detectedAt: e.detectedAt, task: taskRef(t) }] : []; })
-    .slice(0, limit);
+  const pending = (agentId, limit = 50) => {
+    if (limit <= 0) return [];
+    const rows = []; let size = 1000, offset = 0;
+    while (rows.length < limit) {
+      // The storage interface has no pending cursor. Grow the window without retiring
+      // temporarily inaccessible events, which may become deliverable again.
+      const batch = storage.pending(scope, size);
+      for (const e of batch.slice(offset)) {
+        if (e.agent !== agentId) continue;
+        const t = get('task', e.taskId);
+        if (!currentDelivery(t,e) || !permissions({kind:'agent',id:agentId},projectOf(t)).has('read')) continue;
+        rows.push({ id:e.seq, type:e.type, detectedAt:e.detectedAt, task:taskRef(t) });
+        if (rows.length >= limit) break;
+      }
+      if (batch.length < size) break;
+      offset = batch.length; size *= 2;
+    }
+    return rows;
+  };
   const ack = seq => storage.ack(scope, seq);
   return { connection, scope, label, run, tool, adapter, permissions, getAcl, setAcl, syncAgents, issueGrant, finishEnrollmentGrant, authenticate, prune, pending, ack,
     agent: id => get('agent', id), agents: () => storage.list(scope, 'agent'), record: (kind, id, data) => data === undefined ? get(kind, id) : put(kind, id, data) };

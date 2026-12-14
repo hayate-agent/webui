@@ -1,5 +1,5 @@
 {
-  "contentDigest": "70de08a193e456e0c271c8c363c0eb6f55471dd3edbcf1360a9a19a1154c0639",
+  "contentDigest": "ff3f63ccfae7911d4f3a6674b0c60ea214b31072e85f155cc4ee041f72fdee07",
   "files": [
     {
       "mode": "100644",
@@ -44,7 +44,7 @@
     {
       "mode": "100644",
       "path": "PUBLIC-SOURCE.json",
-      "sha256": "b65aad103d6e88c44bfb456bab0b813a02dd136e5b4a484dc6b1560c53c8f83a"
+      "sha256": "9a1d65c066a07c64a3c4fc8cce81947b11715927fb1b8d2be67baa7372c01d19"
     },
     {
       "mode": "100644",
@@ -453,6 +453,11 @@
     },
     {
       "mode": "100644",
+      "path": "dashboard/public/project-board.js",
+      "sha256": "a76484147c376d25a7566abe92616f0e3fe18228c276f6bdae3991763abd1db3"
+    },
+    {
+      "mode": "100644",
       "path": "dashboard/public/pwa.js",
       "sha256": "8f02be395ca2a146c69f000f28cf3c0222de85ff562e3e00c7610e84efe7873d"
     },
@@ -804,7 +809,7 @@
     {
       "mode": "100644",
       "path": "dashboard/public/workspace-client.js",
-      "sha256": "c39ac29181d3b7f6565e553e6e16e893003f7b7fb1967cac8ab858024fa60c7b"
+      "sha256": "85f8c731a004ba59424c5a1fe9fb83ff0544088aa6ea1b18164198b4af85384d"
     },
     {
       "mode": "100644",
@@ -814,7 +819,7 @@
     {
       "mode": "100644",
       "path": "dashboard/public/workspace-polish.css",
-      "sha256": "f43d9da38c127e6ff7cd92930387b2db2c436ac237d9212c5afeee61a5eebc49"
+      "sha256": "7d7cf43b6bd3a39c218dcd2c1d8a2207fee4dad4e6b8f0a7cf396b2897099462"
     },
     {
       "mode": "100644",
@@ -915,6 +920,11 @@
       "mode": "100644",
       "path": "docs/PORTABLE-GATEWAY.md",
       "sha256": "619c90a4d1f9192e13e206b3fd6394f065e053f6ccb2c31716a6ec25f1588c74"
+    },
+    {
+      "mode": "100644",
+      "path": "docs/PROJECT-CONTROLLER.md",
+      "sha256": "ac6a255c5d96404f74e99d88a30826b537daba4552e8df62c3080a528a73995b"
     },
     {
       "mode": "100644",
@@ -1089,7 +1099,7 @@
     {
       "mode": "100644",
       "path": "package.json",
-      "sha256": "13cc2506c860464122b7a0397b6176672c0d68cdd15353ede215fd27acc654f5"
+      "sha256": "e5174adafb29a8c7a39e10c2b720bdf10bb13cccd5bad5509ef94e4db8900c63"
     },
     {
       "mode": "100644",
@@ -1264,7 +1274,7 @@
     {
       "mode": "100644",
       "path": "scripts/build.mjs",
-      "sha256": "bfc249bc4f282084a54d0352fcbf9e97025aaf4f36dc82157cd9ad088b338a5f"
+      "sha256": "0f66fc2a05a67528c7e1c251cd343c3ba155640bfb05aecb55e4a319ab418d60"
     },
     {
       "mode": "100644",
@@ -1419,7 +1429,12 @@
     {
       "mode": "100644",
       "path": "server/web-assets.mjs",
-      "sha256": "186e193efaf176e1a76aa91eb4c4ccc95f86021f6ee856ce1b551560ddbe8bc6"
+      "sha256": "f02aaae7cc2dec7e39c3ef0542a3bab0452570909c387f8f9e3a99845da9da4c"
+    },
+    {
+      "mode": "100644",
+      "path": "server/work-items/board.mjs",
+      "sha256": "a943411757f5b691c8cbc249a3999b3cde1fdc7e2b735e668131634334279493"
     },
     {
       "mode": "100644",
@@ -1449,7 +1464,7 @@
     {
       "mode": "100644",
       "path": "server/work-items/service.mjs",
-      "sha256": "72f1af37a53df49644227d8d41dca3df8fd911d5f511d486edd686e2d330dca8"
+      "sha256": "5ca8b6156b4778db7bdb525e8a3c47ccbd3c6301e17ecbbbfa42026665e799fc"
     },
     {
       "mode": "100644",
@@ -2453,6 +2468,16 @@
     },
     {
       "mode": "100644",
+      "path": "test/project-board.browser.mjs",
+      "sha256": "69d0f08dec22fe8257644c7cc35014a448c9f7b9b834963fb5f25ea26fc64654"
+    },
+    {
+      "mode": "100644",
+      "path": "test/project-board.test.mjs",
+      "sha256": "a50ba7a2c769fe62dc7503fe10e8718975514d65984cf3670716454639c6a704"
+    },
+    {
+      "mode": "100644",
       "path": "test/quiet-agent-header.browser.mjs",
       "sha256": "cea5c990baf278b945f7564e18fb0817af3b9e98429828b5a5f74be1bc6d6ec0"
     },
@@ -2744,7 +2769,7 @@
     {
       "mode": "100644",
       "path": "test/work-items-central.test.mjs",
-      "sha256": "7c35661a56f65c16eb653dfbbe4523718cb25ab6a8a377367e861ed8fa6007ca"
+      "sha256": "0bbc1f034452289221dde90677a8984187257551d3d9c1a6fda6f5edad936061"
     },
     {
       "mode": "100644",
@@ -2789,5 +2814,5 @@
   ],
   "historyPolicy": "fresh public snapshot; no private ancestry or source author metadata",
   "schema": 1,
-  "sourceSHA": "abd21a10da8a9d127b093c2e284f3c28a0a01d26"
+  "sourceSHA": "229e2e306369e0e24c9a1279f6efca355b227948"
 }
