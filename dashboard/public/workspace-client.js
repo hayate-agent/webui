@@ -142,6 +142,17 @@ export async function mountWorkspace({ request, notice, markdown, updates, reque
   let agentRoster = [], navigationRevision = 0, peerState, sending = false, creatingModelChat = false, management = false;
   const newest = (a, b) => (b.updatedAt ?? b.createdAt ?? 0) - (a.updatedAt ?? a.createdAt ?? 0) || a.id.localeCompare(b.id);
   const remoteProjects = new Map(), agentSnapshots = new Map();
+  let assignments=[];
+  const assignmentFor=(agent,s)=>assignments.find(e=>e.agent===agent && ((e.stream && (e.stream===s.id||e.stream===s.previousStreamId))||(e.creationKey && e.creationKey===s.creationKey)));
+  async function loadAssignments(){
+    const result=await request('/api/work-items/v1/assignment-index');
+    assignments=result.entries??[];treeSignature=undefined;renderTree();
+    return assignments.flatMap(e=>{
+      if(e.stream){const saved=agentSnapshots.get(e.agent)?.streams?.find(s=>s.previousStreamId===e.stream);return saved?[{...e,previous:e.stream,stream:saved.id,readOnly:true}]:[e];}
+      const s=agentSnapshots.get(e.agent)?.streams?.find(s=>e.creationKey && s.creationKey===e.creationKey);
+      return s?[{...e,stream:s.id}]:[];
+    });
+  }
   const chatCache = createChatCache();
   // Hidden items are a per-operator preference stored on the server (see preferences.js), so every browser shows the same sidebar.
   let hiddenAgents = new Set(preferences.value.hidden);
@@ -729,7 +740,7 @@ export async function mountWorkspace({ request, notice, markdown, updates, reque
       if (work.finished) items.push({ id: 'runs', icon: 'runs', label: `Finished runs (${work.finished})`, onClick: () => workPanel.showFinished() });
     }
     // Due-task settings of the Work Items plugin: always in the dock, so the form is one click away (the dialog itself reports a missing or outdated plugin).
-    items.push({ id: 'project-board', icon: 'kanban', label: 'Projektsteuerung / Kanban', onClick: () => import('/project-board.js').then(({openProjectBoard}) => openProjectBoard({ request, peer: peerRequest, openChat: async (agentId,{title,key,project,goal}) => {
+    items.push({ id: 'project-board', icon: 'kanban', label: 'Projektsteuerung / Kanban', onClick: () => import('/project-board.js').then(({openProjectBoard}) => openProjectBoard({ request, loadAssignments, peer: peerRequest, openChat: async (agentId,{title,key,project,goal}) => {
       const stream = await startupRequest(agentId,{ action:'create',projectId:null,title:`Projekt · ${title}`,idempotencyKey:key });
       return stream.id;
     } })).catch(e => notice(e.message)) });
@@ -847,7 +858,9 @@ export async function mountWorkspace({ request, notice, markdown, updates, reque
   let workItemsTimer, workItemsAvailable = true;
   const workItemsChat = async (agentId, { title, text, key }) => {
     const stream = await startupRequest(agentId, { action: 'create', projectId: null, title, idempotencyKey: await stableUuid(key, 'chat') });
-    await peerRequest(agentId, 'messages', { action: 'send', streamId: stream.id, id: await stableUuid(key, 'message'), text });
+    const messageId=await stableUuid(key,'message');
+    await peerRequest(agentId, 'messages', { action: 'send', streamId: stream.id, id: messageId, text });
+    return {streamId:stream.id,messageId};
   };
   function scheduleWorkItemsSync(delay = 60000) {
     if (!workItemsAvailable) return;
@@ -857,6 +870,7 @@ export async function mountWorkspace({ request, notice, markdown, updates, reque
         const result = await syncCentralWorkItems({ request, openChat: workItemsChat, featuresOf,
           connect: (agentId, input) => peerRequest(agentId, 'messages', input) });
         if (!result.available) { workItemsAvailable = false; return; }
+        await loadAssignments();
       } catch { /* the next run retries */ }
       scheduleWorkItemsSync();
     }, delay);
@@ -1179,7 +1193,7 @@ export async function mountWorkspace({ request, notice, markdown, updates, reque
   function chooseSort(agentId, mode, source) {
     const owner = ownerOf(agentId), patch = { sort: { agent: owner, mode } };
     if (mode === 'custom' && !customOrderOf(preferences.value, agentId).length) {
-      const visible = (source?.streams ?? []).filter(item => !item.deleted && !item.archived && !isHidden('chat', agentId, item.id));
+      const visible = (source?.streams ?? []).filter(item => !assignmentFor(agentId??'local',item) && !item.deleted && !item.archived && !isHidden('chat', agentId, item.id));
       const keys = sortChats(visible, sortOf(preferences.value, agentId), { agentId }).map(item => chatKey(agentId, item.id));
       if (keys.length) patch.order = { agent: owner, keys };
     }
@@ -1265,7 +1279,7 @@ export async function mountWorkspace({ request, notice, markdown, updates, reque
     const query = $('search').value.toLocaleLowerCase();
     // Bound external sessions without a title remain available through the session picker and direct links.
     const hasSessionBindings = source.features?.includes('session-bindings-v1');
-    const streams = source.streams.filter(s => (!hasSessionBindings || s.title?.trim())
+    const streams = source.streams.filter(s => !assignmentFor(agentId??'local',s) && (!hasSessionBindings || s.title?.trim())
       && !s.deleted && !s.archived && !isHidden('chat', agentId, s.id) && !isHidden('project', agentId, s.projectId)
       && !source.projects.some(p => p.id === s.projectId && (p.deleted || p.archived)));
     const chatLabel = stream => stream.title?.trim() ? stream.title : 'Untitled chat';

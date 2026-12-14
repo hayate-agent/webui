@@ -319,6 +319,11 @@ test('WebUI backend: operator routes, enrollment, MCP tools and per-WebUI token 
   assert.deepEqual(deliveries.map(d => d.agentId), ['hermes']); assert.ok(deliveries[0].prompt.includes('For Hermes'));
   assert.equal((await a.browser('/deliveries', { delivered: deliveries[0].events.map(e => e.id) })).status, 200);
   assert.deepEqual((await (await a.browser('/deliveries')).json()).deliveries, []);
+  const index=(await (await a.browser('/assignment-index')).json()).entries;
+  const assignment=index.find(row=>row.event===deliveries[0].events[0].id);
+  assert.equal(assignment.agent,'hermes');
+  assert.equal(assignment.creationKey,await stableUuid(`wi-assign-${a.service.connection}-hermes-${assignment.event}`,'chat'));
+  assert.equal(assignment.messageId,await stableUuid(`wi-assign-${a.service.connection}-hermes-${assignment.event}`,'message'));
 });
 
 test('machine routes refuse browser credentials; disabled service answers 503', async t => {

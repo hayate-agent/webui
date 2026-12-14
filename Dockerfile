@@ -4,6 +4,7 @@ COPY package.json package-lock.json ./
 RUN npm ci --include=dev --ignore-scripts
 COPY scripts ./scripts
 COPY dashboard ./dashboard
+COPY pi-adapter/project-pricing.mjs ./pi-adapter/project-pricing.mjs
 ARG HAYATE_WEBUI_REVISION=
 ARG HAYATE_WEBUI_COMMITS=
 ENV HAYATE_WEBUI_REVISION=$HAYATE_WEBUI_REVISION HAYATE_WEBUI_COMMITS=$HAYATE_WEBUI_COMMITS
