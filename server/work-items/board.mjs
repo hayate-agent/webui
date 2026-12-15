@@ -1,4 +1,6 @@
 // One scoped, synchronous transaction per change, including the assignment outbox.
+import { schedule, gates } from './scheduler.mjs';
+import { currentSession, staleCards, nextInspection } from './watchdog.mjs';
 import { randomUUID } from 'node:crypto';
 import { action, fail, schema as s } from './contract.mjs';
 
@@ -6,8 +8,10 @@ const short = { type: 'string', minLength: 1, maxLength: 180 };
 const id = { type: 'string', pattern: '^[a-zA-Z0-9_-]{1,80}$' };
 const list = (items) => ({ type: 'array', items, maxItems: 100 });
 const version = { type: 'integer', minimum: 0 };
+const slots = {type:'integer', minimum:1, maximum:32};
+const dependency = s.obj({key:short, type:{type:'string',enum:['hard','interface','integration','approval']}}, ['key','type']);
 const card = s.obj(
-  { key: short, title: short, description: s.long, worker: id, after: list(short), existing: id },
+  { key: short, title: short, description: s.long, worker: id, after: list(short), dependencies: list(dependency), workspace:id, existing: id },
   ['key'],
 );
 const lanes = ['backlog', 'ready', 'in_progress', 'review', 'done', 'rejected', 'blocked'];
@@ -33,6 +37,16 @@ export const boardActions = [
       ['id', 'url', 'sha', 'state', 'ci', 'review', 'comments'],
     ),
   ),
+  action('board.request_review', 'Controller: assign independent review of the current bound PR head to a project worker.',
+    s.obj({ version, id, reviewer: id, note: s.str }, ['version','id','reviewer','note'])),
+  action('board.review_result', 'Assigned reviewer: report verdict and evidence for the requested SHA; return to controller.',
+    s.obj({ version, id, sha: {type:'string',pattern:'^[a-f0-9]{40,64}$'}, verdict: {type:'string',enum:['approved','changes','blocked']}, note: s.str }, ['version','id','sha','verdict','note'])),
+  action('board.capacity', 'Operator: set implementation and peer review slots per worker across this WebUI. Additional concurrent implementations require distinct workspace IDs.',
+    s.obj({version, agent:id, implementation:slots, review:slots}, ['version','agent','implementation','review'])),
+  action('board.follow_up', 'Controller: set accountable owner, next evidence and one inspection deadline in minutes on open work. Not a restart.',
+    s.obj({version,id,owner:short,note:s.str,minutes:{type:'integer',minimum:1,maximum:10080}}, ['version','id','owner','note','minutes'])),
+  action('board.contract', 'Controller/operator: publish verified interface evidence for one prerequisite. Releases interface-dependent preparation, not acceptance.',
+    s.obj({version,id,note:s.str}, ['version','id','note'])),
   action('board.release', 'Operator recovery: park an orphaned blocked assignment and retain the evidence in history', s.obj({version,id,note:s.str},['version','id','note'])),
   action('board.lifecycle','Operator: archive, restore or permanently delete an archived project',s.obj({version,operation:{type:'string',enum:['archive','restore','delete']},confirm:s.str},['version','operation'])),
   action('board.read', 'Read project goal, team, cards, dependencies and versions', s.obj({})),
@@ -90,6 +104,21 @@ export function projectBoard({ get, put, tx, listTasks, permissions, stamp, anno
     const {budget: ignored, ...settings}=cfg;
     put('board', project, { ...settings, version: cfg.version + 1 });
   }
+  const capacity = agent => get('worker-capacity',agent) ?? {implementation:1, review:1};
+  function inspect(project, cfg, rows) {
+    return schedule({project, cfg, rows, all:listTasks(), permitted, capacity});
+  }
+  function dependencies(t) {
+    const byKey = new Map(tasks(t.project).map(row => [keyOf(row), row]));
+    return gates(t, byKey);
+  }
+  // Re-evaluate only waiting boards after a slot is freed. Each reconcile checks
+  // its own ACL and sees reservations already made in this storage transaction.
+  function refill(project) {
+    const waiting = listTasks().filter(t=>t.board && t.nativeStatus==='ready')
+      .sort((a,b)=>a.updatedAt.localeCompare(b.updatedAt));
+    for (const id of new Set([...waiting.map(t=>t.project),project])) reconcile(id);
+  }
   function context(t) {
     if (!t.board) return {};
     const cfg = config(t.project);
@@ -106,7 +135,9 @@ export function projectBoard({ get, put, tx, listTasks, permissions, stamp, anno
           },
         },
       };
-    if (t.board.reminder) return {extra:{board:{...t.board,goal:cfg.goal,version:cfg.version,instructions:'Read board.read and check the listed cards. Resolve pending decisions or contact the responsible agent once. Never duplicate implementation or review. Record the outcome with internal.add_comment, then complete_task on this reminder.'}}};
+    if (t.board.peer?.pending) return {extra:{board:{...t.board, goal:cfg.goal, version:cfg.version,
+      role:'reviewer', evidence:t.evidence, instructions:'Review peer.url at peer.sha independently. Report board.review_result with evidence, verdict and requested SHA. If superseded, report blocked. Never implement, merge or accept this card.'}}};
+    if (t.board.reminder) return {extra:{board:{...t.board,goal:cfg.goal,version:cfg.version,instructions:'Read board.read scheduling, waits and the listed cards. Use board.plan to split independent work into stable keys when capacity is idle. Publish verified interface evidence with board.contract. Never weaken a prerequisite. Use board.follow_up with owner, minutes and required evidence for each remaining blocker. Escalate unresolved authority gaps to the operator. Never duplicate implementation or review. Record the outcome with internal.add_comment, then complete_task on this reminder.'}}};
     if (t.board.planning)
       return {
         extra: {
@@ -115,7 +146,7 @@ export function projectBoard({ get, put, tx, listTasks, permissions, stamp, anno
             goal: cfg.goal,
             version: cfg.version,
             instructions:
-              'You are project controller. Read board.read, use board.plan with stable keys for new and existing cards, then complete this planning request. Do not assign yourself implementation.',
+              'You are project controller. Read board.read, inspect scheduling and use board.plan with stable keys, distinct workspace IDs and typed dependencies (hard, interface, integration, approval) for new and existing cards, then complete this planning request. Do not assign yourself implementation.',
           },
         },
       };
@@ -126,11 +157,12 @@ export function projectBoard({ get, put, tx, listTasks, permissions, stamp, anno
           version: cfg.version,
           goal: cfg.goal,
           controller: cfg.controller,
+          waits: dependencies(t),
           role: t.nativeStatus === 'review' ? 'controller' : 'implementer',
           instructions:
             t.nativeStatus === 'review'
-              ? 'Check evidence and internal.list_comments independently. Accept with complete_task or use project board.move to ready with specific feedback. When accepting a supporting review, also resolve the parent review now using its existing evidence. Do not request another review of that review.'
-              : 'Implement within the project goal. Post evidence using internal.add_comment, then complete_task submits for initial review, not final acceptance.',
+              ? 'Check evidence and internal.list_comments independently. For a required peer review use board.request_review with reviewer, id, version and note on the PR bound via board.evidence, never just mention a reviewer. Check peer verdict before acceptance. Accept with complete_task or use project board.move to ready with specific feedback. When accepting a supporting review, also resolve the parent review now using its existing evidence. Do not request another review of that review.'
+              : 'Read board.read for interface evidence and waits. Respect the assigned workspace; use a separate isolated checkout for this assignment, never share a writable checkout. If unavailable, block with reason. Prepare only while integration is gated. Post evidence then complete_task submits for review, not acceptance.',
         },
       },
     };
@@ -147,6 +179,7 @@ export function projectBoard({ get, put, tx, listTasks, permissions, stamp, anno
         ? [...t.comments, { id: randomUUID(), text: note, author: actor, createdAt: at }]
         : t.comments,
     };
+    delete next.board.followUp;
     put('task', t.id, next);
     announce(next, old?.assignees);
     return next;
@@ -161,21 +194,19 @@ export function projectBoard({ get, put, tx, listTasks, permissions, stamp, anno
     )
       return;
     const rows = tasks(project);
-    const done = new Set(rows.filter((t) => t.completed).map(keyOf));
     let dispatched = false;
-    const busy = new Set(rows.filter((t) => !t.completed).flatMap((t) => t.assignees));
-    let capacity =
-      cfg.limit -
-      rows.filter(
-        (t) =>
-          !t.completed && t.nativeStatus !== 'review' && t.assignees.some((a) => cfg.workers.includes(a.slice(6))),
-      ).length;
+    const { decisions } = inspect(project,cfg,rows);
     for (const t of rows) {
-      if (capacity <= 0) break;
-      if (!t.board || t.nativeStatus !== 'ready' || !t.board.after.every((k) => done.has(k))) continue;
-      const worker = cfg.workers.find(
-        (a) => (!t.board.worker || a === t.board.worker) && !busy.has(user(a)) && permitted(a, project),
-      );
+      if (!t.board?.awaitingIntegration || t.nativeStatus !== 'ready') continue;
+      const waits = decisions.get(t.id).waits;
+      if (waits.start.length || waits.integration.length) continue;
+      const board = {...t.board, reviewStart:t.comments.length};
+      delete board.awaitingIntegration;
+      store({...t, board, nativeStatus:'review', assignees:[user(cfg.controller)]}, t, 'system', 'Integration prerequisites satisfied; verify prepared work');
+      dispatched = true;
+    }
+    for (const t of rows) {
+      const worker = decisions.get(t.id)?.worker;
       if (!worker) continue;
       const assignees = [user(worker)];
       store(
@@ -189,8 +220,6 @@ export function projectBoard({ get, put, tx, listTasks, permissions, stamp, anno
         'system',
         `Assigned to ${worker}`,
       );
-      busy.add(user(worker));
-      capacity--;
       dispatched = true;
     }
     if (dispatched) save(project, cfg);
@@ -203,6 +232,10 @@ export function projectBoard({ get, put, tx, listTasks, permissions, stamp, anno
     const actor = human ? 'operator' : user(principal.id);
     const worker = t.nativeStatus === 'in_progress' && t.assignees.includes(actor);
     if (!human && !lead && !(worker && ['review', 'blocked'].includes(lane))) denied();
+    if (!human && t.board.peer?.pending) invalid('Await board.review_result before changing the card');
+    if (!human && lane === 'done' && t.board.peer &&
+        (t.board.peer.verdict !== 'approved' || t.board.peer.sha !== t.evidence?.sha || t.board.peer.url !== t.evidence?.url || t.evidence.state !== 'open' || t.evidence.review === 'changes'))
+      invalid('An independent approval for the current PR head is required');
     const finishing=worker && lane==='review' || lead && lane==='done' && t.assignees.includes(actor);
     if (!human && ((cfg.paused && !finishing) || !permitted(principal.id, project))) denied();
     if (t.nativeStatus === 'blocked' && t.board.pendingEvidence) {
@@ -255,9 +288,21 @@ export function projectBoard({ get, put, tx, listTasks, permissions, stamp, anno
     )
       invalid('Comment with evidence before submitting');
     if (!human && lead && ['ready', 'rejected'].includes(lane) && !note?.trim()) invalid('Feedback required');
+    const waits = dependencies(t);
+    if (lane === 'done' && waits.acceptance.length) invalid('Prerequisites still open: ' + waits.acceptance.join(', '));
+    const prepared = lane === 'review' && (waits.start.length > 0 || waits.integration.length > 0);
     const assignees = lane === 'review' || (lane === 'blocked' && worker) ? [user(cfg.controller)] : [];
     const board = { ...t.board, pendingEvidence:false, handoff:false };
+    delete board.awaitingIntegration;
     if (lane === 'review') board.reviewStart = t.comments.length;
+    if (prepared) board.awaitingIntegration = true;
+    if (['rejected','backlog','ready'].includes(lane) || t.completed) delete board.contract;
+    delete board.needsOperator;
+    if (human && board.peer?.pending) delete board.peer;
+    if (lane === 'ready' && t.nativeStatus === 'review' && t.board.implementer) {
+      board.worker = t.board.implementer;
+      if (board.peer) board.peer = {...board.peer, verdict:'changes'};
+    }
     if (lane === 'ready') { board.lastSubmission=t.board.assignment; board.lastReturn = note?.trim(); board.lastReturnEvidence = t.evidence?.observedAt; }
     if (lane === 'done') {
       board.acceptedBy = actor;
@@ -267,18 +312,20 @@ export function projectBoard({ get, put, tx, listTasks, permissions, stamp, anno
       delete board.acceptedSha;
     }
     store(
-      { ...t, board, nativeStatus: lane, assignees },
+      { ...t, board, nativeStatus: prepared ? 'ready' : lane, assignees: prepared ? [] : assignees },
       t,
       actor,
-      `${t.nativeStatus} → ${lane}${note ? ': ' + note : ''}`,
+      `${t.nativeStatus} → ${prepared ? 'ready (waiting for integration)' : lane}${note ? ': ' + note : ''}`,
     );
     if (lane === 'done') {
       for (const dep of tasks(project)) {
         if (!dep.board?.after?.includes(t.board.key)) continue;
+        const reviewReady = dep.nativeStatus === 'review' && !dep.board.peer?.pending && dep.board.after.length === 1 && !dep.board.followUp && !cfg.paused;
         put('task', dep.id, {
           ...dep,
           board: {
             ...dep.board,
+            ...(reviewReady ? {followUp:{automatic:true,at:Date.parse(stamp()),owner:cfg.controller,evidence:'Final prerequisite accepted. Check existing review before deciding.'}} : {}),
             after: dep.board.after.filter((key) => key !== t.board.key),
             satisfied: [...new Set([...(dep.board.satisfied ?? []), t.board.key])],
           },
@@ -291,6 +338,7 @@ export function projectBoard({ get, put, tx, listTasks, permissions, stamp, anno
           ...dep,
           board: {
             ...dep.board,
+            ...(dep.board.followUp?.automatic ? {followUp:null} : {}),
             after: [...new Set([...dep.board.after, t.board.key])],
             satisfied: dep.board.satisfied.filter((key) => key !== t.board.key),
           },
@@ -298,7 +346,7 @@ export function projectBoard({ get, put, tx, listTasks, permissions, stamp, anno
       }
     }
     save(project, cfg);
-    reconcile(project, cfg);
+    refill(project);
     return get('task', t.id);
   }
   function run(principal, project, operation, input) {
@@ -326,9 +374,11 @@ export function projectBoard({ get, put, tx, listTasks, permissions, stamp, anno
         return {archived};
       }
       if (cfg.archived && operation!=='board.read') invalid('Archived project is read only');
-      if (operation === 'board.read')
+      if (operation === 'board.read') {
+        const plan = inspect(project,cfg,rows);
         return {
           ...cfg,
+          scheduling: human || principal.id === cfg.controller ? {free:plan.free, workers:plan.workers} : undefined,
           cards: rows.map((t) => ({
             id: t.id,
             key: keyOf(t),
@@ -342,6 +392,8 @@ export function projectBoard({ get, put, tx, listTasks, permissions, stamp, anno
                   ? 'in_progress'
                   : 'backlog',
             managed: !!t.board,
+            waits: t.board ? gates(t, plan.byKey) : undefined,
+            waitingReason: human || principal.id === cfg.controller ? plan.decisions.get(t.id)?.reason : undefined,
             ...t.board,
             assignees: t.assignees,
             comments: t.comments,
@@ -355,6 +407,7 @@ export function projectBoard({ get, put, tx, listTasks, permissions, stamp, anno
               : undefined,
           })),
         };
+      }
       if (operation === 'board.ingest' || operation === 'board.evidence') {
         if (!human && (principal.id !== cfg.controller || cfg.paused || !perms.has('write'))) denied();
         const link = (value) => {
@@ -375,6 +428,7 @@ export function projectBoard({ get, put, tx, listTasks, permissions, stamp, anno
             changed,
             accepted:
               !cfg.paused && task.completed && task.board?.acceptedSha === snapshot.sha && !!task.board.acceptedBy &&
+              !dependencies(task).acceptance.length &&
               snapshot.state === 'open' && snapshot.ci === 'success' && snapshot.review === 'approved',
           };
         }
@@ -412,6 +466,68 @@ export function projectBoard({ get, put, tx, listTasks, permissions, stamp, anno
         }
         invalid('Board changed; refresh before retrying');
       }
+      if (operation === 'board.capacity') {
+        if (!human || !cfg.workers.includes(input.agent)) denied();
+        put('worker-capacity', input.agent, {implementation:input.implementation, review:input.review});
+        save(project,cfg);
+        refill(project);
+        return {version:config(project).version};
+      }
+      if (operation === 'board.follow_up') {
+        if (cfg.paused || !cfg.remindMinutes || !cfg.controller || (!human && (principal.id !== cfg.controller || !perms.has('write') || !perms.has('assign')))) denied();
+        const t = rows.find(row=>row.id === input.id && row.board && !row.board.planning &&
+          ['ready','blocked','review','in_progress'].includes(row.nativeStatus));
+        if (!t || !input.owner.trim() || !input.note.trim()) invalid('Select open work, owner and required evidence');
+        const at = Date.parse(stamp()) + input.minutes * 60000;
+        if (!human && t.board.followUp && t.board.followUp.at <= at) invalid('Cannot postpone an outstanding inspection');
+        const followUp = {at, owner:input.owner.trim(), evidence:input.note.trim()};
+        put('task',t.id,{...t,board:{...t.board,followUp},comments:[...t.comments,{
+          id:randomUUID(),author:actor,createdAt:stamp(),text:`Follow-up ${new Date(at).toISOString()} · ${followUp.owner}: ${followUp.evidence}`}]});
+        save(project,cfg);
+        return {version:config(project).version,followUp};
+      }
+      if (operation === 'board.contract') {
+        if (cfg.paused || (!human && (principal.id !== cfg.controller || !perms.has('write') || !perms.has('assign')))) denied();
+        const t = rows.find(row=>row.id === input.id && active(row) && !row.board.planning);
+        if (!t || !input.note.trim() || t.board.contract) invalid('Supply evidence for an active unpublished interface');
+        const contract = {evidence:input.note, author:actor, at:stamp()};
+        put('task',t.id,{...t,board:{...t.board,contract},updatedAt:contract.at,
+          comments:[...t.comments,{id:randomUUID(),text:'Interface: '+input.note,author:actor,createdAt:contract.at}]});
+        save(project,cfg);
+        reconcile(project);
+        return {version:config(project).version};
+      }
+      if (operation === 'board.request_review' || operation === 'board.review_result') {
+        const t = rows.find(row => row.id === input.id && row.board && row.nativeStatus === 'review');
+        if (!t || !input.note.trim()) invalid('Select a review card and supply evidence or instructions');
+        if (principal.kind !== 'agent' || !perms.has('write') || !t.assignees.includes(actor)) denied();
+        let peer;
+        if (operation === 'board.request_review') {
+          if (cfg.paused || principal.id !== cfg.controller || !perms.has('assign')) denied();
+          const reviewer = input.reviewer;
+          if (!cfg.workers.includes(reviewer) || reviewer === t.board.implementer || !permitted(reviewer, project))
+            invalid('Choose an independent project worker');
+          const slot = inspect(project,cfg,rows).workers.find(w=>w.agent === reviewer);
+          if (slot.reviewing >= slot.review) invalid('Reviewer capacity exhausted');
+          const waits = dependencies(t);
+          if (waits.start.length || waits.integration.length) invalid('Integration prerequisites still open');
+          if (t.evidence?.state !== 'open') invalid('Bind an open PR via board.evidence first');
+          if (t.board.peer?.sha === t.evidence.sha && t.board.peer.verdict !== 'blocked') invalid('Head already reviewed');
+          if (t.board.peer?.sha === t.evidence.sha && t.board.peer.reviewer === reviewer) invalid('Reviewer already reported on this head');
+          peer = {pending:true, reviewer, sha:t.evidence.sha, url:t.evidence.url, request:input.note};
+        } else {
+          const prior = t.board.peer;
+          if (!prior?.pending || principal.id !== prior.reviewer || input.sha !== prior.sha) denied();
+          if (input.sha !== t.evidence?.sha && input.verdict !== 'blocked') invalid('Head changed; report blocked');
+          peer = {...prior, pending:false, verdict:input.verdict, result:input.note};
+        }
+        const owner = peer.pending ? peer.reviewer : cfg.controller;
+        store({...t, assignees:[user(owner)], board:{...t.board, peer, reviewStart:t.comments.length}}, t, actor,
+          'Peer review ' + peer.url + ' @ ' + peer.sha + ' · ' + (peer.verdict ?? 'requested') + ': ' + input.note);
+        save(project,cfg);
+        reconcile(project);
+        return {version:config(project).version};
+      }
       if (operation === 'board.release') {
         if (!human) denied();
         const t = rows.find(row=>row.id===input.id && row.board && row.nativeStatus==='blocked');
@@ -445,7 +561,7 @@ export function projectBoard({ get, put, tx, listTasks, permissions, stamp, anno
           rows.some(
             (t) =>
               t.board &&
-              [t.board.worker, t.board.implementer].some((a) => a && !input.workers.includes(a)) &&
+              [t.board.worker, t.board.implementer, t.board.peer?.pending && t.board.peer.reviewer].some((a) => a && !input.workers.includes(a)) &&
               !['done', 'rejected'].includes(t.nativeStatus),
           )
         )
@@ -517,7 +633,7 @@ export function projectBoard({ get, put, tx, listTasks, permissions, stamp, anno
           (prior.assignees.length !== 1 ||
             !cfg.workers.includes(assigned) ||
             (c.worker && c.worker !== assigned) ||
-            c.after?.length)
+            c.after?.length || c.dependencies?.length || c.workspace)
         )
           invalid('Existing assignment must be one eligible worker with no new prerequisites');
         if (prior && !prior.board && prior.nativeStatus === 'in_progress' && !assigned)
@@ -527,6 +643,18 @@ export function projectBoard({ get, put, tx, listTasks, permissions, stamp, anno
           invalid('Use board.move to resolve a blocker');
         if (!prior && !c.title?.trim()) invalid('New task requires a title');
         if (c.worker && !cfg.workers.includes(c.worker)) invalid('Worker outside team');
+        if (c.dependencies && c.after) invalid('Use either after or dependencies');
+        const edges = c.dependencies ?? c.after?.map(key=>({key,type:'hard'}));
+        if (edges && new Set(edges.map(e=>e.key)).size !== edges.length) invalid('Duplicate dependency');
+        if (prior?.board?.awaitingIntegration) invalid('Prepared work cannot be replanned');
+        if (!human && prior?.board?.workspace && c.workspace && prior.board.workspace !== c.workspace)
+          invalid('Only operator may replace a reserved workspace');
+        if (!human && edges && prior?.board) {
+          for (const key of [...prior.board.after,...(prior.board.satisfied ?? [])]) {
+            const type = prior.board.dependencies?.find(e=>e.key === key)?.type ?? 'hard';
+            if (!edges.some(e=>e.key === key && e.type === type)) invalid('Only operator may replace existing prerequisites');
+          }
+        }
         const t = prior ?? {
           id: randomUUID(),
           project,
@@ -545,8 +673,10 @@ export function projectBoard({ get, put, tx, listTasks, permissions, stamp, anno
           board: {
             ...prior?.board,
             key: c.key,
-            after: c.after ?? prior?.board?.after ?? [],
-            satisfied: c.after === undefined ? (prior?.board?.satisfied ?? []) : [],
+            after: edges?.map(e=>e.key) ?? prior?.board?.after ?? [],
+            ...(edges ? {dependencies:edges} : {}),
+            ...(c.workspace ? {workspace:c.workspace} : {}),
+            satisfied: edges === undefined ? (prior?.board?.satisfied ?? []) : [],
             worker: c.worker ?? assigned ?? prior?.board?.worker ?? null,
             ...(assigned ? { implementer: assigned } : {}),
           },
@@ -627,27 +757,57 @@ export function projectBoard({ get, put, tx, listTasks, permissions, stamp, anno
       return true;
     });
   }
-  function supervise(project, now) {
+  function inspections(now) {
+    const result = [];
+    for (const t of listTasks()) {
+      if (!t.board || t.completed || !t.sessions?.length) continue;
+      const cfg = config(t.project);
+      if (!cfg.remindMinutes || cfg.paused || cfg.archived || now-Date.parse(t.updatedAt)<cfg.remindMinutes*60000) continue;
+      const s = currentSession(t);
+      if (s && permitted(s.agent,t.project)) result.push({agent:s.agent, event:s.event, stream:s.stream});
+    }
+    return result;
+  }
+  function supervise(project, now, observations) {
     return tx(()=>{
       const cfg=config(project), interval=cfg.remindMinutes*60000;
-      if(!interval || cfg.paused || cfg.archived || !cfg.controller || !permitted(cfg.controller,project) || !permissions({kind:'agent',id:cfg.controller},project).has('assign'))return;
+      if(!interval || cfg.paused || cfg.archived || !cfg.controller)return;
       const rows=tasks(project), owner=user(cfg.controller);
-      if(rows.some(t=>t.board?.reminder && !t.completed && t.assignees.includes(owner)))return;
-      const prior=get('supervision',project)??{seen:{}};
-      if(prior.at!==undefined && now-prior.at<interval)return;
-      const done=new Set(rows.filter(t=>t.completed).map(keyOf));
-      const due=rows.filter(t=>t.board && !t.board.reminder && ['blocked','in_progress','review','ready'].includes(t.nativeStatus) &&
-        !(t.nativeStatus==='ready' && !t.board.after.every(k=>done.has(k))) && now-Date.parse(t.updatedAt)>=interval &&
-        prior.seen[t.id]!==`${t.board.assignment}:${t.updatedAt}`);
-      if(!due.length)return;
-      // A single project reminder, never reassign or restart the workers being inspected.
       const reminder = rows.find(t=>t.board?.reminder);
+      if (reminder && !reminder.completed && reminder.assignees.includes(owner)) {
+        // Never launch a second controller turn over a possibly stopped or delegated run.
+        const session = currentSession(reminder);
+        const terminal = session && observations.get(session.event) === true;
+        const overdue = now - Date.parse(reminder.updatedAt) >= 3 * interval;
+        if ((terminal || overdue) && !reminder.board.needsOperator) {
+          const reason = terminal ? 'Projektprüfung ohne Abschluss beendet.' : session ? 'Projektprüfung überfällig.' : 'Keine Zustellbestätigung der Projektprüfung.';
+          put('task',reminder.id,{...reminder, board:{...reminder.board, needsOperator:true},
+            comments:[...reminder.comments,{id:randomUUID(),author:'system',createdAt:stamp(),text:reason+' Operator: Auftrag prüfen und nur bei Freigabe auf dem Originalstream fortsetzen.'}]});
+          save(project,cfg);
+        }
+        return;
+      }
+      if (!permitted(cfg.controller,project) || !permissions({kind:'agent',id:cfg.controller},project).has('assign')) return;
+      const prior=get('supervision',project)??{seen:{}};
+      const cooling = prior.at!==undefined && now-prior.at<interval;
+      const plan = inspect(project,cfg,rows);
+      const due=staleCards(rows,now,interval,plan).filter(t=>!t.board.reminder && (!cooling || t.board.followUp))
+        .map(t=>nextInspection(t,prior,now,interval,observations))
+        .filter(item=>item.at<=now).sort((a,b)=>a.at-b.at).slice(0,40);
+      if(!due.length)return;
       const id=reminder?.id??randomUUID();
-      const keys=due.slice(0,40).map(t=>`${t.id} (${t.nativeStatus})`).join(', ');
-      const description=`Projektprüfung: ${keys}. Lies board.read und die aktuellen Kommentare. Prüfe bestehende Aufträge und Ergebnisse, kläre offene Reviews und koordiniere die zuständigen Agenten. Keine Doppelstarts, keine Review-Kaskade. Bei unverändertem externem Hindernis genau eine konkrete Blockade dokumentieren. Ergebnis als internal.add_comment, dann complete_task für diese Erinnerung.`;
+      const keys=due.map(({task:t,next})=>t.id+' ('+t.nativeStatus+', '+next.state+', Prüfung '+next.count+')').join(', ');
+      const description=`Projektprüfung: ${keys}. Freie Projektplätze: ${plan.free}. Prüfe scheduling, waitingReason und waits in board.read. Plane unabhängige Arbeit bei freier Kapazität, ohne Abhängigkeiten abzuschwächen. Für verbleibende Blockaden board.follow_up mit Verantwortlichem, Nachweis und Frist nutzen. Lies die aktuellen Kommentare. Prüfe bestehende Aufträge und Ergebnisse, kläre offene Reviews und koordiniere die zuständigen Agenten. Für Peer-Reviews board.request_review nutzen, für Korrekturen board.move nach ready mit Feedback. Keine Doppelstarts, keine Review-Kaskade. Keine gestoppten Aufträge neu starten. Bei fehlender Freigabe an Operator eskalieren. Bei unverändertem externem Hindernis genau eine konkrete Blockade dokumentieren. Ergebnis als internal.add_comment, dann complete_task für diese Erinnerung.`;
       store({id,project,title:'Projektprüfung · '+get('project',project).title.slice(0,100),description,author:'system',createdAt:reminder?.createdAt??stamp(),comments:reminder?.comments.slice(-8)??[],board:{key:id,planning:true,reminder:true,after:[]},nativeStatus:'in_progress',assignees:[owner]},reminder,'system',`Statusprüfung für ${due.length} Aufgaben`);
       const seen=Object.fromEntries(rows.filter(t=>prior.seen[t.id]).map(t=>[t.id,prior.seen[t.id]]));
-      for(const task of due.slice(0,40))seen[task.id]=`${task.board.assignment}:${task.updatedAt}`;
+      for(const {task,next} of due) {
+        seen[task.id]=next;
+        if (task.board.followUp) {
+          const board = {...task.board, lastFollowUp:task.board.followUp};
+          delete board.followUp;
+          put('task',task.id,{...task,board});
+        }
+      }
       put('supervision',project,{seen,at:now});save(project,cfg);
     });
   }
@@ -670,5 +830,5 @@ export function projectBoard({ get, put, tx, listTasks, permissions, stamp, anno
       put('task',t.id,next);announce(next,[]);save(t.project,cfg);return true;
     });
   }
-  return { run, move, context, reconcile, config, recordEvidence, handoffs, settled, supervise };
+  return { run, move, context, reconcile, config, recordEvidence, handoffs, settled, supervise, inspections };
 }

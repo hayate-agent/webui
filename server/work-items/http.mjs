@@ -83,7 +83,7 @@ export function workItemsSetup({ service, origin, now = () => Date.now() }) {
   return { mcpUrl, enrollment, install, deliveries, automaticallyConnect };
 }
 
-export function createWorkItemsHttp({ service, operator, origin, connectAgent, machineSync, now = () => Date.now(), setup = workItemsSetup({ service, origin, now }) }) {
+export function createWorkItemsHttp({ service, addon, operator, origin, connectAgent, machineSync, now = () => Date.now(), setup = workItemsSetup({ service, origin, now }) }) {
   const { mcpUrl, enrollment, install, deliveries, automaticallyConnect } = setup;
   const signedIn = async req => { service.syncAgents(await operator(req)); return { kind: 'operator' }; };
   const agentOf = id => { const a = service.agent(id); if (!a?.connected) throw status(404, 'Agent is not connected to this WebUI'); return a; };
@@ -91,6 +91,14 @@ export function createWorkItemsHttp({ service, operator, origin, connectAgent, m
     const route = url.pathname.slice(PREFIX.length);
     try {
       if (!service) throw status(503, 'Work Items storage is unavailable on this WebUI backend');
+      const hook = /^\/hooks\/([\w-]{1,80})$/.exec(route);
+      if (addon && hook) {
+        if (req.method !== 'POST' || url.search || req.headers.origin !== undefined || req.headers.cookie !== undefined || req.headers.authorization !== undefined || req.headers['sec-fetch-site'] !== undefined) throw status(403,'Machine request required');
+        const chunks=[]; let size=0;
+        for await (const chunk of req) { size+=chunk.length; if (size>MAX_BODY) throw status(413,'Request too large'); chunks.push(chunk); }
+        const code=await addon.webhook(hook[1],req.headers,Buffer.concat(chunks));
+        return json(res,code,{accepted:code===202});
+      }
       if (route === '/mcp') {
         if (req.method !== 'POST') throw status(405, 'Method not allowed');
         const principal = service.authenticate(/^Bearer ([A-Za-z0-9_-]{43})$/.exec(req.headers.authorization ?? '')?.[1]);
@@ -111,8 +119,15 @@ export function createWorkItemsHttp({ service, operator, origin, connectAgent, m
         return json(res, 200, { connection: service.connection, label: service.label, mcpUrl, token: grant.token, expiresAt: grant.expiresAt });
       }
       const principal = await signedIn(req);
+      const settings = /^\/projects\/([\w-]{1,80})\/automation$/.exec(route);
+      if (addon && settings && ['GET','POST'].includes(req.method)) {
+        service.getAcl(principal,settings[1]);
+        const change=req.method==='POST'?await body(req):undefined;
+        try { return json(res,200,{bindings:await addon.settings(settings[1],change)}); }
+        catch { throw status(400,'Invalid automation configuration'); }
+      }
       if (route === '/assignment-index' && req.method === 'GET') return json(res,200,{entries:service.assignmentIndex()});
-      if (route === '/status' && req.method === 'GET') return json(res, 200, { connection: service.connection, label: service.label, storage: service.storageBackend, ...(machineSync ? { machineSync: true } : {}),
+      if (route === '/status' && req.method === 'GET') return json(res, 200, { connection: service.connection, label: service.label, storage: service.storageBackend, ...(addon ? {projectAddon:1} : {}), ...(machineSync ? { machineSync: true } : {}),
         mcpUrl, agents: service.agents().filter(a => a.connected).map(({ id, name, agentType, features, grantExpiresAt, installRequestedAt }) => ({ id, name, agentType,
           connected: Number(grantExpiresAt) > now(), push: features.includes(CENTRAL_FEATURE), installRequestedAt: installRequestedAt ?? null })) });
       const op = /^\/ops\/([a-z_]{1,40})$/.exec(route);

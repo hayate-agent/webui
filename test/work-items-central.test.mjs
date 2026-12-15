@@ -124,7 +124,7 @@ test('project ACLs are defined and viewed by agents and operators through provid
   assert.equal(project.split('.')[1], service.connection);
   const caps = await service.tool(agent('peter'), 'describe_capabilities', { project });
   assert.equal(caps.ok, true, JSON.stringify(caps));
-  assert.deepEqual(caps.actions.map(a => a.id), ['board.ingest', 'board.evidence', 'board.release', 'board.lifecycle', 'board.read', 'board.configure', 'board.delegate', 'board.plan', 'board.move', 'webui.get_project_acl', 'webui.set_project_acl']);
+  assert.deepEqual(caps.actions.map(a => a.id), ['board.ingest', 'board.evidence', 'board.request_review', 'board.review_result', 'board.capacity', 'board.follow_up', 'board.contract', 'board.release', 'board.lifecycle', 'board.read', 'board.configure', 'board.delegate', 'board.plan', 'board.move', 'webui.get_project_acl', 'webui.set_project_acl']);
   // Agent peter restricts the project: PI may only read.
   const set = await service.tool(agent('peter'), 'invoke_provider_action', { project, action: 'webui.set_project_acl',
     arguments: { entries: [{ principal: 'agent:peter', permissions: PERMISSIONS }, { principal: 'agent:pi', permissions: ['read'] }] } });
@@ -234,7 +234,7 @@ test('install prompt connects exactly this WebUI under its own server name', () 
 
 // End to end through the WebUI backend: operator session -> roster -> enrollment -> MCP tools of the agent.
 async function listen(server) { await new Promise(resolve => server.listen(0, '127.0.0.1', resolve)); return `http://127.0.0.1:${server.address().port}`; }
-async function webui(t, { id, roster, agentRequest }) {
+async function webui(t, { id, roster, agentRequest, addon }) {
   const directory = await temp(t);
   const backend = createServer(async (req, res) => {
     res.setHeader('content-type', 'application/json');
@@ -256,6 +256,7 @@ async function webui(t, { id, roster, agentRequest }) {
   const upstream = await listen(backend);
   const reserve = createServer(), origin = await listen(reserve); await new Promise(r => reserve.close(r));
   const workItems = await startCentralWorkItems({ directory, id, label: id, log: () => {} });
+  workItems.addon=addon;
   const dashboard = await createDashboard({ origin, upstream, workItems });
   t.after(async () => { await dashboard.stop(); workItems.stop(); backend.closeAllConnections(); await new Promise(r => backend.close(r)); });
   const browser = (route, body) => fetch(origin + '/api/work-items/v1' + route, { method: body === undefined ? 'GET' : 'POST',
@@ -263,6 +264,23 @@ async function webui(t, { id, roster, agentRequest }) {
   const machine = (route, body, headers = {}) => fetch(origin + '/api/work-items/v1' + route, { method: 'POST', headers: { Connection: 'close', 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
   return { origin, browser, machine, service: workItems.service };
 }
+
+test('project add-on is opt-in and separates signed deliveries from operator controls', async t => {
+  const opts={id:'addon-host-1234',roster:()=>[]};
+  const off=await webui(t,opts);
+  assert.equal((await off.machine('/hooks/test',{})).status,403);
+  assert.equal((await (await off.browser('/status')).json()).projectAddon,undefined);
+  let calls=0;
+  const on=await webui(t,{...opts,addon:{webhook(id,headers,bytes){calls++;assert.equal(id,'test');assert.equal(bytes.toString(),'{"a":1}');return headers['x-test']==='signed'?202:403;},settings(id){return [{id}];}}});
+  assert.equal((await on.machine('/hooks/test',{a:1},{'x-test':'signed'})).status,202);
+  assert.equal((await on.machine('/hooks/test',{a:1})).status,403);
+  assert.equal((await on.browser('/hooks/test',{})).status,403);
+  assert.equal((await on.machine('/hooks/test',{a:1},{Authorization:'Bearer fake'})).status,403);
+  assert.equal((await on.machine('/hooks/test',{a:'x'.repeat(270000)})).status,413);
+  assert.equal(calls,2);
+  assert.equal((await on.machine('/projects/default/automation',{})).status,403);
+  assert.deepEqual(await (await on.browser('/projects/default/automation')).json(),{bindings:[{id:'default'}]});
+});
 
 test('WebUI backend: operator routes, enrollment, MCP tools and per-WebUI token separation', async t => {
   const roster = () => [{ id: 'peter', name: 'Peter' }, { id: 'hermes', name: 'Hermes', agentType: 'hermes' }];

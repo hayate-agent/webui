@@ -92,7 +92,7 @@ test('failed reads retain session identity without adding usage', async () => {
 
 test('session totals counted once, exact open order resumed only after recheck', async () => {
   const session = { agent: 'a', stream: 's', current: true, messageId: 'm', expectedPrefix: 'Task 1.' };
-  let other = false;
+  let other = false, queued = false, activity = false;
   let busy = false;
   const writes = [];
   const peer = async (id, cap, input) => {
@@ -101,13 +101,14 @@ test('session totals counted once, exact open order resumed only after recheck',
     assert.equal(input.streamId, 's');
     if (input.action === 'read')
       return {
-        messages: [{ role: 'user', id: 'm', text: 'Task 1.' }],
+        activity, messages: [{ role: 'user', id: 'm', text: 'Task 1.' }],
         usage: { totals: { input: 120, output: 4, cacheRead: 30, cost: 0.03 } },
       };
     if (input.action === 'work')
       return {
         records: [
           { state: busy ? 'active' : 'open', goal: 'Task 1.', orderId: 'existing', actions: ['start'] },
+          ...(queued ? [{ state: 'queued' }] : []),
           ...(other ? [{ state: 'open', orderId: 'other', actions: ['start'] }] : []),
         ],
       };
@@ -123,7 +124,11 @@ test('session totals counted once, exact open order resumed only after recheck',
   assert.equal(runs.length, 1);
   other = true;
   await assert.rejects(recoverOrder(peer, runs[0], 'existing'));
-  other = false;
+  other = false; queued = true;
+  await assert.rejects(recoverOrder(peer, runs[0], 'existing'));
+  queued = false; activity = true;
+  await assert.rejects(recoverOrder(peer, runs[0], 'existing'));
+  activity = false;
   await recoverOrder(peer, runs[0], 'existing');
   await assert.rejects(recoverOrder(peer, runs[0], 'existing'));
   assert.deepEqual(writes, [{ action: 'order', streamId: 's', orderId: 'existing', op: 'start' }]);

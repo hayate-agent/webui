@@ -15,12 +15,13 @@ try {
     const js = route.request().url().endsWith('.js');
     await route.fulfill({
       contentType: js ? 'text/javascript' : 'text/html',
-      body: js ? await readFile('dist/public/project-board.js') : '<!doctype html><body></body>',
+      body: js ? await readFile(route.request().url().endsWith('/project-automation.js') ? 'dist/public/project-automation.js' : 'dist/public/project-board.js') : '<!doctype html><body></body>',
     });
   });
+  let saved=[];
   await page.exposeFunction('request', (path, data) =>
-    path.endsWith('status')
-      ? { agents, connection: service.connection }
+    path.endsWith('/automation') ? {bindings:[{id:'docs',provider:'feed',options:[{key:'import',label:'Importieren'}],rules:saved=data?.rules??saved,audit:[]}]} : path.endsWith('status')
+      ? { agents, connection: service.connection, projectAddon:1 }
       : service.tool({ kind: 'operator' }, path.split('/').pop(), data),
   );
   await page.goto('http://localhost/');
@@ -47,6 +48,12 @@ try {
     });
   });
   const click = (name) => page.getByText(name, { exact: true }).first().click();
+  await click('Automatisierung');
+  await page.getByLabel('Importieren').check();
+  await click('Regeln speichern');
+  await page.locator('.project-board:not([aria-busy])').waitFor();
+  assert.deepEqual(saved,['import']);
+  await page.getByLabel('Details schließen').click();
   await click('Projektziel & Team');
   await page.getByLabel('Projektziel',{exact:true}).fill('Ship the feature');
   await page.getByLabel('Steuerungsagent', { exact: true }).selectOption('Controller');

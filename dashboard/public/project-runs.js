@@ -58,6 +58,7 @@ export async function inspectRuns(cards, peer) {
 async function resumable(peer, { agent, streamId, session }, snapshot) {
   if (!session.messageId || !session.expectedPrefix) return [];
   const snap = snapshot ?? (await peer(agent, 'messages', { action: 'read', streamId }));
+  if (snap.busy || snap.activity || ['running','queued','pending'].includes(snap.phase)) return [];
   const users = snap.messages?.filter((m) => m.role === 'user') ?? [];
   if (
     users.length !== 1 ||
@@ -66,7 +67,7 @@ async function resumable(peer, { agent, streamId, session }, snapshot) {
   )
     return [];
   const { records } = await peer(agent, 'messages', { action: 'work', streamId });
-  if (records.some((r) => r.state === 'active' || r.actions?.includes('stop'))) return [];
+  if (records.some((r) => ['active','queued','pending'].includes(r.state) || r.actions?.includes('stop'))) return [];
   const orders = records.filter((r) => r.orderId && r.state === 'open');
   const order = orders[0];
   if (orders.length !== 1 || !order.actions?.includes('start') || order.backgroundJob) return [];
