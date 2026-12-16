@@ -7,6 +7,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { WorkItems, ops, problem, schema as s, action, validate, task as taskView, fail, patch, WorkError } from './contract.mjs';
 
+import { collaboration, collaborationActions } from './collaboration.mjs';
 import { projectBoard, boardActions } from './board.mjs';
 
 export const PERMISSIONS = ['read', 'write', 'assign', 'manage'];
@@ -66,10 +67,13 @@ export function createWorkItemsService({ storage, instanceId, label = 'WebUI', n
   const board = projectBoard({ get, put, tx, listTasks: () => storage.list(scope,'task'), permissions, stamp, announce,
     removeProject(project,rows) {
       for(const row of rows) storage.remove(scope,'task',row.id);
+      shared.clear(project);
       storage.remove(scope,'supervision',project);
       for(const kind of ['acl','board','project']) storage.remove(scope,kind,project);
     },
   });
+  const shared = collaboration({ get, put, stamp, permissions, config:board.config,
+    list:kind=>storage.list(scope,kind), remove:(kind,id)=>storage.remove(scope,kind,id) });
   const editable = (principal,t) => {
     if (!t.board || principal.kind === 'operator') return;
     if (!t.assignees.includes(agentKey(principal))) fail('forbidden','Only the current participant may edit a managed task');
@@ -104,7 +108,11 @@ export function createWorkItemsService({ storage, instanceId, label = 'WebUI', n
     return {
       status: 'ready',
       list_tasks: () => [...personal(principal), ...storage.list(scope, 'task').filter(t => permissions(principal, projectOf(t)).has('read')).map(visible)],
-      get_task: ({ task }) => { if (task.startsWith('decision-')) return find(personal(principal).find(t=>t.id===task),'Task'); const t = find(get('task', task), 'Task'); require(principal, projectOf(t), 'read'); return visible(t); },
+      get_task: ({ task }) => { if (task.startsWith('decision-')) return find(personal(principal).find(t=>t.id===task),'Task'); const t = find(get('task', task), 'Task'); require(principal, projectOf(t), 'read');
+        const result=visible(t), context=shared.context(principal,t);
+        if(context) result.extra={...result.extra,projectContext:context};
+        return result;
+      },
       list_projects: () => storage.list(scope, 'project').filter(p => permissions(principal, p.id).has('read')).map(({ id, title, archived }) => ({ id, title: archived ? `[Archiv] ${title}` : title })),
       get_project: ({ project }) => { const p = find(get('project', project), 'Project'); require(principal, p.id, 'read'); return { id: p.id, title: p.title }; },
       create_project: ({ title }) => { const p = { id: randomUUID(), title, createdAt: stamp(), createdBy: agentKey(principal) }; put('project', p.id, p); return { id: p.id, title }; },
@@ -135,7 +143,7 @@ export function createWorkItemsService({ storage, instanceId, label = 'WebUI', n
         action('internal.list_comments', 'Read comments', s.obj({})),
         action('internal.set_status', 'Move the task to a status', s.obj({ status: { type: 'string', enum: ['open', 'in_progress', 'done'] } }, ['status'])),
       ] : project ? [
-        ...boardActions,
+        ...boardActions, ...collaborationActions,
         action('webui.get_project_acl', 'Read who may read, write, assign or manage this project (no ACL: every connected agent may do everything)', s.obj({})),
         action('webui.set_project_acl', 'Replace the project ACL; principals: operator, agents (every connected agent), agent:<id>. An empty list restores the default.', aclSchema),
       ] : principal.kind === 'agent' ? [
@@ -145,6 +153,7 @@ export function createWorkItemsService({ storage, instanceId, label = 'WebUI', n
         }, ['key', 'title', 'description', 'revision'])),
       ] : [] }),
       async invoke_provider_action({ task, project, action: id, arguments: args }) {
+        if (collaborationActions.some(a=>a.id===id)) return tx(()=>({ result:shared.run(principal,project,id,args) }));
         if (id.startsWith('board.')) return { result: board.run(principal,project,id,args) };
         if (id === 'webui.sync_progress') return tx(() => {
           const owner = agentKey(principal), key = hash(`${owner}:${args.key}`);

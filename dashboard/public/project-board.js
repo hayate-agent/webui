@@ -1,4 +1,5 @@
 import { inspectRuns, recoverOrder } from './project-runs.js';
+import { collaborationButtons } from './project-collaboration.js';
 import { projectChat } from './project-chat.js';
 import { stableUuid } from './work-items-central.js';
 
@@ -201,6 +202,8 @@ export function openProjectBoard({ request, openChat, peer, setDecisionCount=()=
       if(drawer.open)drawer.close();
       await chat.open(board.controller,{title:projectTitle.slice(0,90),name:names.get(board.controller)??'Steuerung',key:await stableUuid(project,board.controller),project,goal:board.goal},card);
     };
+    summary.append(...collaborationButtons({board,agents,el,field,pick,button,show,
+      call:async(action,args)=>(await op('invoke_provider_action',{project,action,arguments:args})).result}));
     if(!board.archived)summary.append(settings);
     if (!board.archived && status.projectAddon===1) summary.append(button('Automatisierung',async()=>{
       const {openAutomation}=await import('/project-automation.js');
@@ -213,7 +216,7 @@ export function openProjectBoard({ request, openChat, peer, setDecisionCount=()=
       };
       if(board.archived){
         const confirm=field('Projektname zur Bestätigung');
-        summary.append(button('Wiederherstellen',()=>lifecycle('restore')),section('Projekt löschen',el('p',`Alle lokalen Aufgaben und Kommentare endgültig löschen. Externe Chats, laufende Aufträge und Repositories bleiben bestehen. Bestätige mit ${projectTitle.slice(9)}`),confirm,button('Endgültig löschen',()=>lifecycle('delete',confirm.value))));
+        summary.append(button('Wiederherstellen',()=>lifecycle('restore')),section('Projekt löschen',el('p',`Alle lokalen Aufgaben, Kommentare, Wissensseiten und Diskussionen endgültig löschen. Externe Chats, laufende Aufträge und Repositories bleiben bestehen. Bestätige mit ${projectTitle.slice(9)}`),confirm,button('Endgültig löschen',()=>lifecycle('delete',confirm.value))));
       }else summary.append(section('Archivieren',el('p','Neue Zuweisungen pausieren. Bereits laufende Aufträge werden nicht abgebrochen.'),button('Projekt archivieren',()=>lifecycle('archive'))));
     }
     const title = field('Aufgabentitel'),
