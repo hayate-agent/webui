@@ -13,6 +13,10 @@ dialog.project-board[open]{position:fixed;inset:0;margin:0;box-sizing:border-box
 .project-board .pb-drawer h2{flex:1;font-size:19px;margin:0}
 .project-board .pb-drawer :is(textarea,input,select){width:100%;background:var(--panel);margin:8px 0}
 .project-board .pb-drawer textarea{min-height:110px}
+.project-board .pb-team-text{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.55}
+.project-board .pb-team-row{display:grid;gap:6px;min-width:0;padding:14px 0;border-top:1px solid var(--border)}
+.project-board .pb-team-row button{text-align:left;white-space:normal;overflow-wrap:anywhere;min-width:0;min-height:44px}
+.project-board .pb-team-row small,.project-board .pb-team-note{color:var(--muted)}
 .project-board .pb-drawer button{margin-right:6px}
 .project-board .pb-detail p{white-space:pre-wrap}
 .project-board .pb-history p{padding:12px;background:var(--panel);border-radius:8px;font-size:14px}

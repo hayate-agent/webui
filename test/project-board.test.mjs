@@ -38,6 +38,64 @@ test('18 existing items in SQLite: no duplicates on adoption or restart, isolate
   assert.equal((await reopened.run(operator, 'list_tasks', { project })).tasks.length, 18);
 });
 
+test('project knowledge and discussions survive controller change and restart without dispatch',async t=>{
+  const directory=await mkdtemp(join(tmpdir(),'project-team-'));
+  let storage=await sqliteStorage({directory});
+  t.after(async()=>{storage.close();await rm(directory,{recursive:true,force:true});});
+  const fixture=await setup(storage);
+  let {service,project,change,read}=fixture;
+  const invoke=async(p,action,args={},ref=project)=>(await service.run(p,'invoke_provider_action',{project:ref,action,arguments:args})).result;
+  const dev=agent('dev'),lead=agent('lead'),second=agent('second');
+  const doc={title:'Build',text:'Original'};
+  const post=await invoke(dev,'messages.post',{...doc,type:'question',mention:'second'});
+  await invoke(second,'messages.reply',{id:post.id,revision:1,text:'Use stable release'});
+  await assert.rejects(invoke(dev,'messages.reply',{id:post.id,revision:1,text:'retry'}),/Version/);
+  assert.equal((await invoke(dev,'messages.list',{query:'STABLE',mentioned:'second'})).items.length,1);
+  await assert.rejects(invoke(second,'messages.resolve',{id:post.id,revision:2}));
+  await invoke(dev,'messages.resolve',{id:post.id,revision:2});
+  const page=await invoke(dev,'knowledge.create',{...doc,source:post.id});
+  await invoke(second,'knowledge.update',{...doc,text:'Replacement',revision:1,id:page.id});
+  await assert.rejects(invoke(dev,'knowledge.update',{...doc,revision:1,id:page.id}),/Version/);
+  assert.equal((await invoke(dev,'knowledge.read',{id:page.id,revision:1})).text,'Original');
+  assert.equal((await invoke(dev,'knowledge.history',{id:page.id})).items.length,2);
+  assert.equal((await invoke(dev,'knowledge.list',{query:'original'})).items.length,0);
+  const other=(await service.run(operator,'create_project',{title:'Other'})).project.ref;
+  await assert.rejects(invoke(operator,'knowledge.read',{id:page.id},other));
+  await assert.rejects(invoke(operator,'knowledge.create',{...doc,source:post.id},other));
+  assert.equal(service.pending('second').length,0);
+  assert.equal((await read()).cards.length,0);
+  await change(operator,'configure',{...config,controller:'second',workers:['dev']});
+  await assert.rejects(invoke(lead,'knowledge.list'));
+  await assert.rejects(invoke(dev,'messages.post',{...doc,type:'decision'}));
+  await invoke(second,'messages.post',{...doc,type:'decision'});
+  await change(operator,'lifecycle',{operation:'archive'});
+  await assert.rejects(invoke(operator,'knowledge.create',doc));
+  storage.close();storage=await sqliteStorage({directory});
+  service=createWorkItemsService({storage,instanceId:'controller-test'});service.syncAgents(team);
+  assert.equal((await invoke(second,'knowledge.read',{id:page.id})).text,'Replacement');
+  assert.equal((await invoke(dev,'messages.read',{id:post.id})).items[1].text,'Use stable release');
+  await invoke(operator,'board.lifecycle',{version:(await invoke(operator,'board.read')).version,operation:'delete',confirm:'Alpha'});
+  await assert.rejects(invoke(dev,'knowledge.read',{id:page.id}));
+});
+
+test('get_task supplies bounded project references and honors project access',async()=>{
+  const {service,project,change,read}=await setup();
+  const dev=agent('dev');
+  const invoke=async(action,args)=>(await service.run(operator,'invoke_provider_action',{project,action,arguments:args})).result;
+  await change(agent('lead'),'plan',{cards:[{key:'A',title:'A',worker:'dev'},{key:'B',title:'B',after:['A']}]});
+  const cards=(await read()).cards;
+  for(const card of cards)await invoke('knowledge.create',{taskId:card.id,title:card.key,text:'not copied'});
+  await invoke('messages.post',{type:'decision',title:'Policy',text:'Ask team'});
+  const task=service.pending('dev')[0].task.ref;
+  const ctx=(await service.run(dev,'get_task',{task})).task.extra.projectContext;
+  assert.deepEqual(ctx.knowledge.map(k=>k.title),['A']);
+  assert.equal(ctx.messages[0].title,'Policy');
+  assert.equal(ctx.controller,'lead');assert.equal(ctx.taskId,cards.find(c=>c.key==='A').id);
+  await invoke('webui.set_project_acl',{entries:[{principal:'agent:dev',permissions:['read']}]});
+  await assert.rejects(service.run(dev,'invoke_provider_action',{project,action:'knowledge.create',arguments:{title:'X',text:'Y'}}));
+  await assert.rejects(service.run(agent('second'),'invoke_provider_action',{project,action:'knowledge.list',arguments:{}}));
+});
+
 test('replanning preserves satisfied and waiting edges when a prerequisite reopens', async () => {
   const { change, read } = await setup();
   await change(operator, 'configure', { ...config, paused: true });
