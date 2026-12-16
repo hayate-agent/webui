@@ -721,6 +721,8 @@ export async function mountWorkspace({ request, notice, markdown, updates, reque
   outboxStatus.hidden = true; outboxStatus.setAttribute('role', 'status');
   chatColumn.append(chatArea, resumeBar.element, outboxStatus, composerHost); split.append(stage.element, chatColumn, workPanel.element, dock.element);
   // The symbols at the right edge: what can be switched on or off for THIS chat. Nothing to switch = no dock, and a switched-off panel takes no room.
+  let decisionCount=0;
+  const setDecisionCount=count=>{if(count!==decisionCount){decisionCount=count;syncDock();}};
   syncDock = () => {
     const shown = stage.state, work = workPanel.state, items = [];
     // A dashboard, the chat (>= 340 px) and the Agents panel do not fit side by side below ~1300 px: there the panel starts folded (once per chat; its symbol stays).
@@ -740,7 +742,7 @@ export async function mountWorkspace({ request, notice, markdown, updates, reque
       if (work.finished) items.push({ id: 'runs', icon: 'runs', label: `Finished runs (${work.finished})`, onClick: () => workPanel.showFinished() });
     }
     // Due-task settings of the Work Items plugin: always in the dock, so the form is one click away (the dialog itself reports a missing or outdated plugin).
-    items.push({ id: 'project-board', icon: 'kanban', label: 'Projektsteuerung / Kanban', onClick: () => import('/project-board.js').then(({openProjectBoard}) => openProjectBoard({ request, loadAssignments, peer: peerRequest, openChat: async (agentId,{title,key,project,goal}) => {
+    items.push({ id: 'project-board', icon: 'kanban', label: 'Projektsteuerung / Kanban' + (decisionCount ? ' · Offene Entscheidungen: '+decisionCount : ''), count:decisionCount, onClick: () => import('/project-board.js').then(({openProjectBoard}) => openProjectBoard({ request, loadAssignments, setDecisionCount, peer: peerRequest, openChat: async (agentId,{title,key,project,goal}) => {
       const stream = await startupRequest(agentId,{ action:'create',projectId:null,title:`Projekt · ${title}`,idempotencyKey:key });
       return stream.id;
     } })).catch(e => notice(e.message)) });
@@ -856,7 +858,7 @@ export async function mountWorkspace({ request, notice, markdown, updates, reque
   }
   // Central Work Items of this WebUI (work-items-central.js): connect agents and push assignments, once a minute.
   let workItemsTimer, workItemsAvailable = true;
-  const shownProjectAlerts = new Map();
+
   const workItemsChat = async (agentId, { title, text, key }) => {
     const stream = await startupRequest(agentId, { action: 'create', projectId: null, title, idempotencyKey: await stableUuid(key, 'chat') });
     const messageId=await stableUuid(key,'message');
@@ -871,14 +873,7 @@ export async function mountWorkspace({ request, notice, markdown, updates, reque
         const result = await syncCentralWorkItems({ request, openChat: workItemsChat, featuresOf,
           connect: (agentId, input) => peerRequest(agentId, 'messages', input) });
         if (!result.available) { workItemsAvailable = false; return; }
-        if (!document.hidden && !transient.text) {
-          const alert = result.alerts?.find(a => Date.now() - (shownProjectAlerts.get(a.id) ?? 0) > 1800000);
-          if (alert) {
-            notice('Projektsteuerung · ' + alert.title + ': ' + alert.reason);
-            if ((await request('/api/work-items/v1/alerts/displayed',{task:alert.task,id:alert.id})).ok)
-              shownProjectAlerts.set(alert.id, Date.now());
-          }
-        }
+        setDecisionCount(result.decisionCount ?? 0);
         await loadAssignments();
       } catch { /* the next run retries */ }
       scheduleWorkItemsSync();

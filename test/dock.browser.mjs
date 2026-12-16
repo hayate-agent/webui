@@ -183,5 +183,10 @@ try {
   const widePinned = await page.evaluate(() => { const element = document.querySelector('.pinned-message'); element.hidden = false; const display = getComputedStyle(element).display; element.hidden = true; return display; });
   assert.notEqual(widePinned, 'none', 'wide: the pinned message stays');
   assert.deepEqual(errors, []);
+  await page.route('**/api/work-items/v1/status',route=>route.fulfill({json:{machineSync:true,connection:'test',alerts:[{id:'legacy',title:'Private',reason:'Legacy diagnostics'}],decisions:[{id:'ask',question:'Test decision'}]}}));
+  await page.reload();
+  await open('Chat drei');
+  await page.locator('[data-dock="project-board"] .panel-dock-dot').filter({hasText:'1'}).waitFor({timeout:15000});
+  assert.equal(await page.getByText(/Legacy diagnostics|Test decision/).count(),0);
   console.log('Dock: symbols only, no room for what is off, per chat, finished runs and orders reachable, left list folds.');
 } catch (error) { console.error(error); process.exitCode = 1; } finally { await browser.close(); backend.closeAllConnections?.(); backend.close(); process.exit(process.exitCode ?? 0); }

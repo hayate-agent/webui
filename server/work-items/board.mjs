@@ -48,8 +48,8 @@ export const boardActions = [
     s.obj({ version, id, sha: {type:'string',pattern:'^[a-f0-9]{40,64}$'}, verdict: {type:'string',enum:['approved','changes','blocked']}, reason:{type:'string',enum:['role_conflict','identity_mismatch','superseded','unavailable']}, receipts, note: s.str }, ['version','id','sha','verdict','note'])),
   action('board.capacity', 'Operator: set implementation and peer review slots per worker across this WebUI. Additional concurrent implementations require distinct workspace IDs.',
     s.obj({version, agent:id, ...reviewFields, implementation:slots, review:slots}, ['version','agent','implementation','review'])),
-  action('board.decision','Resolve a terminal signal by exact assignment and event. Controller: escalate with concrete operator decision. Assigned worker: attest an active child with evidence. Operator: park only after checking no active children or writers.',
-    s.obj({version,id,assignment:id,event:{type:'integer',minimum:1},outcome:{type:'string',enum:['escalate','active_child','park']},note:s.str},['version','id','assignment','event','outcome','note'])),
+  action('board.decision','Resolve a terminal signal by exact assignment and event. Controller: internal checks use follow_up then investigate. Only permission, approval or product decisions use escalate with category and concise question. Operator: answer by alert ID. Assigned worker: attest an active child with evidence. Operator: park only after checking no active children or writers.',
+    s.obj({version,id,assignment:id,event:{type:'integer',minimum:1},outcome:{type:'string',enum:['investigate','escalate','answer','active_child','park']},category:{type:'string',enum:['permission','approval','product']},question:short,alertId:id,note:s.str},['version','id','assignment','event','outcome','note'])),
   action('board.follow_up', 'Controller: set accountable owner, next evidence and one inspection deadline in minutes on open work. Not a restart.',
     s.obj({version,id,owner:short,note:s.str,minutes:{type:'integer',minimum:1,maximum:10080}}, ['version','id','owner','note','minutes'])),
   action('board.contract', 'Controller/operator: publish verified interface evidence for one prerequisite. Releases interface-dependent preparation, not acceptance.',
@@ -144,7 +144,7 @@ export function projectBoard({ get, put, tx, listTasks, permissions, stamp, anno
       };
     if (t.board.peer?.pending) return {extra:{board:{...t.board, goal:cfg.goal, version:cfg.version,
       role:'reviewer', evidence:t.evidence, instructions:'Review all peer.heads independently. Confirm authenticated account against peer.account before effects. For formal approval provide receipts [{url,sha,login,reviewId}] in order. If unsuitable report blocked with reason role_conflict or identity_mismatch. Report board.review_result with evidence, verdict and requested SHA. If superseded, report blocked. Never implement, merge or accept this card.'}}};
-    if (t.board.reminder) return {extra:{board:{...t.board,goal:cfg.goal,version:cfg.version,instructions:'Read board.read scheduling, waits and the listed cards. Use board.plan to split independent work into stable keys when capacity is idle. Publish verified interface evidence with board.contract. Never weaken a prerequisite. For unresolved terminal events obtain a transition or use board.decision with assignment, event, outcome escalate and a concrete operator question. Never assume a settled stream stopped its children. board.follow_up schedules checks only. Escalate unresolved authority gaps to the operator. Never duplicate implementation or review. Record the outcome with internal.add_comment, then complete_task on this reminder.'}}};
+    if (t.board.reminder) return {extra:{board:{...t.board,goal:cfg.goal,version:cfg.version,instructions:'Read board.read scheduling, waits and the listed cards. Use board.plan to split independent work into stable keys when capacity is idle. Publish verified interface evidence with board.contract. Never weaken a prerequisite. For internal status, evidence, child or capacity checks use board.follow_up then board.decision investigate. Only external permission, approval or product decisions warrant escalate with category and concise German question. Never assume a settled stream stopped its children. board.follow_up schedules checks only. Escalate unresolved authority gaps to the operator. Never duplicate implementation or review. Record the outcome with internal.add_comment, then complete_task on this reminder.'}}};
     if (t.board.planning)
       return {
         extra: {
@@ -544,13 +544,40 @@ export function projectBoard({ get, put, tx, listTasks, permissions, stamp, anno
         if (input.outcome==='active_child') {
           if (human || t.nativeStatus!=='in_progress' || !t.assignees.includes(actor) || principal.id===cfg.controller) denied();
         } else if (!human && (principal.id!==cfg.controller || !perms.has('assign'))) denied();
-        if (t.board.terminal.decision?.outcome===input.outcome) return {version:cfg.version};
+        const pending=t.board.alert?.question;
+        if (input.outcome==='answer') {
+          if (!human || !pending || t.board.alert.id!==input.alertId) denied();
+        } else if (pending && input.outcome==='active_child') {
+          // An outstanding question must never prevent the worker from fencing
+          // its checkout. Preserve the question, receipt and decision identity.
+          if (t.board.terminal.childHold) return {version:cfg.version};
+          const terminal={...t.board.terminal,childHold:true,childEvidence:decision};
+          put('task',t.id,{...t,board:{...t.board,terminal},comments:[...t.comments,
+            {id:randomUUID(),author:actor,createdAt:decision.at,text:'active_child: '+decision.note}]});
+          save(project,cfg);
+          return {version:config(project).version};
+        } else if (pending) {
+          if (input.outcome==='escalate') return {version:cfg.version};
+          invalid('Operator decision pending');
+        }
+        if (input.outcome==='investigate' && (!t.board.followUp || t.board.followUp.at<=Date.parse(stamp()) ||
+            !t.board.followUp.owner?.trim() || t.board.followUp.evidence===decision.note))
+          invalid('Schedule a future accountable follow-up and record distinct findings first');
+        if (input.outcome==='escalate' && (!input.category || !input.question?.trim() ||
+            input.question.trim()===decision.note || /[\r\n]/.test(input.question)))
+          invalid('Provide category and short question for a genuine operator decision; use investigate for internal checks');
         const board={...t.board,terminal:{...t.board.terminal,decision,childHold:input.outcome==='active_child' || !!t.board.terminal.childHold}};
         if (input.outcome==='escalate') {
           board.needsOperator=true;
-          board.alert={id:randomUUID(),at:decision.at,reason:decision.note};
+          board.alert={id:randomUUID(),at:decision.at,reason:decision.note,category:input.category,question:input.question.trim()};
+        } else {
+          delete board.needsOperator;
+          delete board.alert;
+          if (input.outcome==='answer') {
+            board.followUp={automatic:true,at:Date.parse(decision.at),owner:cfg.controller,evidence:'Operatorantwort im Verlauf prüfen. Kein automatischer Neustart.'};
+          }
         }
-        put('task',t.id,{...t,board,comments:[...t.comments,{id:randomUUID(),author:actor,createdAt:decision.at,text:input.outcome+': '+decision.note}]});
+        put('task',t.id,{...t,board,comments:[...t.comments,{id:randomUUID(),author:actor,createdAt:decision.at,text:input.outcome+': '+(board.alert?.question ? board.alert.question+' — ' : input.outcome==='answer' ? pending+' — ' : '')+decision.note}]});
         save(project,cfg);
         return {version:config(project).version};
       }
@@ -928,7 +955,7 @@ export function projectBoard({ get, put, tx, listTasks, permissions, stamp, anno
       const id=reminder?.id??randomUUID();
       const claims=due.map(({task,next})=>({id:task.id,revision:next.revision}));
       const keys=due.map(({task:t,next})=>t.id+' ('+t.nativeStatus+', '+next.state+', Prüfung '+next.count+')').join(', ');
-      const description=`Projektprüfung: ${keys}. Freie Projektplätze: ${plan.free}. Prüfe scheduling, waitingReason und waits in board.read. Plane unabhängige Arbeit bei freier Kapazität, ohne Abhängigkeiten abzuschwächen. Bei terminal ohne Übergang: Auftrag und Kinder prüfen. Keine automatische Freigabe. Falls keine Übergabe sichtbar ist, board.decision mit id, assignment, terminal.event als event, outcome escalate und konkreter Operatorfrage. board.follow_up ist keine Zustellung. Lies die aktuellen Kommentare. Prüfe bestehende Aufträge und Ergebnisse, kläre offene Reviews und koordiniere die zuständigen Agenten. Für Peer-Reviews board.request_review nutzen, für Korrekturen board.move nach ready mit Feedback. Keine Doppelstarts, keine Review-Kaskade. Keine gestoppten Aufträge neu starten. Bei fehlender Freigabe an Operator eskalieren. Bei unverändertem externem Hindernis genau eine konkrete Blockade dokumentieren. Ergebnis als internal.add_comment, dann complete_task für diese Erinnerung.`;
+      const description=`Projektprüfung: ${keys}. Freie Projektplätze: ${plan.free}. Prüfe scheduling, waitingReason und waits in board.read. Plane unabhängige Arbeit bei freier Kapazität, ohne Abhängigkeiten abzuschwächen. Bei terminal ohne Übergang: Auftrag und Kinder prüfen. Keine automatische Freigabe. Laufstatus, Nachweise, Kinder und Kapazität intern klären: board.follow_up und board.decision investigate. Nur für echte Rechte-, Freigabe- oder Fachentscheidungen escalate mit category permission/approval/product und kurzer deutscher Frage in question. board.follow_up ist keine Zustellung. Lies die aktuellen Kommentare. Prüfe bestehende Aufträge und Ergebnisse, kläre offene Reviews und koordiniere die zuständigen Agenten. Für Peer-Reviews board.request_review nutzen, für Korrekturen board.move nach ready mit Feedback. Keine Doppelstarts, keine Review-Kaskade. Keine gestoppten Aufträge neu starten. Bei fehlender Freigabe an Operator eskalieren. Bei unverändertem externem Hindernis genau eine konkrete Blockade dokumentieren. Ergebnis als internal.add_comment, dann complete_task für diese Erinnerung.`;
       store({id,project,title:'Projektprüfung · '+get('project',project).title.slice(0,100),description,author:'system',createdAt:reminder?.createdAt??stamp(),comments:reminder?.comments.slice(-8)??[],board:{key:id,planning:true,reminder:true,claims,reviewStart:reminder ? Math.min(8,reminder.comments.length) : 0,after:[]},nativeStatus:'in_progress',assignees:[owner]},reminder,'system',`Statusprüfung für ${due.length} Aufgaben`);
       const seen=Object.fromEntries(rows.filter(t=>prior.seen[t.id]).map(t=>[t.id,prior.seen[t.id]]));
       for(const {task,next} of due) {
@@ -976,10 +1003,16 @@ export function projectBoard({ get, put, tx, listTasks, permissions, stamp, anno
       return true;
     });
   }
+  // A personal decision is a view of the existing card, not another worker
+  // assignment. Legacy diagnostics never become operator tasks by inference.
+  function decisions() {
+    return listTasks().filter(t=>t.board?.needsOperator && t.board.alert?.question && !t.completed && !config(t.project).archived)
+      .map(t=>({id:t.board.alert.id,task:t.id,title:t.title,project:t.project,question:t.board.alert.question,at:t.board.alert.at}));
+  }
   function alerts() {
     return listTasks().filter(t=>t.board?.needsOperator && !t.completed && !config(t.project).archived)
       .map(t=>({id:t.board.alert?.id ?? t.board.assignment,task:t.id,title:t.title,project:t.project,
         reason:t.board.alert?.reason ?? 'Projektprüfung überfällig',at:t.board.alert?.at ?? t.updatedAt}));
   }
-  return { run, move, context, reconcile, config, recordEvidence, handoffs, settled, supervise, inspections, alerts, alertDisplayed };
+  return { run, move, context, reconcile, config, recordEvidence, handoffs, settled, supervise, inspections, alerts, alertDisplayed, decisions };
 }

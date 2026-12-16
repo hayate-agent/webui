@@ -31,7 +31,7 @@ function pick(label, choices, value) {
   return n;
 }
 
-export function openProjectBoard({ request, openChat, peer, loadAssignments=async()=>[] }) {
+export function openProjectBoard({ request, openChat, peer, setDecisionCount=()=>{}, loadAssignments=async()=>[] }) {
   const dialog = el('dialog', undefined, 'project-board');
   dialog.setAttribute('aria-label', 'Projektsteuerung');
   const toolbar = el('div', undefined, 'pb-bar'),
@@ -86,6 +86,8 @@ export function openProjectBoard({ request, openChat, peer, loadAssignments=asyn
   };
   async function load() {
     status = await request('/api/work-items/v1/status');
+    const decisions=status.decisions??[];
+    setDecisionCount(decisions.length);
     assignments=await loadAssignments().catch(()=>[]);
     projects = (await op('list_projects', {})).projects;
     if (!projects.some((p) => p.ref === selected)) selected = projects[0]?.ref;
@@ -105,6 +107,18 @@ export function openProjectBoard({ request, openChat, peer, loadAssignments=asyn
       el('strong', 'Projekte'),
       picker,
       button('Aktualisieren', load),
+      ...(decisions.length ? [button('Meine Entscheidungen · '+decisions.length,()=>{
+        const entries=decisions.map(d=>{
+          const ref='project.'+status.connection+'.'+btoa(d.project).replaceAll('=','').replaceAll('+','-').replaceAll('/','_');
+          const item=el('div',undefined,'pb-entry');
+          item.append(el('strong',(projects.find(p=>p.ref===ref)?.title??'Projekt')+' · '+d.title),el('p',d.question),button('Aufgabe öffnen',async()=>{
+            chat.close();selected=ref;filter='';owner='';opened=d.task;
+            await load();
+          }));
+          return item;
+        });
+        show('Meine Entscheidungen',...entries);
+      })] : []),
       section(
         'Neues Projekt',
         newProject,
@@ -354,6 +368,24 @@ export function openProjectBoard({ request, openChat, peer, loadAssignments=asyn
         const note = field('Kommentar oder Begründung', '', 'textarea');
         const detail=el('div',undefined,'pb-detail');
         detail.append(el('small',`${label} · ${owners.join(', ')||'Team'}`),el('p',t.description??''));
+        const decision=status.decisions?.find(d=>d.task===t.id && d.id===t.alert?.id);
+        if(decision){
+          box.append(el('small','Deine Entscheidung ist gefragt'));
+          const answer=field('Deine Antwort','','textarea');
+          detail.append(el('strong',decision.question),answer,button('Antwort senden',async()=>{
+            if(!answer.value.trim())throw Error('Bitte gib eine Antwort ein.');
+            await invoke('decision',{version:board.version,id:t.id,assignment:t.assignment,event:t.terminal.event,
+              outcome:'answer',alertId:decision.id,note:answer.value.trim()});
+            await load();
+          }));
+        }else if(t.needsOperator || t.terminal?.decision?.outcome==='investigate'){
+          box.append(el('small','Klärung durch die Projektleitung'));
+        }
+        if(t.alert?.reason || t.terminal?.decision?.outcome==='investigate'){
+          const info=el('details');
+          info.append(el('summary','Technische Details'),el('p',t.alert?.reason??t.terminal.decision.note));
+          detail.append(info);
+        }
         const history=el('div',undefined,'pb-history');
         for (const c of [...t.comments].reverse()) {
           const entry=el('div',undefined,'pb-entry');
@@ -362,7 +394,9 @@ export function openProjectBoard({ request, openChat, peer, loadAssignments=asyn
           entry.append(el('strong',author),el('time',new Date(c.createdAt).toLocaleString('de-DE',{dateStyle:'short',timeStyle:'short'})));
           if(transition)entry.append(el('small',`${lanes[transition[1]]??transition[1]} → ${lanes[transition[2]]??transition[2]}`));
           const text=c.text.slice(transition?.[0].length??0);
-          if(text.length>420){const more=el('details');more.append(el('summary',text.slice(0,155)+' …'),el('p',text));entry.append(more);}else if(text)entry.append(el('p',text));
+          if(/^(escalate|investigate|Follow-up)[: ]/.test(text)){
+            const more=el('details');more.append(el('summary','Projektprüfung'),el('p',text));entry.append(more);
+          }else if(text.length>420){const more=el('details');more.append(el('summary',text.slice(0,155)+' …'),el('p',text));entry.append(more);}else if(text)entry.append(el('p',text));
           history.append(entry);
         }
         if(t.sessions?.length){
@@ -419,8 +453,12 @@ export function openProjectBoard({ request, openChat, peer, loadAssignments=asyn
         if (lane==='blocked' && t.managed && owners.length) detail.append(button('Zuweisung mit Begründung lösen',()=>change('release',{id:t.id,note:note.value.trim()})));
         if(board.archived)for(const n of detail.querySelectorAll('button:not([data-assignment-chat]),textarea,select'))n.remove();
         detail.append(el('h3','Verlauf · Neueste zuerst'),history,el('small',`ID: ${t.id} · ${t.key}`));
-        if(t.comments.length){const latest=t.comments.at(-1);box.append(el('small',`${new Date(latest.createdAt).toLocaleDateString('de-DE')} · ${latest.text.slice(0,88)}`,'pb-latest'));}
-        const inspect=()=>{opened=t.id;show(t.title,detail);};
+        if(t.comments.length && !t.needsOperator && !/^(escalate|investigate|Follow-up)[: ]/.test(t.comments.at(-1).text)){const latest=t.comments.at(-1);box.append(el('small',`${new Date(latest.createdAt).toLocaleDateString('de-DE')} · ${latest.text.slice(0,88)}`,'pb-latest'));}
+        const inspect=()=>{
+          opened=t.id;show(t.title,detail);
+          if(decision && !document.hidden && !t.alert.displayedAt)
+            void request('/api/work-items/v1/alerts/displayed',{task:t.id,id:decision.id}).catch(()=>{});
+        };
         box.append(button(`Details · ${t.comments.length}`,inspect));
         box.onclick=e=>{if(!e.target.closest('button,a'))inspect();};
         if(opened===t.id)inspect();

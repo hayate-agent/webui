@@ -61,7 +61,8 @@ export function createDock() {
         entry.click = item.onClick;
         entry.button.setAttribute('aria-label', item.label); entry.button.title = item.label;
         if (item.pressed === undefined) entry.button.removeAttribute('aria-pressed'); else entry.button.setAttribute('aria-pressed', String(item.pressed === true));
-        entry.dot.hidden = !item.status; if (item.status) entry.dot.dataset.status = item.status; else delete entry.dot.dataset.status;
+        entry.dot.textContent = item.count ? String(item.count) : '';
+        entry.dot.hidden = !item.status && !item.count; if (item.status) entry.dot.dataset.status = item.status; else delete entry.dot.dataset.status;
         // Move a node only when it is not already in place: moving drops keyboard focus.
         if (element.children[position] !== entry.button) element.insertBefore(entry.button, element.children[position] ?? null);
       });
