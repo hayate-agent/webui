@@ -77,7 +77,7 @@ export const orderActions = (record, canControl) => canControl && typeof record?
 /** A card gets "Stop" when it is the live turn of the chat (the main thread, state `active`) and the agent can stop turns: it stops that ONE turn. */
 export const canStopCard = (record, canStop) => canStop === true && record?.state === 'active' && isMainThread(record) && !(Array.isArray(record.actions) && record.actions.includes('stop'));
 
-export function createWorkPanel({ fetchWork, supported, showDetail, controlOrder, canControlOrders = () => false, confirmOrder = async () => true, canStopTurn = () => false, stopTurn = async () => ({}), layout, onChange, jobs, crons }) {
+export function createWorkPanel({ fetchWork, supported, showDetail, controlOrder, canControlOrders = () => false, confirmOrder = async () => true, canStopTurn = () => false, stopTurn = async () => ({}), layout, onChange, jobs, crons, observePhase }) {
   // NOT an <aside>: mobile.css turns every <aside> into the slide-in navigation drawer.
   const element = el('section', 'work-panel'); element.hidden = true; element.setAttribute('aria-label', 'Agents and work');
   const bar = el('div', 'work-panel-bar'), title = el('span', 'work-panel-title', 'Agents'), count = el('span', 'work-panel-count');
@@ -140,6 +140,16 @@ export function createWorkPanel({ fetchWork, supported, showDetail, controlOrder
     element.dataset.view = tab;
     if (collapsed) return;
     if (stale) { const note = el('div', 'work-panel-stale', staleNotice(seen.since)); note.setAttribute('role', 'status'); body.append(note); }
+    const appendCalls = (list, record, steps) => {
+        for (const task of steps) {
+          const row = el('li', 'work-task'), taskState = stepState(record, task); row.dataset.state = taskState;
+          const taskModel = task.model ? task.model.split('/').at(-1) + (task.reasoning ? ` · ${task.reasoning}` : '') : '';
+          row.title = [task.label, STATE_TEXT[taskState] ?? taskState, taskModel].filter(Boolean).join(' · ');
+          const symbol = statusIcon(taskState); symbol.setAttribute('role', 'img'); symbol.removeAttribute('aria-hidden'); symbol.setAttribute('aria-label', STATE_TEXT[taskState] ?? taskState);
+          row.append(symbol, el('span', 'work-task-label', task.label));
+          list.append(row);
+        }
+    };
     const section = (heading, records, parent = body) => {
       if (!records.length) return;
       if (heading) parent.append(el('div', 'work-panel-heading', heading));
@@ -223,20 +233,20 @@ export function createWorkPanel({ fetchWork, supported, showDetail, controlOrder
         }
         const list = el('ul', 'work-card-tasks');
         const steps = shownSteps(record.tasks), more = record.tasks.length - steps.length + (record.hiddenTasks || 0);
-        for (const task of steps) {
-          const row = el('li', 'work-task'), taskState = stepState(record, task); row.dataset.state = taskState;
-          const taskModel = task.model ? task.model.split('/').at(-1) + (task.reasoning ? ` · ${task.reasoning}` : '') : '';
-          row.title = [task.label, STATE_TEXT[taskState] ?? taskState, taskModel].filter(Boolean).join(' · ');
-          const symbol = statusIcon(taskState); symbol.setAttribute('role', 'img'); symbol.removeAttribute('aria-hidden'); symbol.setAttribute('aria-label', STATE_TEXT[taskState] ?? taskState);
-          row.append(symbol, el('span', 'work-task-label', task.label));
-          list.append(row);
-        }
+        appendCalls(list, record, steps);
         if (more > 0) { const rest = el('li', 'work-task-more'); const open = el('button', 'work-task-more-button', `+${more} more · show all`); open.type = 'button'; rest.append(open); list.append(rest); }
         card.append(list); parent.append(card);
       }
     };
     // One dispatch = one checklist of its sub-tasks (step · role · model), instead of one card per worker run.
+    const attention = new Set(['checking','held','waiting','retry','paused','blocked','unresolved']);
     const checklist = ({ dispatchId, steps, plan }, parent = body) => {
+      const status = steps.find(step => step.record?.dispatchStatus)?.record.dispatchStatus;
+      const labels = new Map([['checking','Report received · checking'], ['held','Assessment stalled · needs clarification'],
+        ['waiting','Waiting for evidence'], ['retry','Recheck pending'], ['paused','Paused'], ['blocked','Blocked'],
+        ['cancelled','Cancelled'], ['verified','Dispatch verified'], ['expired','Deadline expired'], ['stopped','No longer active'], ['unresolved','Dependency unclear']]);
+      const phase = labels.get(status?.phase);
+      const pendingReview = phase && status.phase !== 'verified';
       const card = el('section', 'work-card work-dispatch'); card.dataset.dispatchId = dispatchId;
       // Live or not is decided by the real worker runs only: a planned step that never got a run cannot keep a dispatch "active".
       const running = steps.some(step => !step.planned && ['active', 'queued', 'pending'].includes(step.state));
@@ -246,16 +256,25 @@ export function createWorkPanel({ fetchWork, supported, showDetail, controlOrder
       if (stale) card.dataset.stale = 'true';
       const head = el('div', 'work-card-head'), lines = el('span', 'work-card-lines'), meta = el('span', 'work-card-meta');
       const mode = plan?.mode === 'parallel' ? 'parallel' : plan?.mode === 'sequential' ? 'sequential' : '';
-      meta.append(el('span', 'work-card-model', mode ? `Dispatcher · ${mode}` : 'Dispatcher'), el('span', 'work-card-state', `${done}/${steps.length + earlier} sub-tasks done`));
+      const source = status?.hostRead ? 'Dispatcher · host read' : mode ? 'Dispatcher · ' + mode : 'Dispatcher';
+      const progress = pendingReview ? (stale ? 'Status unknown' : phase) : done + '/' + (steps.length + earlier) + ' sub-tasks done';
+      meta.append(el('span', 'work-card-model', source), el('span', 'work-card-state', progress));
       lines.append(meta, el('span', 'work-card-goal', plan?.title || `Dispatch ${dispatchId.slice(0, 8)}`));
       if (plan?.title) lines.title = `Dispatch ${dispatchId}`;
-      const mark = statusIcon(card.dataset.state); head.append(mark, lines); card.append(head);
+      if (phase && !stale) {
+        const reason = Number.isSafeInteger(status.causeStep) ? 'Waiting on step ' + status.causeStep + ' · ' + phase : '';
+        const next = Number.isSafeInteger(status.nextAt) && status.nextAt > Date.now() ? 'Next check: ' + new Date(status.nextAt).toLocaleString() : '';
+        const info = [reason || (status.phase === 'verified' ? phase : ''), next].filter(Boolean).join(' · ');
+        if (info) lines.append(el('span', 'work-card-goal', info));
+      }
+      if (pendingReview) card.dataset.state = status.phase === 'checking' ? 'active' : 'blocked';
+      const mark = statusIcon(stale ? 'pending' : card.dataset.state); head.append(mark, lines); card.append(head);
       const list = el('ol', 'work-card-tasks work-dispatch-steps'); list.setAttribute('aria-label', 'Dispatcher sub-tasks');
       if (earlier) list.append(el('li', 'work-task-more', `+${earlier} earlier ${earlier === 1 ? 'step' : 'steps'} done`));
       for (const step of steps) {
-        const look = step.state === 'returned' ? 'completed' : step.state === 'active' ? 'running' : step.state === 'queued' ? 'pending' : step.state;
+        const look = stale && step.state === 'active' ? 'pending' : step.state === 'returned' ? (pendingReview ? 'returned' : 'completed') : step.state === 'active' ? 'running' : step.state === 'queued' ? 'pending' : step.state;
         const row = el('li', 'work-task work-dispatch-step'); row.dataset.state = look; row.dataset.role = step.role; row.dataset.workId = step.id;
-        const words = STATE_TEXT[look] ?? look;
+        const words = pendingReview && look === 'returned' ? 'Report received' : STATE_TEXT[look] ?? look;
         const symbol = statusIcon(look); symbol.setAttribute('role', 'img'); symbol.removeAttribute('aria-hidden'); symbol.setAttribute('aria-label', words);
         // "Step 2" (sequential, by plan position) or "Part 2" (parallel member), then what the step does, then role · model.
         const name = `${step.parallel ? 'Part' : 'Step'} ${(Number.isSafeInteger(step.index) ? step.index : step.step) + 1}`;
@@ -266,6 +285,21 @@ export function createWorkPanel({ fetchWork, supported, showDetail, controlOrder
         // A real button: Enter and Space open the step's detail, like the head of every other run.
         const open = el('button', 'work-dispatch-open'); open.type = 'button'; open.title = row.title; open.onclick = () => select(step.record);
         open.append(symbol, label, role); row.append(open); list.append(row);
+        if (step.record.state !== 'active' || !Array.isArray(step.record.tasks) || !step.record.tasks.length) continue;
+        if (stale) {
+          row.append(el('span', 'work-dispatch-role', 'Tool status unknown'));
+          continue;
+        }
+        const tasks = step.record.tasks, liveCalls = tasks.filter(task => task.state === 'running');
+        const recent = tasks.filter(task => ['completed', 'failed'].includes(task.state)).reverse();
+        const shown = [...liveCalls, ...recent].slice(0, 3);
+        if (!shown.length) continue;
+        const calls = el('ul', 'work-card-tasks work-dispatch-tools');
+        calls.setAttribute('aria-label', name + ' tool calls');
+        appendCalls(calls, step.record, shown);
+        const more = tasks.length - shown.length + (step.record.hiddenTasks || 0);
+        if (more > 0) calls.append(el('li', 'work-task-more', '+' + more + ' more' + (liveCalls.length > 3 ? ' · ' + (liveCalls.length - 3) + ' running' : '')));
+        row.append(calls);
       }
       card.append(list); parent.append(card);
     };
@@ -273,7 +307,7 @@ export function createWorkPanel({ fetchWork, supported, showDetail, controlOrder
       const main = live.filter(isMainThread);
       const dispatches = dispatchChecklists(last.filter(record => !record.backgroundJob));
       const grouped = new Set(dispatches.flatMap(group => group.steps.flatMap(step => step.attempts)));
-      const liveDispatches = dispatches.filter(group => group.steps.some(step => live.includes(step.record)));
+      const liveDispatches = dispatches.filter(group => group.steps.some(step => live.includes(step.record) || attention.has(step.record?.dispatchStatus?.phase)));
       // Sections without content are not rendered at all. Every other live run (also one with an unknown source) is listed under the
       // workers, so nothing the header counts can be missing below; a dispatch sub-task is listed in its checklist instead.
       const workers = live.filter(record => !isMainThread(record) && record.source !== 'job-run' && !grouped.has(record));
@@ -334,6 +368,13 @@ export function createWorkPanel({ fetchWork, supported, showDetail, controlOrder
       last = Array.isArray(result?.records) ? result.records.filter(record => !isLegacyChatOrder(record)) : []; okAt = Date.now(); failures = 0;
     } catch { if (mine !== token || key !== current) return; failures++; /* keep the list, but it is marked as out of date once the agent stays silent */ }
     render();
+    if (observePhase && !failures && !document.hidden && !collapsed && tab === 'agents') {
+      const label = body.querySelector('.work-task[data-state="running"] .work-task-label');
+      if (label?.getClientRects().length) {
+        try { Promise.resolve(observePhase({ phase: 'tool-visible', ms: performance.now() })).catch(() => {}); }
+        catch { /* Optional isolated browser measurement only. */ }
+      }
+    }
   };
   const stop = () => { clearTimeout(timer); timer = undefined; clearInterval(ager); ager = undefined; };
   // A timer callback belongs to ONE open chat: if another chat was opened while it awaited a slow poll, it ends without starting another round.

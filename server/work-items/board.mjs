@@ -850,8 +850,11 @@ export function projectBoard({ get, put, tx, listTasks, permissions, stamp, anno
         if (changed) {
           if (next.board.acceptedSha) next.board.acceptedSha=null;
           if (next.board.peer?.verifiedBy) next.board.peer={...next.board.peer,verifiedBy:null};
-          delete next.board.needsOperator;
-          delete next.board.alert;
+          // CI changes are not an answer to a controller's operator question.
+          if (next.board.terminal?.decision?.outcome!=='escalate') {
+            delete next.board.needsOperator;
+            delete next.board.alert;
+          }
         }
       }
       put('task', id, next);

@@ -328,6 +328,9 @@ test('immediate terminal decision survives SQLite restart, deadline alone cannot
   await assert.rejects(decide(agent('lead'),'park'));
   await decide(agent('lead'),'escalate');
   const [alert]=restored.alerts();
+  await invoke(agent('lead'),'evidence',{id:a.id,url:'https://forge.example/dev/repo/pulls/4',sha:'1'.repeat(40),state:'open',ci:'success',review:'missing',comments:0});
+  await decide(agent('lead'),'escalate');
+  assert.deepEqual(restored.alerts(),[alert]);
   assert.equal(restored.alertDisplayed(a.id,'wrong'),false);
   assert.equal(restored.alertDisplayed(a.id,alert.id),true);
   assert.ok((await invoke(operator,'read')).cards.find(t=>t.id===a.id).alert.displayedAt);
