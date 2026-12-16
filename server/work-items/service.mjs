@@ -86,7 +86,9 @@ export function createWorkItemsService({ storage, instanceId, label = 'WebUI', n
       if (mode !== 'comment') fail('forbidden','Managed tasks use board.move and internal.add_comment');
       require(principal, projectOf(t), 'read');
     }
-    const next = { ...t, ...fn(t), updatedAt: stamp() }; put('task', id, next); announce(next, t.assignees);
+    const next = { ...t, ...fn(t), updatedAt: stamp() };
+    if (t.board) next.board = {...t.board, progressAt:t.board.progressAt ?? t.updatedAt};
+    put('task', id, next); announce(next, t.assignees);
     if (!t.board && !t.completed && next.completed) board.reconcile(projectOf(next), board.config(projectOf(next)));
     return visible(next);
   });
@@ -340,7 +342,7 @@ export function createWorkItemsService({ storage, instanceId, label = 'WebUI', n
       if (!p.archived && get('board',p.id)?.controller) board.supervise(p.id, now(), observations);
     }
   };
-  return { connection, scope, label, assignmentIndex, supervise, inspections, handoffs:board.handoffs, settled:board.settled, recordEvidence: board.recordEvidence, run, tool, adapter, permissions, getAcl, setAcl, syncAgents, issueGrant, finishEnrollmentGrant, authenticate, prune, pending, ack,
+  return { connection, scope, label, assignmentIndex, alerts:board.alerts, supervise, inspections, handoffs:board.handoffs, settled:board.settled, recordEvidence: board.recordEvidence, run, tool, adapter, permissions, getAcl, setAcl, syncAgents, issueGrant, finishEnrollmentGrant, authenticate, prune, pending, ack,
     agent: id => get('agent', id), agents: () => storage.list(scope, 'agent'), record: (kind, id, data) => data === undefined ? get(kind, id) : put(kind, id, data) };
 }
 export { ops, problem, WorkError };

@@ -127,7 +127,7 @@ export function createWorkItemsHttp({ service, addon, operator, origin, connectA
         catch { throw status(400,'Invalid automation configuration'); }
       }
       if (route === '/assignment-index' && req.method === 'GET') return json(res,200,{entries:service.assignmentIndex()});
-      if (route === '/status' && req.method === 'GET') return json(res, 200, { connection: service.connection, label: service.label, storage: service.storageBackend, ...(addon ? {projectAddon:1} : {}), ...(machineSync ? { machineSync: true } : {}),
+      if (route === '/status' && req.method === 'GET') return json(res, 200, { connection: service.connection, label: service.label, storage: service.storageBackend, alerts:service.alerts(), ...(addon ? {projectAddon:1} : {}), ...(machineSync ? { machineSync: true } : {}),
         mcpUrl, agents: service.agents().filter(a => a.connected).map(({ id, name, agentType, features, grantExpiresAt, installRequestedAt }) => ({ id, name, agentType,
           connected: Number(grantExpiresAt) > now(), push: features.includes(CENTRAL_FEATURE), installRequestedAt: installRequestedAt ?? null })) });
       const op = /^\/ops\/([a-z_]{1,40})$/.exec(route);

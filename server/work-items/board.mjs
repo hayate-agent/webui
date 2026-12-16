@@ -1,6 +1,7 @@
 // One scoped, synchronous transaction per change, including the assignment outbox.
+import { delivery, heads, receipts, reviewFields, requiresVerification, sameHeads, validateHeads, verified } from './review-policy.mjs';
 import { schedule, gates } from './scheduler.mjs';
-import { currentSession, staleCards, nextInspection } from './watchdog.mjs';
+import { currentSession, staleCards, nextInspection, progressAt, revision, inspectionClaims } from './watchdog.mjs';
 import { randomUUID } from 'node:crypto';
 import { action, fail, schema as s } from './contract.mjs';
 
@@ -37,12 +38,16 @@ export const boardActions = [
       ['id', 'url', 'sha', 'state', 'ci', 'review', 'comments'],
     ),
   ),
+  action('board.delivery','Operator: bind the complete ordered PR head set, primary first. Requires formal technical review.',
+    s.obj({version,id,heads},['version','id','heads'])),
+  action('board.verify_review','Operator: attest official independent approvals, account, CI and exact current heads after external verification.',
+    s.obj({version,id,receipts,note:s.str},['version','id','receipts','note'])),
   action('board.request_review', 'Controller: assign independent review of the current bound PR head to a project worker.',
     s.obj({ version, id, reviewer: id, note: s.str }, ['version','id','reviewer','note'])),
   action('board.review_result', 'Assigned reviewer: report verdict and evidence for the requested SHA; return to controller.',
-    s.obj({ version, id, sha: {type:'string',pattern:'^[a-f0-9]{40,64}$'}, verdict: {type:'string',enum:['approved','changes','blocked']}, note: s.str }, ['version','id','sha','verdict','note'])),
+    s.obj({ version, id, sha: {type:'string',pattern:'^[a-f0-9]{40,64}$'}, verdict: {type:'string',enum:['approved','changes','blocked']}, reason:{type:'string',enum:['role_conflict','identity_mismatch','superseded','unavailable']}, receipts, note: s.str }, ['version','id','sha','verdict','note'])),
   action('board.capacity', 'Operator: set implementation and peer review slots per worker across this WebUI. Additional concurrent implementations require distinct workspace IDs.',
-    s.obj({version, agent:id, implementation:slots, review:slots}, ['version','agent','implementation','review'])),
+    s.obj({version, agent:id, ...reviewFields, implementation:slots, review:slots}, ['version','agent','implementation','review'])),
   action('board.follow_up', 'Controller: set accountable owner, next evidence and one inspection deadline in minutes on open work. Not a restart.',
     s.obj({version,id,owner:short,note:s.str,minutes:{type:'integer',minimum:1,maximum:10080}}, ['version','id','owner','note','minutes'])),
   action('board.contract', 'Controller/operator: publish verified interface evidence for one prerequisite. Releases interface-dependent preparation, not acceptance.',
@@ -136,7 +141,7 @@ export function projectBoard({ get, put, tx, listTasks, permissions, stamp, anno
         },
       };
     if (t.board.peer?.pending) return {extra:{board:{...t.board, goal:cfg.goal, version:cfg.version,
-      role:'reviewer', evidence:t.evidence, instructions:'Review peer.url at peer.sha independently. Report board.review_result with evidence, verdict and requested SHA. If superseded, report blocked. Never implement, merge or accept this card.'}}};
+      role:'reviewer', evidence:t.evidence, instructions:'Review all peer.heads independently. Confirm authenticated account against peer.account before effects. For formal approval provide receipts [{url,sha,login,reviewId}] in order. If unsuitable report blocked with reason role_conflict or identity_mismatch. Report board.review_result with evidence, verdict and requested SHA. If superseded, report blocked. Never implement, merge or accept this card.'}}};
     if (t.board.reminder) return {extra:{board:{...t.board,goal:cfg.goal,version:cfg.version,instructions:'Read board.read scheduling, waits and the listed cards. Use board.plan to split independent work into stable keys when capacity is idle. Publish verified interface evidence with board.contract. Never weaken a prerequisite. Use board.follow_up with owner, minutes and required evidence for each remaining blocker. Escalate unresolved authority gaps to the operator. Never duplicate implementation or review. Record the outcome with internal.add_comment, then complete_task on this reminder.'}}};
     if (t.board.planning)
       return {
@@ -179,7 +184,10 @@ export function projectBoard({ get, put, tx, listTasks, permissions, stamp, anno
         ? [...t.comments, { id: randomUUID(), text: note, author: actor, createdAt: at }]
         : t.comments,
     };
+    next.board.progressAt = at;
     delete next.board.followUp;
+    delete next.board.needsOperator;
+    delete next.board.alert;
     put('task', t.id, next);
     announce(next, old?.assignees);
     return next;
@@ -233,6 +241,8 @@ export function projectBoard({ get, put, tx, listTasks, permissions, stamp, anno
     const worker = t.nativeStatus === 'in_progress' && t.assignees.includes(actor);
     if (!human && !lead && !(worker && ['review', 'blocked'].includes(lane))) denied();
     if (!human && t.board.peer?.pending) invalid('Await board.review_result before changing the card');
+    if (lane==='done' && requiresVerification(t) && (!verified(t,capacity) || t.evidence?.ci!=='success' || t.evidence.review!=='approved' || t.evidence.state!=='open'))
+      invalid('Operator verification of all current review heads required');
     if (!human && lane === 'done' && t.board.peer &&
         (t.board.peer.verdict !== 'approved' || t.board.peer.sha !== t.evidence?.sha || t.board.peer.url !== t.evidence?.url || t.evidence.state !== 'open' || t.evidence.review === 'changes'))
       invalid('An independent approval for the current PR head is required');
@@ -256,7 +266,8 @@ export function projectBoard({ get, put, tx, listTasks, permissions, stamp, anno
     // Planning requests are assigned to the controller itself and retain their close/reject flow.
     if (!human && lead && !worker && t.nativeStatus === 'in_progress' && !t.board.planning)
       invalid('Active work must be submitted or blocked by its worker');
-    if (!human && lane === 'review' && !worker) denied();
+    const resubmit = t.nativeStatus==='blocked' && (human || (lead && t.assignees.includes(actor))) && note?.trim() && !t.board.planning && !!t.board.implementer;
+    if (!human && lane === 'review' && !worker && !resubmit) denied();
     if (lane === 'blocked' && !note?.trim()) invalid('Describe the blocker');
     if (!human && !lead && lane === 'blocked' && !worker) denied();
     if (
@@ -279,7 +290,7 @@ export function projectBoard({ get, put, tx, listTasks, permissions, stamp, anno
       denied();
     if (!human && ['done', 'rejected'].includes(t.nativeStatus)) denied();
     if (lane === 'in_progress') invalid('Move to ready to dispatch');
-    if (lane === 'review' && t.nativeStatus !== 'in_progress') invalid('Only active work can be submitted');
+    if (lane === 'review' && t.nativeStatus !== 'in_progress' && !resubmit) invalid('Only active work can be submitted');
     if (
       lane === 'review' &&
       !human &&
@@ -298,10 +309,15 @@ export function projectBoard({ get, put, tx, listTasks, permissions, stamp, anno
     if (prepared) board.awaitingIntegration = true;
     if (['rejected','backlog','ready'].includes(lane) || t.completed) delete board.contract;
     delete board.needsOperator;
+    if (lane!=='done' && board.peer) {
+      board.peer={...board.peer};
+      delete board.peer.verifiedBy;
+      delete board.peer.verifiedAt;
+    }
     if (human && board.peer?.pending) delete board.peer;
     if (lane === 'ready' && t.nativeStatus === 'review' && t.board.implementer) {
       board.worker = t.board.implementer;
-      if (board.peer) board.peer = {...board.peer, verdict:'changes'};
+      if (board.peer) board.peer = {...board.peer, verdict:'changes',correctionRequested:true};
     }
     if (lane === 'ready') { board.lastSubmission=t.board.assignment; board.lastReturn = note?.trim(); board.lastReturnEvidence = t.evidence?.observedAt; }
     if (lane === 'done') {
@@ -395,6 +411,7 @@ export function projectBoard({ get, put, tx, listTasks, permissions, stamp, anno
             waits: t.board ? gates(t, plan.byKey) : undefined,
             waitingReason: human || principal.id === cfg.controller ? plan.decisions.get(t.id)?.reason : undefined,
             ...t.board,
+            ...(requiresVerification(t) ? {reviewVerified:verified(t,capacity)} : {}),
             assignees: t.assignees,
             comments: t.comments,
             evidence: t.evidence ?? null,
@@ -427,7 +444,7 @@ export function projectBoard({ get, put, tx, listTasks, permissions, stamp, anno
           return {
             changed,
             accepted:
-              !cfg.paused && task.completed && task.board?.acceptedSha === snapshot.sha && !!task.board.acceptedBy &&
+              !cfg.paused && task.completed && (!requiresVerification(task) || verified(task,capacity)) && task.board?.acceptedSha === snapshot.sha && !!task.board.acceptedBy &&
               !dependencies(task).acceptance.length &&
               snapshot.state === 'open' && snapshot.ci === 'success' && snapshot.review === 'approved',
           };
@@ -468,9 +485,35 @@ export function projectBoard({ get, put, tx, listTasks, permissions, stamp, anno
       }
       if (operation === 'board.capacity') {
         if (!human || !cfg.workers.includes(input.agent)) denied();
-        put('worker-capacity', input.agent, {implementation:input.implementation, review:input.review});
+        const {agent,version:ignored,...limits}=input;
+        put('worker-capacity', agent, {...capacity(agent),...limits});
         save(project,cfg);
         refill(project);
+        return {version:config(project).version};
+      }
+      if (operation === 'board.delivery' || operation === 'board.verify_review') {
+        if (!human || cfg.paused) denied();
+        const t=rows.find(t=>t.id===input.id && t.board && t.nativeStatus==='review');
+        if (!t || t.board.peer?.pending || t.evidence?.state!=='open') invalid('Expected idle review with open primary PR');
+        const board={...t.board};
+        if (operation==='board.delivery') {
+          validateHeads(input.heads);
+          if (!sameHeads(input.heads.slice(0,1),delivery(t).slice(0,1))) invalid('Primary PR changed');
+          if (board.formalReview && sameHeads(input.heads,delivery(t))) return {version:cfg.version};
+          board.formalReview=true;
+          board.additionalHeads=input.heads.slice(1);
+          delete board.peer;
+        } else {
+          const peer=board.peer;
+          if (!input.note.trim() || peer?.verdict!=='approved' || !peer.account || !sameHeads(delivery(t),input.receipts) ||
+            !sameHeads(peer.receipts,input.receipts) || input.receipts.some((r,i)=>r.login!==peer.account || r.reviewId!==peer.receipts[i].reviewId) ||
+            capacity(peer.reviewer).account!==peer.account || capacity(peer.reviewer).technicalReviewer===false ||
+            t.evidence.ci!=='success' || t.evidence.review!=='approved') invalid('Review receipt mismatch or checks not green');
+          board.peer={...peer,verifiedBy:actor,verifiedAt:stamp()};
+        }
+        board.progressAt=stamp();
+        put('task',t.id,{...t,board,updatedAt:board.progressAt,comments:[...t.comments,{id:randomUUID(),author:actor,createdAt:board.progressAt,text:operation+': '+JSON.stringify(input.heads??input.receipts)+' '+(input.note??'')}]});
+        save(project,cfg);
         return {version:config(project).version};
       }
       if (operation === 'board.follow_up') {
@@ -491,7 +534,7 @@ export function projectBoard({ get, put, tx, listTasks, permissions, stamp, anno
         const t = rows.find(row=>row.id === input.id && active(row) && !row.board.planning);
         if (!t || !input.note.trim() || t.board.contract) invalid('Supply evidence for an active unpublished interface');
         const contract = {evidence:input.note, author:actor, at:stamp()};
-        put('task',t.id,{...t,board:{...t.board,contract},updatedAt:contract.at,
+        put('task',t.id,{...t,board:{...t.board,contract,progressAt:contract.at},updatedAt:contract.at,
           comments:[...t.comments,{id:randomUUID(),text:'Interface: '+input.note,author:actor,createdAt:contract.at}]});
         save(project,cfg);
         reconcile(project);
@@ -508,21 +551,31 @@ export function projectBoard({ get, put, tx, listTasks, permissions, stamp, anno
           if (!cfg.workers.includes(reviewer) || reviewer === t.board.implementer || !permitted(reviewer, project))
             invalid('Choose an independent project worker');
           const slot = inspect(project,cfg,rows).workers.find(w=>w.agent === reviewer);
+          if (slot.technicalReviewer===false || reviewer===cfg.controller || (requiresVerification(t) && !slot.account) ||
+            (slot.account && slot.account.toLowerCase()===capacity(t.board.implementer)?.account?.toLowerCase())) invalid('Independent technical reviewer account required');
           if (slot.reviewing >= slot.review) invalid('Reviewer capacity exhausted');
           const waits = dependencies(t);
           if (waits.start.length || waits.integration.length) invalid('Integration prerequisites still open');
           if (t.evidence?.state !== 'open') invalid('Bind an open PR via board.evidence first');
-          if (t.board.peer?.sha === t.evidence.sha && t.board.peer.verdict !== 'blocked') invalid('Head already reviewed');
-          if (t.board.peer?.sha === t.evidence.sha && t.board.peer.reviewer === reviewer) invalid('Reviewer already reported on this head');
-          peer = {pending:true, reviewer, sha:t.evidence.sha, url:t.evidence.url, request:input.note};
+          if (!t.board.peer?.correctionRequested && t.board.peer?.sha === t.evidence.sha && t.board.peer.verdict !== 'blocked') invalid('Head already reviewed');
+          if (!t.board.peer?.correctionRequested && t.board.peer?.sha === t.evidence.sha && t.board.peer.reviewer === reviewer) invalid('Reviewer already reported on this head');
+          peer = {pending:true, reviewer, heads:delivery(t), account:slot.account, sha:t.evidence.sha, url:t.evidence.url, request:input.note};
         } else {
           const prior = t.board.peer;
           if (!prior?.pending || principal.id !== prior.reviewer || input.sha !== prior.sha) denied();
           if (input.sha !== t.evidence?.sha && input.verdict !== 'blocked') invalid('Head changed; report blocked');
-          peer = {...prior, pending:false, verdict:input.verdict, result:input.note};
+          if (input.reason && input.verdict!=='blocked') invalid('Conflict requires blocked verdict');
+          if (input.verdict==='approved' && requiresVerification(t)) {
+            const profile=capacity(prior.reviewer);
+            if (!prior.account || profile.technicalReviewer===false || prior.account!==profile.account || !sameHeads(delivery(t),input.receipts) ||
+                !sameHeads(prior.heads,input.receipts) || input.receipts.some(r=>r.login!==prior.account)) invalid('Exact technical account and review receipts required');
+          }
+          peer = {...prior, pending:false, verdict:input.verdict, reason:input.reason, receipts:input.receipts, result:input.note};
+          delete peer.verifiedBy;
+          delete peer.verifiedAt;
         }
         const owner = peer.pending ? peer.reviewer : cfg.controller;
-        store({...t, assignees:[user(owner)], board:{...t.board, peer, reviewStart:t.comments.length}}, t, actor,
+        store({...t, assignees:[user(owner)], board:{...t.board, ...(peer.account ? {formalReview:true} : {}), peer, reviewStart:t.comments.length}}, t, actor,
           'Peer review ' + peer.url + ' @ ' + peer.sha + ' · ' + (peer.verdict ?? 'requested') + ': ' + input.note);
         save(project,cfg);
         reconcile(project);
@@ -568,7 +621,7 @@ export function projectBoard({ get, put, tx, listTasks, permissions, stamp, anno
           invalid('Worker still owns a card');
         const next = { ...cfg, ...input };
         save(project, next);
-        reconcile(project, next);
+        refill(project);
         return { version: config(project).version };
       }
       if (
@@ -735,7 +788,7 @@ export function projectBoard({ get, put, tx, listTasks, permissions, stamp, anno
       // Only a material change to blocked work can trigger a fresh controller turn.
       // Never wake on comments alone, bypass acceptance, or interrupt an active worker.
       const changed = !old || ['sha', 'state', 'ci', 'review'].some((k) => old[k] !== snapshot[k]);
-      if (changed && task.board?.acceptedSha) next.board = { ...task.board, acceptedSha: null };
+
       if (changed && task.board && task.nativeStatus === 'blocked' && task.assignees.length) {
         next.board = {...task.board, pendingEvidence: randomUUID()};
       }
@@ -753,6 +806,15 @@ export function projectBoard({ get, put, tx, listTasks, permissions, stamp, anno
         announce(next, []);
         save(project, cfg);
       } else save(project, cfg);
+      if (next.board) {
+        next.board = {...next.board, progressAt:changed ? evidence.observedAt : progressAt(task)};
+        if (changed) {
+          if (next.board.acceptedSha) next.board.acceptedSha=null;
+          if (next.board.peer?.verifiedBy) next.board.peer={...next.board.peer,verifiedBy:null};
+          delete next.board.needsOperator;
+          delete next.board.alert;
+        }
+      }
       put('task', id, next);
       return true;
     });
@@ -762,7 +824,7 @@ export function projectBoard({ get, put, tx, listTasks, permissions, stamp, anno
     for (const t of listTasks()) {
       if (!t.board || t.completed || !t.sessions?.length) continue;
       const cfg = config(t.project);
-      if (!cfg.remindMinutes || cfg.paused || cfg.archived || now-Date.parse(t.updatedAt)<cfg.remindMinutes*60000) continue;
+      if (!cfg.remindMinutes || cfg.paused || cfg.archived || now-Date.parse(progressAt(t))<cfg.remindMinutes*60000) continue;
       const s = currentSession(t);
       if (s && permitted(s.agent,t.project)) result.push({agent:s.agent, event:s.event, stream:s.stream});
     }
@@ -773,40 +835,51 @@ export function projectBoard({ get, put, tx, listTasks, permissions, stamp, anno
       const cfg=config(project), interval=cfg.remindMinutes*60000;
       if(!interval || cfg.paused || cfg.archived || !cfg.controller)return;
       const rows=tasks(project), owner=user(cfg.controller);
-      const reminder = rows.find(t=>t.board?.reminder);
-      if (reminder && !reminder.completed && reminder.assignees.includes(owner)) {
+      const reminders = rows.filter(t=>t.board?.reminder);
+      const claimed = new Set();
+      for (const reminder of reminders.filter(t=>!t.completed && t.assignees.includes(owner))) {
+        for (const claim of inspectionClaims(reminder, rows)) {
+          const current=rows.find(t=>t.id===claim.id);
+          if (current?.board && revision(current)===claim.revision) claimed.add(claim.id);
+        }
         // Never launch a second controller turn over a possibly stopped or delegated run.
         const session = currentSession(reminder);
         const terminal = session && observations.get(session.event) === true;
-        const overdue = now - Date.parse(reminder.updatedAt) >= 3 * interval;
+        const overdue = now - Date.parse(progressAt(reminder)) >= 3 * interval;
         if ((terminal || overdue) && !reminder.board.needsOperator) {
           const reason = terminal ? 'Projektprüfung ohne Abschluss beendet.' : session ? 'Projektprüfung überfällig.' : 'Keine Zustellbestätigung der Projektprüfung.';
-          put('task',reminder.id,{...reminder, board:{...reminder.board, needsOperator:true},
+          put('task',reminder.id,{...reminder, board:{...reminder.board, needsOperator:true, alert:{id:randomUUID(),reason,at:stamp()}},
             comments:[...reminder.comments,{id:randomUUID(),author:'system',createdAt:stamp(),text:reason+' Operator: Auftrag prüfen und nur bei Freigabe auf dem Originalstream fortsetzen.'}]});
           save(project,cfg);
         }
-        return;
       }
       if (!permitted(cfg.controller,project) || !permissions({kind:'agent',id:cfg.controller},project).has('assign')) return;
       const prior=get('supervision',project)??{seen:{}};
       const cooling = prior.at!==undefined && now-prior.at<interval;
       const plan = inspect(project,cfg,rows);
-      const due=staleCards(rows,now,interval,plan).filter(t=>!t.board.reminder && (!cooling || t.board.followUp))
+      const due=staleCards(rows,now,interval,plan).filter(t=>!t.board.reminder && !claimed.has(t.id) && (!cooling || t.board.followUp?.at<=now))
         .map(t=>nextInspection(t,prior,now,interval,observations))
         .filter(item=>item.at<=now).sort((a,b)=>a.at-b.at).slice(0,40);
       if(!due.length)return;
+      const reminder = reminders.find(t=>t.completed);
       const id=reminder?.id??randomUUID();
+      const claims=due.map(({task,next})=>({id:task.id,revision:next.revision}));
       const keys=due.map(({task:t,next})=>t.id+' ('+t.nativeStatus+', '+next.state+', Prüfung '+next.count+')').join(', ');
       const description=`Projektprüfung: ${keys}. Freie Projektplätze: ${plan.free}. Prüfe scheduling, waitingReason und waits in board.read. Plane unabhängige Arbeit bei freier Kapazität, ohne Abhängigkeiten abzuschwächen. Für verbleibende Blockaden board.follow_up mit Verantwortlichem, Nachweis und Frist nutzen. Lies die aktuellen Kommentare. Prüfe bestehende Aufträge und Ergebnisse, kläre offene Reviews und koordiniere die zuständigen Agenten. Für Peer-Reviews board.request_review nutzen, für Korrekturen board.move nach ready mit Feedback. Keine Doppelstarts, keine Review-Kaskade. Keine gestoppten Aufträge neu starten. Bei fehlender Freigabe an Operator eskalieren. Bei unverändertem externem Hindernis genau eine konkrete Blockade dokumentieren. Ergebnis als internal.add_comment, dann complete_task für diese Erinnerung.`;
-      store({id,project,title:'Projektprüfung · '+get('project',project).title.slice(0,100),description,author:'system',createdAt:reminder?.createdAt??stamp(),comments:reminder?.comments.slice(-8)??[],board:{key:id,planning:true,reminder:true,after:[]},nativeStatus:'in_progress',assignees:[owner]},reminder,'system',`Statusprüfung für ${due.length} Aufgaben`);
+      store({id,project,title:'Projektprüfung · '+get('project',project).title.slice(0,100),description,author:'system',createdAt:reminder?.createdAt??stamp(),comments:reminder?.comments.slice(-8)??[],board:{key:id,planning:true,reminder:true,claims,reviewStart:reminder ? Math.min(8,reminder.comments.length) : 0,after:[]},nativeStatus:'in_progress',assignees:[owner]},reminder,'system',`Statusprüfung für ${due.length} Aufgaben`);
       const seen=Object.fromEntries(rows.filter(t=>prior.seen[t.id]).map(t=>[t.id,prior.seen[t.id]]));
       for(const {task,next} of due) {
         seen[task.id]=next;
-        if (task.board.followUp) {
-          const board = {...task.board, lastFollowUp:task.board.followUp};
+        const board = {...task.board};
+        if (board.followUp?.at <= now) {
+          board.lastFollowUp=board.followUp;
           delete board.followUp;
-          put('task',task.id,{...task,board});
         }
+        if (next.count >= 3 && !board.needsOperator) {
+          board.needsOperator=true;
+          board.alert={id:randomUUID(),at:stamp(),reason:'Drei Prüfungen ohne fachlichen Fortschritt. Entscheidung erforderlich.'};
+        }
+        put('task',task.id,{...task,board});
       }
       put('supervision',project,{seen,at:now});save(project,cfg);
     });
@@ -830,5 +903,10 @@ export function projectBoard({ get, put, tx, listTasks, permissions, stamp, anno
       put('task',t.id,next);announce(next,[]);save(t.project,cfg);return true;
     });
   }
-  return { run, move, context, reconcile, config, recordEvidence, handoffs, settled, supervise, inspections };
+  function alerts() {
+    return listTasks().filter(t=>t.board?.needsOperator && !t.completed && !config(t.project).archived)
+      .map(t=>({id:t.board.alert?.id ?? t.board.assignment,task:t.id,title:t.title,project:t.project,
+        reason:t.board.alert?.reason ?? 'Projektprüfung überfällig',at:t.board.alert?.at ?? t.updatedAt}));
+  }
+  return { run, move, context, reconcile, config, recordEvidence, handoffs, settled, supervise, inspections, alerts };
 }

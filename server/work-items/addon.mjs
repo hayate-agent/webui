@@ -11,6 +11,11 @@ export async function loadProjectAddon({service,directory,entry,config}) {
     const principal={kind:'agent',id:identity};
     const project=`project.${service.connection}.${Buffer.from(id).toString('base64url')}`;
     const {result}=await service.run(principal,'invoke_provider_action',{project,action,arguments:args});
+    // Legacy add-ons authorize by lane alone. Hide the merge-eligible lane
+    // until the controller accepted the entire independently verified set.
+    if (action==='board.read' && result.cards) return {...result,cards:result.cards.map(card=>
+      (card.formalReview || card.peer?.account) && (card.lane!=='done' || !card.acceptedSha || !card.reviewVerified)
+        ? {...card,lane:'blocked'} : card)};
     return result;
   }
   const addon=await activate({board,directory,config});
