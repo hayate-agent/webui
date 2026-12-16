@@ -8,12 +8,18 @@ export function currentSession(task) {
 export const progressAt = task => task.board.progressAt ?? task.updatedAt;
 export const revision = task => `${task.board.assignment}:${progressAt(task)}`;
 
+export function unresolvedTerminal(task) {
+  const terminal=task.board.terminal;
+  return terminal && terminal.assignment===task.board.assignment && !terminal.decision;
+}
+
 export function staleCards(rows, now, interval, plan) {
   const idle = plan.free > 0 && ![...plan.decisions.values()].some(d => d.worker) && !rows.some(t => t.board && !t.board.planning &&
     ['in_progress','review'].includes(t.nativeStatus));
   return rows.filter(t => {
     if (!t.board || t.completed || t.nativeStatus === 'rejected') return false;
-    if (t.board.followUp?.at <= now) return true;
+    if (unresolvedTerminal(t) || t.board.followUp?.at <= now) return true;
+    if (t.nativeStatus==='blocked' && t.board.followUp) return false;
     if (now - Date.parse(progressAt(t)) < interval) return false;
     if (t.nativeStatus !== 'ready') return ['in_progress','review','blocked'].includes(t.nativeStatus);
     const decision = plan.decisions.get(t.id);
@@ -23,7 +29,7 @@ export function staleCards(rows, now, interval, plan) {
 
 export function nextInspection(task, prior, now, interval, observations) {
   const session = currentSession(task);
-  const terminal = session && observations.get(session.event) === true;
+  const terminal = unresolvedTerminal(task) || (session && observations.get(session.event) === true);
   const follow = task.board.followUp?.at <= now;
   const state = terminal ? 'terminal without transition' : follow ? 'follow-up due' :
     !task.assignees.length ? 'unassigned' : !session ? 'no receipt' : 'activity unconfirmed';
@@ -33,7 +39,8 @@ export function nextInspection(task, prior, now, interval, observations) {
   const unchanged = last?.revision === key;
   const count = unchanged ? last.count : 0;
   const at = unchanged && !(terminal && !last.terminal) ? last.at + interval * Math.min(24, 3 ** count) : Date.parse(progressAt(task)) + interval;
-  return {task, at:follow ? task.board.followUp.at : at,
+  const urgent = terminal && !(unchanged && last.terminal);
+  return {task, at:urgent ? now : follow ? task.board.followUp.at : at,
     next:{revision:key,state,terminal:Boolean(terminal || (unchanged && last.terminal)),at:now,count:Math.min(4,count+1)}};
 }
 

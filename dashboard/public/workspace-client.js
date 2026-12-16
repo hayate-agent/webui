@@ -64,7 +64,7 @@ import { sendsOnEnter, labelEnterKey } from './enter-to-send.js';
 import { mountSlashCompletion } from './slash-completion.js';
 import { installTouchGestures } from './touch-gestures.js';
 const openSpeechSettings = async notice => (await import('/speech-settings.js')).openSpeechSettings(notice);
-import { openDueSettings } from './work-items-due-settings.js';
+const openDueSettings = async options => (await import('/work-items-due-settings.js')).openDueSettings(options);
 import { syncCentralWorkItems, stableUuid } from './work-items-central.js';
 export { discoverAgent };
 
@@ -875,7 +875,8 @@ export async function mountWorkspace({ request, notice, markdown, updates, reque
           const alert = result.alerts?.find(a => Date.now() - (shownProjectAlerts.get(a.id) ?? 0) > 1800000);
           if (alert) {
             notice('Projektsteuerung · ' + alert.title + ': ' + alert.reason);
-            shownProjectAlerts.set(alert.id, Date.now());
+            if ((await request('/api/work-items/v1/alerts/displayed',{task:alert.task,id:alert.id})).ok)
+              shownProjectAlerts.set(alert.id, Date.now());
           }
         }
         await loadAssignments();

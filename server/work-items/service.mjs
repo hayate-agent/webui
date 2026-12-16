@@ -342,7 +342,7 @@ export function createWorkItemsService({ storage, instanceId, label = 'WebUI', n
       if (!p.archived && get('board',p.id)?.controller) board.supervise(p.id, now(), observations);
     }
   };
-  return { connection, scope, label, assignmentIndex, alerts:board.alerts, supervise, inspections, handoffs:board.handoffs, settled:board.settled, recordEvidence: board.recordEvidence, run, tool, adapter, permissions, getAcl, setAcl, syncAgents, issueGrant, finishEnrollmentGrant, authenticate, prune, pending, ack,
+  return { connection, scope, label, assignmentIndex, alerts:board.alerts, alertDisplayed:board.alertDisplayed, supervise, inspections, handoffs:board.handoffs, settled:board.settled, recordEvidence: board.recordEvidence, run, tool, adapter, permissions, getAcl, setAcl, syncAgents, issueGrant, finishEnrollmentGrant, authenticate, prune, pending, ack,
     agent: id => get('agent', id), agents: () => storage.list(scope, 'agent'), record: (kind, id, data) => data === undefined ? get(kind, id) : put(kind, id, data) };
 }
 export { ops, problem, WorkError };

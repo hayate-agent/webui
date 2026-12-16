@@ -46,7 +46,8 @@ const workspaceSdk = { name: 'workspace-sdk', setup(build) {
 } };
 // Keep the infrequently opened speech settings out of the startup bundle.
 await build({ entryPoints: ['dashboard/public/speech-settings.js'], bundle: true, jsx: 'automatic', format: 'esm', minify: true, external: ['/speech-request.js'], outfile: 'dist/public/speech-settings.js' });
-await build({ entryPoints: ['dashboard/public/app.js'], bundle: true, jsx: 'automatic', format: 'esm', minify: true, legalComments: 'external', outfile: 'dist/public/app.js', external: ['/project-board.js', '/devices.js', '/dashboard.js', '/speech-request.js', '/speech-settings.js', '/startup-request.js', '/agent-administration.js', '/update-center.js'], define: { __WEBUI_BUILD_INFO__: JSON.stringify(info) }, plugins: [markdownVendor, workspaceSdk] });
+await build({ entryPoints: ['dashboard/public/work-items-due-settings.js'], bundle: true, format: 'esm', minify: true, outfile: 'dist/public/work-items-due-settings.js' });
+await build({ entryPoints: ['dashboard/public/app.js'], bundle: true, jsx: 'automatic', format: 'esm', minify: true, legalComments: 'external', outfile: 'dist/public/app.js', external: ['/project-board.js', '/devices.js', '/dashboard.js', '/speech-request.js', '/speech-settings.js', '/work-items-due-settings.js', '/startup-request.js', '/agent-administration.js', '/update-center.js'], define: { __WEBUI_BUILD_INFO__: JSON.stringify(info) }, plugins: [markdownVendor, workspaceSdk] });
 await build({ entryPoints: ['dashboard/public/project-board.js'], bundle: true, format: 'esm', minify: true, outfile: 'dist/public/project-board.js', external: ['/project-automation.js'] });
 await copyFile('dashboard/public/project-automation.js','dist/public/project-automation.js');
 await build({ entryPoints: ['dashboard/public/devices.js'], bundle: true, format: 'esm', minify: true, outfile: 'dist/public/devices.js' });

@@ -271,6 +271,9 @@ test('stale assignments recur after backoff, with no duplicate worker or control
   const reminder=service.pending('lead')[0];
   assert.match(reminder.task.description,/terminal without transition/);
   await note('lead',reminder.task.ref,'Checked');
+  const task=(await read()).cards.find(t=>t.key==='A');
+  await assert.rejects(service.run(agent('lead'),'complete_task',{task:reminder.task.ref}),/Unresolved terminal/);
+  await change(agent('lead'),'decision',{id:task.id,event:event.id,assignment:task.assignment,outcome:'escalate',note:'Check abandoned checkout'});
   await service.run(agent('lead'),'complete_task',{task:reminder.task.ref});
   const restored=createWorkItemsService({storage,instanceId:'controller-test',now:()=>now});
   now+=120000; restored.supervise(observations);
@@ -298,6 +301,60 @@ test('unacknowledged inspection escalates once without creating another event',a
   assert.equal(reminder.needsOperator,true);
   assert.equal(reminder.comments.filter(c=>c.text.includes('Keine Zustellbestätigung')).length,1);
   assert.deepEqual(service.pending('lead').map(e=>e.id),[original]);
+});
+
+test('immediate terminal decision survives SQLite restart, deadline alone cannot close it, alert has exact receipt',async t=>{
+  const directory=await mkdtemp(join(tmpdir(),'terminal-'));
+  let storage=await sqliteStorage({directory});
+  t.after(async()=>{storage.close();await rm(directory,{recursive:true,force:true});});
+  const {service,project,change,read,note}=await setup(storage);
+  await change(operator,'plan',{cards:[{key:'A',title:'work'},{key:'B',title:'next'}]});
+  const event=service.pending('dev')[0];
+  service.ack(event.id,{streamId:'worker',messageId:'m'});
+  assert.equal(service.inspections()[0].event,event.id);
+  service.supervise(new Map([[event.id,true]]));
+  const reminder=service.pending('lead')[0];
+  const a=(await read()).cards.find(c=>c.key==='A');
+  await change(agent('lead'),'follow_up',{id:a.id,owner:'dev',minutes:100,note:'wait'});
+  await note('lead',reminder.task.ref,'deadline');
+  await assert.rejects(service.run(agent('lead'),'complete_task',{task:reminder.task.ref}),/Unresolved terminal/);
+  storage.close();storage=await sqliteStorage({directory});
+  const restored=createWorkItemsService({storage,instanceId:'controller-test'});
+  restored.supervise(new Map([[event.id,true]]));
+  assert.deepEqual(restored.pending('lead').map(e=>e.id),[reminder.id]);
+  const invoke=async(principal,action,args={})=>(await restored.run(principal,'invoke_provider_action',{project,action:'board.'+action,arguments:args})).result;
+  const decide=async(p,outcome,eventId=event.id)=>invoke(p,'decision',{version:(await invoke(operator,'read')).version,id:a.id,assignment:a.assignment,event:eventId,outcome,note:'External permission missing; checkout checked'});
+  await assert.rejects(decide(operator,'park',event.id+1));
+  await assert.rejects(decide(agent('lead'),'park'));
+  await decide(agent('lead'),'escalate');
+  const [alert]=restored.alerts();
+  assert.equal(restored.alertDisplayed(a.id,'wrong'),false);
+  assert.equal(restored.alertDisplayed(a.id,alert.id),true);
+  assert.ok((await invoke(operator,'read')).cards.find(t=>t.id===a.id).alert.displayedAt);
+  await restored.run(agent('lead'),'complete_task',{task:reminder.task.ref});
+  await decide(operator,'park');
+  assert.equal(restored.pending('dev')[0].task.title,'next');
+  assert.equal(restored.alerts().length,0);
+  await assert.rejects(decide(operator,'park'));
+});
+
+test('active child attestation keeps the checkout and does not replay; correction outranks older work',async()=>{
+  const {service,change,read}=await setup();
+  await change(operator,'plan',{cards:[{key:'A',title:'fix',worker:'dev'}]});
+  const a=(await read()).cards[0];
+  await change(agent('dev'),'move',{id:a.id,lane:'review',note:'delivery'});
+  await change(operator,'plan',{cards:[{key:'B',title:'other',worker:'dev'},{key:'C',title:'prep',worker:'dev',preparation:true}]});
+  await change(agent('lead'),'move',{id:a.id,lane:'ready',note:'correction'});
+  const b=(await read()).cards.find(t=>t.key==='B');
+  const event=service.pending('dev')[0];
+  service.ack(event.id,{streamId:'worker',messageId:'m'});
+  service.supervise(new Map([[event.id,true]]));
+  const decision={id:b.id,assignment:b.assignment,event:event.id,note:'child running'};
+  await change(agent('dev'),'decision',{...decision,outcome:'active_child'});
+  await assert.rejects(change(operator,'decision',{...decision,outcome:'park'}));
+  assert.equal(service.pending('dev').length,0);
+  await change(agent('dev'),'move',{id:b.id,lane:'blocked',note:'child stopped; needs owner'});
+  assert.equal(service.pending('dev')[0].task.title,'fix');
 });
 
 test('late terminal response from the previous stream does not apply to a new assignment',async()=>{
