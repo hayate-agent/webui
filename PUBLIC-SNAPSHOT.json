@@ -1,5 +1,5 @@
 {
-  "contentDigest": "9ab5a2fd42c50db18d99f4d0aeb97c1c95592a78fe7e1f4d9239b96e7c7f071b",
+  "contentDigest": "a4c3ab791f86a6bba1ef52f691070f4f8137f8c9047efc41108e4dc02947807d",
   "files": [
     {
       "mode": "100644",
@@ -44,7 +44,7 @@
     {
       "mode": "100644",
       "path": "PUBLIC-SOURCE.json",
-      "sha256": "7a85c63a9ed7523251b7d57cd3c19cc2e1bdbe69b9a05d33fcec5f23cfe6f64c"
+      "sha256": "a73385583e64101c118f3cf559ac451319c2aa3f18975406447c6e26320be5ab"
     },
     {
       "mode": "100644",
@@ -169,7 +169,7 @@
     {
       "mode": "100644",
       "path": "dashboard/public/chat-artifacts.js",
-      "sha256": "41bacbe4a28e6b02c65b37fd1354374714f42015047f7fa1aa29720d6b28f5ba"
+      "sha256": "1c891ee81871935ad0d58d7ec0f499084a021aff88e04f9172807fa1d5f7e71b"
     },
     {
       "mode": "100644",
@@ -1154,7 +1154,7 @@
     {
       "mode": "100644",
       "path": "pi-adapter/history-page.mjs",
-      "sha256": "2f6d6f793aca16755db47d180cc5d534d18b22a584e4c65dad5092759e98cc29"
+      "sha256": "03fefd2d5ac1a6d9ae0df58b04e1ecabeacd7a763f1a3cdc6dad619282e5f25e"
     },
     {
       "mode": "100644",
@@ -1194,7 +1194,7 @@
     {
       "mode": "100644",
       "path": "pi-adapter/native-history-reader.mjs",
-      "sha256": "4cd2340c94eaf15013c0c181dfbeb71384d8823ef1a4393a3d072b813840f95c"
+      "sha256": "979271eecc510f9c079872758641a5778ef4dcdb2c1e43d0d5aa1b9da61da767"
     },
     {
       "mode": "100644",
@@ -1234,7 +1234,7 @@
     {
       "mode": "100644",
       "path": "pi-adapter/relay-client.mjs",
-      "sha256": "db448c3a88eb424a6bd3f893a23d1efb16f76cb41eef5b0067d6ceb7aa9dfe31"
+      "sha256": "700f25222dcbccc34e1ca3bdeb204c082e6cab8b10e94735718aff554404f4d0"
     },
     {
       "mode": "100644",
@@ -1624,7 +1624,7 @@
     {
       "mode": "100644",
       "path": "test/chat-artifacts.browser.mjs",
-      "sha256": "ab04f036f2b4722fb4b98d7349bd9d156ff92d13340b215769705ee3c57ef11d"
+      "sha256": "89444a289cadce25d16fc2763b2af7348fd5fedc067ae193033ca8c9ee5983a5"
     },
     {
       "mode": "100644",
@@ -1934,7 +1934,7 @@
     {
       "mode": "100644",
       "path": "test/history-page.test.mjs",
-      "sha256": "d0c937dbdaa5b14e77ca02d1e60723bfd71dc871b720f1b1304fcb250e4fdfbb"
+      "sha256": "0567ef78128a459b3c79cca3d2ea9f99f94928fc48cb065f668611ca85367677"
     },
     {
       "mode": "100644",
@@ -2409,7 +2409,7 @@
     {
       "mode": "100644",
       "path": "test/pi-relay.test.mjs",
-      "sha256": "0ebdfaebf818e1a4b64301cc60dc7b7b6773ad1e5454423008cd9f50403b460c"
+      "sha256": "5cd2eb4a53827927288599d607f301b6d8d338c29a157e05359a2de895b074b4"
     },
     {
       "mode": "100644",
@@ -2734,7 +2734,7 @@
     {
       "mode": "100644",
       "path": "test/tool-run.test.mjs",
-      "sha256": "c49994053b765f64f8d8a7a3a5c131c444531f6460c17e3908f2c7be1dfbfa44"
+      "sha256": "c1a885a329fff45960b6e3d022e44aae3c5c6d81d231e834490cbd2c82339675"
     },
     {
       "mode": "100644",
@@ -2859,5 +2859,5 @@
   ],
   "historyPolicy": "fresh public snapshot; no private ancestry or source author metadata",
   "schema": 1,
-  "sourceSHA": "adea48853a1d70d6967c4add13a662e16224dfa2"
+  "sourceSHA": "eedbe6ba5029671d676887c910956cf287c3fce7"
 }

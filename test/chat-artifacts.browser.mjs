@@ -3,8 +3,8 @@ import { createServer } from 'node:http';
 import assert from 'node:assert/strict';
 import { createDashboard } from '../server/server.mjs';
 
-const text = 'Start' + 'x'.repeat(48001) + '\n\n```mermaid\nflowchart LR\n A --> B\n```\n\n```mermaid\ninvalid diagram\n```\n\n`/projects/.plans/demo.md`';
-const doc = { path: '.plans/demo.md', callId: 'call1' };
+const text = 'Start' + 'x'.repeat(48001) + '\n\n```mermaid\nflowchart LR\n A --> B\n```\n\n```mermaid\ninvalid diagram\n```\n\n`vanillalearn/.plans/demo.md`';
+const doc = { path: '.plans/demo.md', callId: 'x'.repeat(91) };
 const source = '# Original document\n\n```mermaid\nsequenceDiagram\n Alice->>Bob: Hello\n```';
 let sent;
 const plain = 'Only code:\n\n```js\nconst b = 2;\n```';
@@ -50,7 +50,7 @@ try {
   await page.locator('.chat-diagram iframe[data-ready]').first().waitFor({ timeout: 10000 });
   assert.ok(await page.getByText('Start' + 'x'.repeat(48001), { exact: true }).count());
   await page.locator('.chat-diagram details[open] pre', { hasText: 'invalid diagram' }).waitFor();
-  await page.locator('.chat-document-link').click();
+  await page.getByRole('button', { name: 'vanillalearn/.plans/demo.md', exact: true }).click();
   const overlay = page.locator('dialog.chat-document');
   await overlay.getByText('Original document').waitFor({ timeout: 3000 });
   await overlay.locator('iframe[data-ready]').waitFor({ timeout: 10000 });

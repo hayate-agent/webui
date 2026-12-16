@@ -50,10 +50,10 @@ test('an approved relay with a legacy deadline still scopes routes and rejects r
   for (const path of ['/work/Neuer Ordner', '/work/a#b']) assert.equal((await neutral('streams', { action: 'directories', path })).ok, true, path);
   assert.equal(dirLookups, 6, 'folders with a space or # reach the adapter');
   // The output of one step of the turn (work-step-v1): exactly that read-only route, malformed asks never reach the adapter.
-  const asked = await neutral('messages', { action: 'work-step', streamId: 'existing', runId: 'tools', callId: 'toolu_01/x y' });
+  const asked = await neutral('messages', { action: 'work-step', streamId: 'existing', runId: 'tools', callId: 'toolu_01/x y' + 'x'.repeat(188) });
   assert.equal(asked.ok, true); assert.equal(asked.result.output, 'out');
-  assert.deepEqual(stepUrls, ['/api/pi/sessions/existing/step?call=toolu_01%2Fx%20y'], 'the call id is encoded into the one allowed route');
-  for (const input of [{ streamId: '../x', callId: 'a' }, { streamId: 'existing', callId: 5 }, { streamId: 'existing', callId: { length: 3 } }, { streamId: 'existing', callId: ['a'] }, { streamId: 'existing', callId: 'x'.repeat(81) }, { streamId: 'existing' }]) assert.equal((await neutral('messages', { action: 'work-step', ...input })).ok, false, JSON.stringify(input).slice(0, 40));
+  assert.deepEqual(stepUrls, ['/api/pi/sessions/existing/step?call=toolu_01%2Fx%20y' + 'x'.repeat(188)], 'the call id is encoded into the one allowed route');
+  for (const input of [{ streamId: '../x', callId: 'a' }, { streamId: 'existing', callId: 5 }, { streamId: 'existing', callId: { length: 3 } }, { streamId: 'existing', callId: ['a'] }, { streamId: 'existing', callId: 'x'.repeat(201) }, { streamId: 'existing' }]) assert.equal((await neutral('messages', { action: 'work-step', ...input })).ok, false, JSON.stringify(input).slice(0, 40));
   assert.equal(stepUrls.length, 1, 'a malformed step request never reaches the adapter');
   // A step is READ (polled by the open detail): 4100 reads must not fill the replay ledger of mutations, and the same read may be asked again.
   const bounded = promise => Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error('no answer: the relay closed the connection')), 3000))]);

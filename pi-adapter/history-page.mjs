@@ -11,23 +11,34 @@ export function imageSummaries(blocks) {
  const images = blocks.filter(block => block.type === 'image');
  return images.length ? images.slice(0, 4).map(block => ({ mimeType: String(block.mimeType ?? '').slice(0, 40), bytes: Math.max(0, Math.floor((block.data?.length ?? 0) * 3 / 4) - (/=*$/.exec(block.data ?? '')[0].length)) })) : undefined;
 }
-// Link only successful writes on this branch, never read a path supplied in Markdown.
-function documentsFor(entry, byId) {
+export const validToolCallId = id => typeof id === 'string' && id.length > 0 && id.length <= 200;
+
+function documentsFor(entry, byId, text) {
+ // Later replies may cite an earlier write. Only carry explicit inline references
+ // across answer boundaries, never infer permission to open a filesystem path.
+ const references = new Set();
+ for (const match of text.matchAll(/`([^`\r\n]+\.md)`/gi)) {
+  references.add(match[1]);
+  if (references.size === 32) break;
+ }
+ let immediate = true;
  const results = new Set(), paths = new Set(), documents = [], seen = new Set();
  for (let item = byId.get(entry.parentId); item && !seen.has(item.id); item = byId.get(item.parentId)) {
   seen.add(item.id);
   const m = item.message;
-  if (m?.role === 'user') break;
+  if (m?.role === 'user') immediate = false;
+  if (!immediate && (!references.size || seen.size > 512)) break;
   if (m?.role === 'toolResult' && !m.isError) results.add(m.toolCallId);
   if (m?.role !== 'assistant') continue;
-  if (!Array.isArray(m.content)) break;
+  if (!Array.isArray(m.content)) { immediate = false; continue; }
   for (const block of m.content) {
    const path = block.arguments?.path;
-   if (block.type !== 'toolCall' || !['write_plan_doc', 'write'].includes(block.name) || !results.has(block.id) || typeof block.id !== 'string' || block.id.length > 80 || typeof path !== 'string' || path.length > 512 || !/\.md$/i.test(path) || paths.has(path)) continue;
+   if (block.type !== 'toolCall' || !['write_plan_doc', 'write'].includes(block.name) || !results.has(block.id) || !validToolCallId(block.id) || typeof path !== 'string' || path.length > 512 || !/\.md$/i.test(path) || paths.has(path)) continue;
+   if (!immediate && ![...references].some(ref => ref === path || ref.endsWith('/' + path))) continue;
    paths.add(path); documents.push({ path, callId: block.id });
    if (documents.length === 8) return documents;
   }
-  if (messageText(m).trim()) break;
+  if (messageText(m).trim()) immediate = false;
  }
  return documents;
 }
@@ -56,7 +67,7 @@ export function projectMessage(entry, budget = 100000, byId) {
   // Image bytes never travel in a page (bounded frames); the client shows what exists.
   ...(imageSummaries(blocks) ? { images: imageSummaries(blocks) } : {}) };
  if (byId && source.role === 'assistant' && message.text.trim()) {
-  const documents = documentsFor(entry, byId);
+  const documents = documentsFor(entry, byId, message.text);
   if (documents.length) message.documents = documents;
  }
  if (Buffer.byteLength(JSON.stringify(message)) > budget) {

@@ -32,6 +32,24 @@ test('native history pages stay bounded and cover10Kmessages without overlap', (
  assert.equal(ids.size, 10000); assert.ok(pages > 100);
  assert.throws(() => historyPage(entries, '9999', 'missing'), /cursor changed/);
 });
+test('Pi links long write IDs across follow-up answers only for quoted documents on this branch', () => {
+ const path = '.plans/vanillalearn-import-und-agenten.md', callId = 'x'.repeat(91);
+ const messages = [
+  { role: 'assistant', content: [{ type: 'toolCall', id: callId, name: 'write_plan_doc', arguments: { path } }] },
+  { role: 'toolResult', toolCallId: callId, isError: false },
+  { role: 'assistant', content: 'Done' },
+  { role: 'user', content: 'Where?' },
+  { role: 'assistant', content: 'See `vanillalearn/' + path + '`' },
+  { role: 'assistant', content: 'Other: `.plans/private.md`' },
+  { role: 'assistant', content: '`/project/vanillalearn/' + path + '`' }
+ ];
+ const entries = messages.map((message, id) => ({ id: String(id), parentId: String(id - 1), type: 'message', message }));
+ const page = historyPage(entries, '6').messages;
+ for (const id of ['2', '4', '6']) assert.deepEqual(page.find(m => m.id === id).documents, [{ path, callId }]);
+ assert.equal(page.find(m => m.id === '5').documents, undefined);
+ entries[4].parentId = '-1';
+ assert.equal(historyPage(entries, '6').messages.at(-1).documents, undefined);
+});
 test('long answers, successful Markdown writes and Unicode continuation survive paging and jumps', () => {
  const text = 'Start' + '語🙂\n'.repeat(31000) + 'End';
  const messages = [
