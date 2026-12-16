@@ -339,6 +339,78 @@ test('current undelivered assignment survives pause during ack, SQLite event ret
   assert.equal(restored.pending('dev').length,0);
 });
 
+test('technical profile, structured conflict and exact receipt set fence acceptance',async()=>{
+  const {change,call,read}=await setup();
+  const lead=agent('lead'), reviewer=agent('second');
+  const profile={agent:'second',implementation:1,review:1,account:'bot-two'};
+  await change(operator,'capacity',{...profile,technicalReviewer:false});
+  await change(operator,'plan',{cards:[{key:'A',title:'Work',worker:'dev'}]});
+  const id=(await read()).cards[0].id;
+  await change(agent('dev'),'move',{id,lane:'blocked',note:'check delivery'});
+  await change(lead,'move',{id,lane:'review',note:'evidence now supplied'});
+  const heads=[1,2].map(n=>({url:'https://forge.example/dev/repo/pulls/'+n,sha:String(n).repeat(40)}));
+  const evidence={id,...heads[0],state:'open',ci:'success',review:'approved',comments:0};
+  await call(lead,'evidence',evidence);
+  await change(operator,'delivery',{id,heads});
+  const req={id,reviewer:'second',note:'both heads'};
+  await assert.rejects(change(lead,'request_review',req),/technical/);
+  await change(operator,'capacity',{...profile,technicalReviewer:true});
+  await change(lead,'request_review',req);
+  const receipts=heads.map((h,i)=>({...h,login:'bot-two',reviewId:i+1}));
+  const result={id,sha:evidence.sha,note:'both',verdict:'approved',receipts};
+  await assert.rejects(change(reviewer,'review_result',{...result,receipts:receipts.slice(0,1)}),/receipts/);
+  await assert.rejects(change(reviewer,'review_result',{...result,receipts:receipts.map(r=>({...r,login:'personal'}))}),/receipts/);
+  await change(reviewer,'review_result',result);
+  const accept=()=>change(lead,'move',{id,lane:'done',note:'verified'});
+  await assert.rejects(accept(),/verification/);
+  await change(operator,'verify_review',{id,receipts,note:'checked both official reviews and CI'});
+  await change(lead,'move',{id,lane:'ready',note:'fix validation'});
+  assert.equal((await read()).cards[0].peer.verifiedBy,undefined);
+  await change(agent('dev'),'move',{id,lane:'review',note:'corrected'});
+  await assert.rejects(accept(),/verification/);
+  const corrected={...evidence};
+  await call(lead,'evidence',corrected);
+  receipts[0].sha=corrected.sha;
+  await change(lead,'request_review',req);
+  await change(reviewer,'review_result',{...result,sha:corrected.sha,receipts});
+  await assert.rejects(accept(),/verification/);
+  await change(operator,'verify_review',{id,receipts,note:'verified corrected head'});
+  await change(operator,'capacity',{...profile,technicalReviewer:false});
+  await assert.rejects(accept(),/verification/);
+  await change(operator,'capacity',{...profile,technicalReviewer:true});
+  await call(lead,'evidence',{...evidence,comments:1});
+  await accept();
+  assert.equal((await call(lead,'evidence',{...evidence,comments:1})).accepted,true);
+  await call(lead,'evidence',{...evidence,ci:'failure'});
+  assert.equal((await read()).cards[0].peer.verifiedBy,null);
+});
+
+test('orphaned inspection claims only its own work, alerts survive restart and comments do not defer checks',async()=>{
+  let now=Date.now(); const storage=memoryStorage();
+  const {change,service,read,note}=await setup(storage,()=>now);
+  await change(operator,'configure',{...config,limit:2,remindMinutes:1});
+  await change(operator,'plan',{cards:[{key:'A',title:'one',worker:'dev'}]});
+  now+=60001;service.supervise();
+  const first=service.pending('lead')[0];
+  service.ack(first.id,{streamId:'inspection',messageId:'m'});
+  await change(operator,'plan',{cards:[{key:'B',title:'two',worker:'second'}]});
+  const second=service.pending('second')[0];
+  now+=59000;await note('second',second.task.ref,'Still here');
+  now+=1001;service.supervise(new Map([[first.id,true]]));
+  const restored=createWorkItemsService({storage,instanceId:'controller-test',now:()=>now});
+  restored.supervise();
+  assert.equal(restored.alerts().length,1);
+  const [a,b]=(await read()).cards.filter(t=>!t.reminder);
+  const pending=restored.pending('lead');
+  assert.equal(pending.length,1);
+  assert.ok(pending[0].task.description.includes(b.id));
+  assert.ok(!pending[0].task.description.includes(a.id));
+  assert.equal(restored.pending('dev').length,1);
+  await change(agent('dev'),'move',{id:a.id,lane:'blocked',note:'missing evidence'});
+  now+=60001;restored.supervise();
+  assert.ok(restored.pending('lead').some(e=>e.task.description?.includes(a.id+' (blocked')));
+});
+
 test('independent review is assigned, head-bound and returns a correction to the original worker',async()=>{
   const {service,change,call,read}=await setup();
   await change(operator,'plan',{cards:[{key:'A',title:'Work'}]});
@@ -358,7 +430,8 @@ test('independent review is assigned, head-bound and returns a correction to the
   await assert.rejects(change(dev,'review_result',result));
   await call(lead,'evidence',{...evidence,sha:'b'.repeat(40)});
   await assert.rejects(change(reviewer,'review_result',result),/Head changed/);
-  await change(reviewer,'review_result',{...result,verdict:'blocked'});
+  await change(reviewer,'review_result',{...result,verdict:'blocked',reason:'role_conflict'});
+  assert.equal((await read()).cards[0].peer.reason,'role_conflict');
   assert.equal(service.pending('lead').length,1);
   await assert.rejects(change(lead,'move',{id,lane:'done',note:'bypass'}));
   await change(lead,'request_review',request);

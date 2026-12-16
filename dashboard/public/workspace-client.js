@@ -856,6 +856,7 @@ export async function mountWorkspace({ request, notice, markdown, updates, reque
   }
   // Central Work Items of this WebUI (work-items-central.js): connect agents and push assignments, once a minute.
   let workItemsTimer, workItemsAvailable = true;
+  const shownProjectAlerts = new Map();
   const workItemsChat = async (agentId, { title, text, key }) => {
     const stream = await startupRequest(agentId, { action: 'create', projectId: null, title, idempotencyKey: await stableUuid(key, 'chat') });
     const messageId=await stableUuid(key,'message');
@@ -870,6 +871,13 @@ export async function mountWorkspace({ request, notice, markdown, updates, reque
         const result = await syncCentralWorkItems({ request, openChat: workItemsChat, featuresOf,
           connect: (agentId, input) => peerRequest(agentId, 'messages', input) });
         if (!result.available) { workItemsAvailable = false; return; }
+        if (!document.hidden && !transient.text) {
+          const alert = result.alerts?.find(a => Date.now() - (shownProjectAlerts.get(a.id) ?? 0) > 1800000);
+          if (alert) {
+            notice('Projektsteuerung · ' + alert.title + ': ' + alert.reason);
+            shownProjectAlerts.set(alert.id, Date.now());
+          }
+        }
         await loadAssignments();
       } catch { /* the next run retries */ }
       scheduleWorkItemsSync();
