@@ -19,8 +19,13 @@ export const stepState = (record, task) => {
 /** Count live calls, never order plan items. */
 /** Only what the Agents tab lists counts: Main plus Dispatcher/Worker runs. Job runs belong to the Jobs tab, so the header never counts a call the panel below does not show. */
 export const shownInAgents = record => !record?.backgroundJob && record?.source !== 'job-run' && record?.kind !== 'order';
+const currentRuns = records => {
+  const list = (Array.isArray(records) ? records : []).filter(shownInAgents);
+  const older = new Set(dispatchChecklists(list).flatMap(group => group.steps.flatMap(step => step.attempts.filter(run => run !== step.record))));
+  return list.filter(run => !older.has(run));
+};
 export const summary = records => {
-  const tasks = (Array.isArray(records) ? records : []).filter(record => shownInAgents(record) && record.state === 'active').flatMap(record => Array.isArray(record.tasks) ? record.tasks : []);
+  const tasks = currentRuns(records).filter(record => record.state === 'active').flatMap(record => Array.isArray(record.tasks) ? record.tasks : []);
   const running = tasks.filter(task => task.state === 'running').length, done = tasks.filter(task => task.state === 'completed').length;
   return tasks.length ? `Tool calls: ${running} running · ${done}/${tasks.length} done` : '';
 };
@@ -28,7 +33,7 @@ export const summary = records => {
 export function headerCount(records, tab = 'agents') {
   const list = Array.isArray(records) ? records : [];
   if (tab === 'jobs') { const open = list.filter(record => record.backgroundJob === true && ['open', 'active'].includes(record.state) && !['ended', 'finished', 'stopped'].includes(record.jobState)).length; return open ? `${open} open` : ''; }
-  const runs = list.filter(record => shownInAgents(record) && ['active', 'queued', 'pending'].includes(record.state)).length;
+  const runs = currentRuns(list).filter(record => ['active', 'queued', 'pending'].includes(record.state)).length;
   return summary(list) || (runs ? `${runs} active` : '');
 }
 export function visibleWork(records, { finished = 3 } = {}) {

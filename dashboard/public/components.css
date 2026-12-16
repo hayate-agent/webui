@@ -236,6 +236,8 @@
   /* What the step does (up to two lines), then role · model on its own line under it: both stay readable in a narrow panel. */
   .work-dispatch-open > .work-task-label { flex: 1 1 0; min-width: 0; white-space: normal; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
   span.work-dispatch-open { cursor: default; }
+  .work-dispatch-step { flex-wrap: wrap; row-gap: 2px; }
+  .work-dispatch-tools { flex: 1 1 100%; min-width: 0; padding-left: 19px; }
   .work-dispatch-step[data-planned="true"] { opacity: .7; }
   .work-card[data-stale="true"].work-dispatch { opacity: .7; }
   .work-dispatch-role { min-width: 0; flex: 1 0 100%; padding-left: 19px; font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }

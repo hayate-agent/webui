@@ -39,7 +39,7 @@ export function validFolderName(name) {
 
 /** Loopback-only HTTP surface, reached through the dashboard's same-origin proxy.
  * This is not a remotely deployable multiuser authentication service. */
-export async function createPiService({ directory, roots, port = 0, executable = 'pi', makeRpc = options => new PersistentRpc({ directory, ...options }), sessionRoots = [], sinks = [], workDirectory, defaultCwd }) {
+export async function createPiService({ directory, roots, port = 0, executable = 'pi', makeRpc = options => new PersistentRpc({ directory, ...options }), sessionRoots = [], sinks = [], workDirectory, defaultCwd, observePhase }) {
   if (!roots?.length) throw Error('Explicit workspace roots required');
   const allowed = await Promise.all(roots.map(root => realpath(root)));
   let configuredDefault;
@@ -108,7 +108,18 @@ export async function createPiService({ directory, roots, port = 0, executable =
   const normalizer = createPiEventNormalizer(log, { flushMs: 100 });
   let reactions;   // created below, once `remotePage` exists
   const toolRun = createToolRun();   // tool calls of the current/last turn, for the Agents panel
+  // Optional isolated benchmark sink: no session identifiers, messages or tool data.
+  const phase = name => {
+    if (!observePhase) return;
+    try { Promise.resolve(observePhase({ phase:name, ms:performance.now() })).catch(()=>{}); } catch { /* diagnostic only */ }
+  };
   const recordEvent = ({ sessionId, event }) => {
+    if (observePhase) {
+      if (event.type==='tool_execution_start') phase('tool-start');
+      if (event.type==='tool_execution_end') phase('tool-end');
+      if (event.type==='agent_start') phase('turn');
+      if (event.type==='agent_settled') phase('settled');
+    }
     lastUse.set(sessionId, Date.now());
     if (event.type === 'session_info_changed') {
       const name = event.name ?? event.sessionName;
@@ -987,6 +998,7 @@ export async function createPiService({ directory, roots, port = 0, executable =
       if (images.length && !worker && !nativeOwner?.features.includes('image-prompt-v1')) return json(409, { error: 'Reload this PI connector to enable image messages' });
       if (worker && action === 'prompt') worker.initialSnapshot = undefined;
       if (!worker && action === 'prompt' && piMode === 'idle' && !nativeOwner?.features.includes('idle-prompt-v1')) return json(409, { error: nativeOwner ? 'Reload this PI connector to enable send when idle' : 'Session has no connected owner', code: 'not-delivered', reason: nativeOwner ? 'idle-reload' : 'unavailable' });
+      if (action === 'prompt') phase('ingress');
       const dispatch = () => worker ? worker.command(action, action === 'prompt' ? { message: body.text, ...(images.length ? { images } : {}), ...(piMode ? { streamingBehavior: piMode } : {}) } : {}) : owners.command(id, action, action === 'prompt' ? { text: body.text, ...(piMode ? { mode: piMode } : {}), ...(images.length ? { images } : {}) } : body);
       if (trackedIdle) {
         const receipt = { fingerprint, status: 'queued' }; idleSubmissions.set(key, receipt);

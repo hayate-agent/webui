@@ -14,7 +14,8 @@ const records = { s1: [
   ...Array.from({ length: 5 }, (_, i) => ({ id: 'old' + i, source: 'router', state: 'returned', updatedAt: 1, hiddenTasks: 0, tasks: [{ id: 'o', label: 'Old run ' + i, state: 'completed' }] })),
 ], s2: [], s3: [
   { id: 'main3', source: 'turn', state: 'active', goal: 'Refactor the importer', updatedAt: 5, hiddenTasks: 0, tasks: [] },
-  { id: 'run-step2', source: 'worker', dispatchId: 'd0d0d0d0-1111-2222-3333-444444444444', step: 1, role: 'high', model: 'anthropic/claude-opus-5-5', state: 'active', goal: 'Rewrite the parser', updatedAt: 5, hiddenTasks: 0, tasks: [],
+  { id: 'run-step2', source: 'worker', dispatchId: 'd0d0d0d0-1111-2222-3333-444444444444', step: 1, role: 'high', model: 'anthropic/claude-opus-5-5', state: 'active', goal: 'Rewrite the parser', updatedAt: 5, hiddenTasks: 0,
+    tasks: [{ id:'r', label:'read', state:'completed' }, { id:'b', label:'bash', state:'running' }],
     ...(process.argv.includes('--plan') ? { stepTitle: 'Rewrite the parser', stepIndex: 1, dispatchPlan: { title: 'Modernise the importer', mode: 'sequential', steps: [
       { id: 0, index: 0, role: 'simple', title: 'List the importer files', state: 'done' }, { id: 1, index: 1, role: 'high', title: 'Rewrite the parser', state: 'running' },
       { id: 2, index: 2, role: 'medium', title: 'Run the importer tests and fix failures', state: 'pending' }] } } : {}) },
@@ -300,6 +301,10 @@ try {
     await page.getByRole('button', { name: 'Dispatch chat', exact: true }).first().click();
     const dispatch = page.locator('.work-dispatch[data-dispatch-id="d0d0d0d0-1111-2222-3333-444444444444"]');
     await dispatch.waitFor({ timeout: 9000 });
+    const calls = dispatch.locator('[data-work-id="run-step2"] .work-dispatch-tools .work-task-label');
+    assert.deepEqual(await calls.allTextContents(), ['bash','read']);
+    assert.equal((await toolCount.textContent()).trim(), 'Tool calls: 1 running · 1/2 done');
+    assert.equal(await dispatch.locator('[data-planned] .work-dispatch-tools').count(), 0);
     const rows = await dispatch.locator('.work-dispatch-step').evaluateAll(rows => rows.map(row => [row.querySelector('.work-task-label').textContent, row.querySelector('.work-dispatch-role').textContent, row.dataset.state]));
     if (process.argv.includes('--plan')) {
       // With the Dispatcher's plan: what each step does, and the not-yet-started step with the role the Dispatcher chose for it.
@@ -318,6 +323,17 @@ try {
       assert.equal(await dispatch.locator('.work-card-state').textContent(), '1/2 sub-tasks done');
     }
     assert.equal(await page.locator('.work-card[data-work-id^="run-step"]').count(), 0, 'sub-task runs (and older attempts) are not repeated as separate cards');
+    const current = records.s3.find(record => record.id === 'run-step2');
+    records.s3.push({ ...current, id: 'old-attempt', updatedAt: 1, tasks: [{ id:'old', label:'obsolete', state:'running' }] });
+    current.dispatchStatus = { phase:'held', causeStep:1 };
+    current.tasks.push(...['check', 'verify', 'test'].map(label => ({ id:label, label, state:'running' })));
+    await dispatch.getByText('+2 more · 1 running', { exact:true }).waitFor({ timeout:9000 });
+    assert.deepEqual(await calls.allTextContents(), ['bash','check','verify']);
+    assert.match(await dispatch.textContent(), /Waiting on step 1 · Assessment stalled/);
+    assert.equal((await toolCount.textContent()).trim(), 'Tool calls: 4 running · 1/5 done');
+    await page.setViewportSize({ width: 390, height: 844 });
+    assert.ok(await dispatch.evaluate(node => node.scrollWidth <= node.clientWidth + 1));
+    await page.setViewportSize({ width: 1400, height: 900 });
     await dispatch.locator('.work-dispatch-step[data-work-id="run-step2"] button').focus(); await page.keyboard.press('Space');
     await page.locator('.work-panel-inline:not([hidden])').waitFor({ timeout: 5000 });
     const order = await page.evaluate(() => [...document.querySelectorAll('.work-panel-body > *')].map(node => node.classList.contains('work-dispatch') ? 'dispatch' : node.dataset.workId ?? node.textContent.trim()));
