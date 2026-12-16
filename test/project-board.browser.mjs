@@ -20,8 +20,8 @@ try {
   });
   let saved=[];
   await page.exposeFunction('request', (path, data) =>
-    path.endsWith('/automation') ? {bindings:[{id:'docs',provider:'feed',options:[{key:'import',label:'Importieren'}],rules:saved=data?.rules??saved,audit:[]}]} : path.endsWith('status')
-      ? { agents, connection: service.connection, projectAddon:1 }
+    path.endsWith('/alerts/displayed') ? {ok:service.alertDisplayed(data.task,data.id)} : path.endsWith('/automation') ? {bindings:[{id:'docs',provider:'feed',options:[{key:'import',label:'Importieren'}],rules:saved=data?.rules??saved,audit:[]}]} : path.endsWith('status')
+      ? { agents, connection: service.connection, projectAddon:1,decisions:service.decisions() }
       : service.tool({ kind: 'operator' }, path.split('/').pop(), data),
   );
   await page.goto('http://localhost/');
@@ -99,6 +99,24 @@ try {
   await page.getByLabel('Projektsteuerung schließen').click();
   await page.locator('.project-board').waitFor({ state: 'detached' });
   assert.equal(await page.evaluate(() => window.chat.id), 'Controller');
+  const [receipt]=service.inspections();
+  service.supervise(new Map([[receipt.event,true]]));
+  const operator={kind:'operator'};
+  const project=(await service.run(operator,'list_projects',{})).projects[0].ref;
+  const call=async(action,args)=>(await service.run(operator,'invoke_provider_action',{project,action:'board.'+action,arguments:args})).result;
+  const board=await call('read',{}), card=board.cards.find(t=>t.terminal);
+  await call('decision',{version:board.version,id:card.id,assignment:card.assignment,event:receipt.event,outcome:'escalate',category:'permission',question:'Wer darf die Testumgebung freigeben?',note:'Diagnostic event 118'});
+  await page.evaluate(async()=>{const {openProjectBoard}=await import('/project-board.js');openProjectBoard({request:window.request});});
+  await click('Meine Entscheidungen · 1');
+  await click('Aufgabe öffnen');
+  await page.getByLabel('Deine Antwort').fill('Das Betriebsteam');
+  assert.equal(await page.getByText('Diagnostic event 118',{exact:true}).isVisible(),false);
+  await click('Technische Details');
+  await page.getByText('Diagnostic event 118',{exact:true}).waitFor();
+  assert.ok((await call('read',{})).cards.find(t=>t.id===card.id).alert.displayedAt);
+  await click('Antwort senden');
+  await page.getByLabel('Deine Antwort').waitFor({state:'detached'});
+  assert.equal(service.decisions().length,0);
   console.log('Project board browser flow passed');
 } finally {
   await browser.close();

@@ -93,11 +93,18 @@ export function createWorkItemsService({ storage, instanceId, label = 'WebUI', n
     return visible(next);
   });
 
+  // Operator-only inbox projection. It has no separate mutable lifecycle:
+  // answering the original card or changing its lane removes the entry.
+  const personal = principal => principal.kind==='operator' ? board.decisions().map(d=>({
+    id:'decision-'+d.id,project:d.project,title:'Entscheidung · '+d.title,description:d.question,
+    author:'system',assignees:['operator'],nativeStatus:'open',completed:false,
+    extra:{decision:{task:d.task,id:d.id}},
+  })) : [];
   function adapter(principal) {
     return {
       status: 'ready',
-      list_tasks: () => storage.list(scope, 'task').filter(t => permissions(principal, projectOf(t)).has('read')).map(visible),
-      get_task: ({ task }) => { const t = find(get('task', task), 'Task'); require(principal, projectOf(t), 'read'); return visible(t); },
+      list_tasks: () => [...personal(principal), ...storage.list(scope, 'task').filter(t => permissions(principal, projectOf(t)).has('read')).map(visible)],
+      get_task: ({ task }) => { if (task.startsWith('decision-')) return find(personal(principal).find(t=>t.id===task),'Task'); const t = find(get('task', task), 'Task'); require(principal, projectOf(t), 'read'); return visible(t); },
       list_projects: () => storage.list(scope, 'project').filter(p => permissions(principal, p.id).has('read')).map(({ id, title, archived }) => ({ id, title: archived ? `[Archiv] ${title}` : title })),
       get_project: ({ project }) => { const p = find(get('project', project), 'Project'); require(principal, p.id, 'read'); return { id: p.id, title: p.title }; },
       create_project: ({ title }) => { const p = { id: randomUUID(), title, createdAt: stamp(), createdBy: agentKey(principal) }; put('project', p.id, p); return { id: p.id, title }; },
@@ -342,7 +349,7 @@ export function createWorkItemsService({ storage, instanceId, label = 'WebUI', n
       if (!p.archived && get('board',p.id)?.controller) board.supervise(p.id, now(), observations);
     }
   };
-  return { connection, scope, label, assignmentIndex, alerts:board.alerts, alertDisplayed:board.alertDisplayed, supervise, inspections, handoffs:board.handoffs, settled:board.settled, recordEvidence: board.recordEvidence, run, tool, adapter, permissions, getAcl, setAcl, syncAgents, issueGrant, finishEnrollmentGrant, authenticate, prune, pending, ack,
+  return { connection, scope, label, assignmentIndex, alerts:board.alerts, decisions:board.decisions, alertDisplayed:board.alertDisplayed, supervise, inspections, handoffs:board.handoffs, settled:board.settled, recordEvidence: board.recordEvidence, run, tool, adapter, permissions, getAcl, setAcl, syncAgents, issueGrant, finishEnrollmentGrant, authenticate, prune, pending, ack,
     agent: id => get('agent', id), agents: () => storage.list(scope, 'agent'), record: (kind, id, data) => data === undefined ? get(kind, id) : put(kind, id, data) };
 }
 export { ops, problem, WorkError };

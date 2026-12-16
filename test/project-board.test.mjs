@@ -273,7 +273,7 @@ test('stale assignments recur after backoff, with no duplicate worker or control
   await note('lead',reminder.task.ref,'Checked');
   const task=(await read()).cards.find(t=>t.key==='A');
   await assert.rejects(service.run(agent('lead'),'complete_task',{task:reminder.task.ref}),/Unresolved terminal/);
-  await change(agent('lead'),'decision',{id:task.id,event:event.id,assignment:task.assignment,outcome:'escalate',note:'Check abandoned checkout'});
+  await change(agent('lead'),'decision',{id:task.id,event:event.id,assignment:task.assignment,outcome:'escalate',category:'permission',question:'Wer darf den Arbeitsbereich prüfen?',note:'Check abandoned checkout'});
   await service.run(agent('lead'),'complete_task',{task:reminder.task.ref});
   const restored=createWorkItemsService({storage,instanceId:'controller-test',now:()=>now});
   now+=120000; restored.supervise(observations);
@@ -323,7 +323,7 @@ test('immediate terminal decision survives SQLite restart, deadline alone cannot
   restored.supervise(new Map([[event.id,true]]));
   assert.deepEqual(restored.pending('lead').map(e=>e.id),[reminder.id]);
   const invoke=async(principal,action,args={})=>(await restored.run(principal,'invoke_provider_action',{project,action:'board.'+action,arguments:args})).result;
-  const decide=async(p,outcome,eventId=event.id)=>invoke(p,'decision',{version:(await invoke(operator,'read')).version,id:a.id,assignment:a.assignment,event:eventId,outcome,note:'External permission missing; checkout checked'});
+  const decide=async(p,outcome,eventId=event.id)=>invoke(p,'decision',{version:(await invoke(operator,'read')).version,id:a.id,assignment:a.assignment,event:eventId,outcome,category:'permission',question:'Wer darf den Zugriff freigeben?',note:'External permission missing; checkout checked'});
   await assert.rejects(decide(operator,'park',event.id+1));
   await assert.rejects(decide(agent('lead'),'park'));
   await decide(agent('lead'),'escalate');
@@ -358,6 +358,39 @@ test('active child attestation keeps the checkout and does not replay; correctio
   assert.equal(service.pending('dev').length,0);
   await change(agent('dev'),'move',{id:b.id,lane:'blocked',note:'child stopped; needs owner'});
   assert.equal(service.pending('dev')[0].task.title,'fix');
+});
+
+test('internal holds stay on the card; only explicit questions enter the operator inbox',async()=>{
+  const {service,change,read}=await setup();
+  await change(operator,'plan',{cards:[{key:'A',title:'work'}]});
+  const event=service.pending('dev')[0];
+  service.ack(event.id,{streamId:'worker',messageId:'m'});
+  service.supervise(new Map([[event.id,true]]));
+  const a=(await read()).cards.find(t=>t.key==='A');
+  const args={id:a.id,assignment:a.assignment,event:event.id,note:'internal details'};
+  await assert.rejects(change(agent('lead'),'decision',{...args,outcome:'escalate'}),/category/);
+  await change(agent('lead'),'follow_up',{id:a.id,owner:'lead',minutes:5,note:'check existing child'});
+  await change(agent('lead'),'decision',{...args,outcome:'investigate'});
+  assert.deepEqual(service.decisions(),[]);
+  const question={...args,outcome:'escalate',category:'permission',question:'Wer erteilt den Zugriff?'};
+  await change(agent('lead'),'decision',question);
+  await change(agent('lead'),'decision',question);
+  const [d]=service.decisions();
+  await change(agent('dev'),'decision',{...args,outcome:'active_child',note:'child still writing'});
+  assert.deepEqual(service.decisions(),[d]);
+  await assert.rejects(change(operator,'decision',{...args,outcome:'park'}));
+  const inbox=(await service.run(operator,'list_tasks',{})).tasks.filter(t=>t.extra.decision);
+  assert.equal(inbox.length,1);
+  assert.equal(inbox[0].description,question.question);
+  assert.equal(inbox[0].assignees.length,1);
+  await assert.rejects(service.run(agent('lead'),'get_task',{task:inbox[0].ref}));
+  const answer={...args,outcome:'answer',alertId:d.id,note:'owner'};
+  await assert.rejects(change(agent('lead'),'decision',answer));
+  await assert.rejects(change(operator,'decision',{...answer,alertId:'old'}));
+  await change(operator,'decision',answer);
+  await assert.rejects(change(operator,'decision',{...args,outcome:'park'}));
+  assert.deepEqual(service.decisions(),[]);
+  assert.equal(service.pending('dev').length,0);
 });
 
 test('late terminal response from the previous stream does not apply to a new assignment',async()=>{
