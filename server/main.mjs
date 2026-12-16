@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { readListenerTLS, bindListenerLifecycle } from './lifecycle.mjs';
 import { createDashboard } from './server.mjs';
-import { startCentralWorkItems } from './work-items/index.mjs';
+import { startCentralWorkItems, defaultDataDirectory } from './work-items/index.mjs';
 import { startMachineSync } from './work-items/sync.mjs';
 import { workItemsSetup } from './work-items/http.mjs';
 const origin = process.env.HAYATE_DASHBOARD_ORIGIN ?? 'http://127.0.0.1:3210';
@@ -12,6 +12,10 @@ if (!['combined', 'api-only'].includes(mode)) throw Error('HAYATE_WEBUI_MODE mus
 const tls = await readListenerTLS(origin);
 // Central Work Items in this backend's data directory (HAYATE_WEBUI_DATA_DIR); HAYATE_WORK_ITEMS=0 turns them off.
 const workItems = process.env.HAYATE_WORK_ITEMS === '0' ? undefined : await startCentralWorkItems({ id: process.env.HAYATE_WEBUI_INSTANCE_ID, label: process.env.HAYATE_WEBUI_NAME || new URL(origin).host });
+if (workItems?.service && process.env.HAYATE_PROJECT_ADDON) {
+  const {loadProjectAddon}=await import('./work-items/addon.mjs');
+  workItems.addon=await loadProjectAddon({service:workItems.service,directory:defaultDataDirectory(),entry:process.env.HAYATE_PROJECT_ADDON,config:process.env.HAYATE_PROJECT_ADDON_CONFIG});
+}
 const setup = workItems?.service && workItemsSetup({ service: workItems.service, origin });
 const grantFile = process.env.HAYATE_WORK_ITEMS_MACHINE_GRANT_FILE;
 const ca = process.env.HAYATE_AGENT_CA_FILE ? await readFile(process.env.HAYATE_AGENT_CA_FILE) : undefined;
@@ -32,5 +36,5 @@ const machineSync = setup && grantFile ? startMachineSync({ service: workItems.s
 { intervalMs: Number(process.env.HAYATE_WORK_ITEMS_SYNC_INTERVAL_MS) || 60000 }) : undefined;
 bindListenerLifecycle(dashboard, tls, {
   beforeStop: () => machineSync?.stop(),
-  afterStop: () => workItems?.stop(),
+  afterStop: async () => { try { await workItems?.addon?.stop(); } finally { workItems?.stop(); } },
 });

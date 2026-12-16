@@ -188,6 +188,10 @@ export function openProjectBoard({ request, openChat, peer, loadAssignments=asyn
       await chat.open(board.controller,{title:projectTitle.slice(0,90),name:names.get(board.controller)??'Steuerung',key:await stableUuid(project,board.controller),project,goal:board.goal},card);
     };
     if(!board.archived)summary.append(settings);
+    if (!board.archived && status.projectAddon===1) summary.append(button('Automatisierung',async()=>{
+      const {openAutomation}=await import('/project-automation.js');
+      await openAutomation({project,request,show,button,el});
+    }));
     if(board.controller && !board.archived)summary.append(button('Projektchat',()=>talk()));
     if(project.split('.')[2]!==btoa('default').replaceAll('=','')){
       const lifecycle=async(operation,confirm)=>{

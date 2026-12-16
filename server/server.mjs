@@ -41,7 +41,7 @@ export async function createDashboard({ origin, upstream, desktop, piUpstream, h
   // Central Work Items (server/work-items): answered here, in the WebUI backend. The operator is the signed-in WebUI
   // session; the connected agents are that operator's roster on the agent API.
   const workItemsHeaders = req => ({ host: apiOrigin.host, ...(req.headers.cookie ? { cookie: req.headers.cookie } : {}) });
-  const workItemsHttp = workItems && createWorkItemsHttp({ service: workItems.service, setup: workItems.setup, machineSync: workItems.machineSync, origin: publicURL.origin, operator: async req => {
+  const workItemsHttp = workItems && createWorkItemsHttp({ addon: workItems.addon, service: workItems.service, setup: workItems.setup, machineSync: workItems.machineSync, origin: publicURL.origin, operator: async req => {
     await authorizeSpeech(req);
     let agents;
     try {
@@ -103,6 +103,10 @@ export async function createDashboard({ origin, upstream, desktop, piUpstream, h
       // PUT only for the operator settings of the Work Items due-task dispatch; everything else keeps the narrow method set.
       const dueSettings = req.method === 'PUT' && url.pathname === '/api/workspace/work-items/due';
       if (!device && !dueSettings && !['GET', 'HEAD', 'POST', 'DELETE'].includes(req.method)) return refuse(405);
+      if (workItemsHttp && workItems.addon && url.pathname.startsWith(WORK_ITEMS_PREFIX + '/hooks/')) {
+        if (req.method !== 'POST' || req.headers.origin !== undefined || req.headers.cookie !== undefined || req.headers['sec-fetch-site'] !== undefined || req.headers.authorization !== undefined) return refuse(403);
+        await workItemsHttp(req,res,url); return;
+      }
       const machine = req.method === 'POST' && ['/api/agent-link/v1/enroll', '/api/agent-link/v1/leave', ...(workItemsHttp ? WORK_ITEMS_MACHINE : [])].includes(url.pathname)
         && !req.headers.origin && !req.headers.cookie && !req.headers['sec-fetch-site'];
       // The exact cookie-free native JSON exchange requires the one-time PKCE

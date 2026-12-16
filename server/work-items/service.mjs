@@ -302,6 +302,10 @@ export function createWorkItemsService({ storage, instanceId, label = 'WebUI', n
         put('task',t.id,{...t,sessions:[...(t.sessions??[]),session]});
       }
     }
+    // A pause/ACL change during submission must not consume the only delivery.
+    const link=get('assignment-link',String(seq));
+    const card=link && get('task',link.taskId);
+    if (card?.board && card.board.assignment===link.assignment && !currentDelivery(card,link)) return;
     storage.ack(scope,seq);
   });
   // Backfill existing rows before startup pruning. Durable links follow task lifetime.
@@ -330,12 +334,13 @@ export function createWorkItemsService({ storage, instanceId, label = 'WebUI', n
     for(const t of tasks.values())for(const session of t.sessions??[])out.push({task:t.id,agent:session.agent,stream:session.stream,event:session.event,messageId:session.messageId});
     return out;
   }
-  const supervise = () => {
+  const inspections = () => board.inspections(now());
+  const supervise = (observations = new Map()) => {
     for (const p of storage.list(scope,'project')) {
-      if (!p.archived && get('board',p.id)?.controller) board.supervise(p.id, now());
+      if (!p.archived && get('board',p.id)?.controller) board.supervise(p.id, now(), observations);
     }
   };
-  return { connection, scope, label, assignmentIndex, supervise, handoffs:board.handoffs, settled:board.settled, recordEvidence: board.recordEvidence, run, tool, adapter, permissions, getAcl, setAcl, syncAgents, issueGrant, finishEnrollmentGrant, authenticate, prune, pending, ack,
+  return { connection, scope, label, assignmentIndex, supervise, inspections, handoffs:board.handoffs, settled:board.settled, recordEvidence: board.recordEvidence, run, tool, adapter, permissions, getAcl, setAcl, syncAgents, issueGrant, finishEnrollmentGrant, authenticate, prune, pending, ack,
     agent: id => get('agent', id), agents: () => storage.list(scope, 'agent'), record: (kind, id, data) => data === undefined ? get(kind, id) : put(kind, id, data) };
 }
 export { ops, problem, WorkError };

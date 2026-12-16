@@ -50,7 +50,11 @@ export function memoryStorage() {
     prune({ now = Date.now(), completedTaskMs, eventMs }) {
       const out = { tasks: 0, events: 0, grants: 0 };
       for (const [k, row] of rows) if (expired(row.kind, row.data, now, completedTaskMs)) { rows.delete(k); out[row.kind === 'task' ? 'tasks' : 'grants']++; }
-      for (let i = log.length - 1; i >= 0; i--) if (log[i].createdAt < now - eventMs) { log.splice(i, 1); out.events++; }
+      for (let i = log.length - 1; i >= 0; i--) if (log[i].createdAt < now - eventMs) {
+        const {scope,data,deliveredAt} = log[i];
+        if (!deliveredAt && data.assignment && rows.get(key(scope,'task',data.taskId))?.data.board?.assignment === data.assignment) continue;
+        log.splice(i, 1); out.events++;
+      }
       return out;
     },
     close() {},
@@ -78,7 +82,9 @@ export async function sqliteStorage({ directory, file = 'work-items.sqlite' }) {
     ack: 'UPDATE events SET delivered_at = ? WHERE scope = ? AND seq = ?',
     pruneTasks: `DELETE FROM records WHERE kind = 'task' AND json_extract(data, '$.completed') = 1 AND COALESCE(json_extract(data, '$.completedAt'), json_extract(data, '$.updatedAt'), '') < ?`,
     pruneGrants: `DELETE FROM records WHERE kind IN ('grant', 'enrollment') AND json_extract(data, '$.expiresAt') <= ?`,
-    pruneEvents: 'DELETE FROM events WHERE created_at < ?',
+    pruneEvents: `DELETE FROM events WHERE created_at < ? AND (delivered_at IS NOT NULL OR NOT EXISTS (
+      SELECT 1 FROM records r WHERE r.scope=events.scope AND r.kind='task' AND r.id=json_extract(events.data,'$.taskId')
+        AND json_extract(r.data,'$.board.assignment')=json_extract(events.data,'$.assignment')))`,
   }).map(([name, sql]) => [name, db.prepare(sql)]));
   let depth = 0;
   const event = row => ({ seq: Number(row.seq), ...JSON.parse(row.data) });

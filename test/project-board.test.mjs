@@ -110,7 +110,271 @@ async function setup(storage = memoryStorage(), now = Date.now) {
   return { service, project, call, change, note, read };
 }
 
-test('backend nudges a stale project once per state, not per tick, including after restart',async()=>{
+test('P1: implementation slots are durable across projects and never share a workspace',async()=>{
+  const storage=memoryStorage();
+  const {service,change,read}=await setup(storage);
+  const limits={agent:'dev',implementation:2,review:1};
+  await assert.rejects(change(agent('lead'),'capacity',limits));
+  await change(operator,'capacity',limits);
+  await change(operator,'configure',{...config,limit:3});
+  const card=(key,workspace)=>({key,title:key,workspace,worker:'dev'});
+  await change(agent('lead'),'plan',{cards:[card('A','alpha'),card('B','alpha'),card('C','beta')]});
+  assert.deepEqual(service.pending('dev').map(e=>e.task.title),['A','C']);
+  const first=await read();
+  assert.equal(first.scheduling.free,1);
+  assert.equal(first.cards[1].waitingReason,'workspace-busy');
+  const other=(await service.run(operator,'create_project',{title:'Second'})).project.ref;
+  const invoke=async(action,args)=> (await service.run(operator,'invoke_provider_action',{
+    project:other,action:'board.'+action,arguments:args})).result;
+  const {version}=await invoke('configure',{version:0,...config});
+  await invoke('plan',{version,cards:[card('D','gamma')]});
+  assert.equal((await invoke('read',{})).cards[0].waitingReason,'worker-limit');
+  const restored=createWorkItemsService({storage,instanceId:'controller-test'});
+  restored.syncAgents(team);
+  assert.equal(restored.pending('dev').length,2);
+  await change(agent('dev'),'move',{id:first.cards[2].id,lane:'blocked',note:'Needs fixture'});
+  assert.deepEqual(restored.pending('dev').map(e=>e.task.title),['A','D']);
+  assert.equal((await read()).cards[1].lane,'ready');
+});
+
+test('P1: legacy workers need isolation before concurrent starts; the project cap still applies',async()=>{
+  const {service,change,read}=await setup();
+  await change(operator,'capacity',{agent:'dev',implementation:3,review:1});
+  await change(operator,'plan',{cards:[{key:'A',title:'old',worker:'dev'},
+    {key:'B',title:'new',workspace:'new',worker:'dev'}]});
+  assert.equal((await read()).cards[1].waitingReason,'project-limit');
+  await change(operator,'configure',{...config,limit:2});
+  assert.equal((await read()).cards[1].waitingReason,'isolation-required');
+  assert.equal(service.pending('dev').length,1);
+});
+
+test('P1: interface evidence unlocks preparation, not acceptance; hard edges survive replanning',async()=>{
+  const {service,change,read}=await setup();
+  await change(operator,'configure',{...config,limit:2});
+  await change(agent('lead'),'plan',{cards:[{key:'A',title:'API',worker:'dev'},
+    {key:'B',title:'client',dependencies:[{key:'A',type:'interface'}]},
+    {key:'C',title:'deploy',after:['A']}]});
+  const [a,b,c]=(await read()).cards;
+  assert.equal(b.waitingReason,'dependency');
+  await assert.rejects(change(agent('lead'),'plan',{cards:[{existing:c.id,key:'C',dependencies:[{key:'A',type:'approval'}]}]}),/operator/);
+  await assert.rejects(change(agent('dev'),'contract',{id:a.id,note:'v1'}));
+  await change(agent('lead'),'contract',{id:a.id,note:'verified schema v1'});
+  assert.equal(service.pending('second')[0].task.title,'client');
+  await change(agent('second'),'move',{id:b.id,lane:'review',note:'tests'});
+  await assert.rejects(change(agent('lead'),'move',{id:b.id,lane:'done',note:'checked'}),/Prerequisites/);
+  assert.equal((await read()).cards[2].lane,'ready');
+  await change(operator,'move',{id:a.id,lane:'done'});
+  assert.equal((await read()).cards[2].lane,'in_progress');
+  await change(operator,'move',{id:a.id,lane:'ready'});
+  assert.deepEqual((await read()).cards[1].waits.start,['A']);
+});
+
+test('P1: prepared work releases its slot; integration and approval gates open at different stages',async()=>{
+  const {service,change,read}=await setup();
+  await change(operator,'configure',{...config,limit:2});
+  const edge=(key,type)=>({key,title:key,dependencies:[{key:'A',type}]});
+  await change(agent('lead'),'plan',{cards:[{key:'A',title:'source'},edge('B','integration'),edge('C','approval')]});
+  const [a,b,c]=(await read()).cards;
+  await change(agent('second'),'move',{id:b.id,lane:'review',note:'prepared'});
+  assert.equal(service.pending('lead').length,0);
+  assert.equal((await read()).cards[1].waitingReason,'integration');
+  assert.equal(service.pending('second')[0].task.title,'C');
+  await change(agent('second'),'move',{id:c.id,lane:'review',note:'checked'});
+  assert.equal(service.pending('lead').length,1);
+  await assert.rejects(change(agent('lead'),'move',{id:c.id,lane:'done',note:'verified'}),/Prerequisites/);
+  await change(operator,'configure',{...config,paused:true});
+  await change(operator,'move',{id:a.id,lane:'done'});
+  assert.equal(service.pending('lead').length,0);
+  await change(operator,'configure',config);
+  service.syncAgents(team);
+  assert.deepEqual(service.pending('lead').map(e=>e.task.title).sort(),['B','C']);
+  await change(agent('lead'),'move',{id:c.id,lane:'done',note:'verified'});
+  assert.equal((await read()).cards[2].lane,'done');
+});
+
+test('P1: peer review slots are independent and freed on verdict',async()=>{
+  const {change,call,read,service}=await setup();
+  await change(operator,'plan',{cards:['A','B'].map(key=>({key,title:key,worker:'dev'}))});
+  const [a,b]=(await read()).cards;
+  const sha='a'.repeat(40);
+  for(const card of [a,b]) {
+    await change(agent('dev'),'move',{id:card.id,lane:'review',note:'tests'});
+    await call(agent('lead'),'evidence',{id:card.id,sha,url:'https://forge.example/dev/repo/pulls/'+card.key,
+      state:'open',ci:'success',review:'missing',comments:0});
+  }
+  const request=id=>change(agent('lead'),'request_review',{id,reviewer:'second',note:'check'});
+  await request(a.id);
+  await assert.rejects(request(b.id),/capacity/);
+  assert.equal((await read()).scheduling.workers[1].reviewing,1);
+  await change(agent('second'),'review_result',{id:a.id,sha,note:'verified',verdict:'approved'});
+  await request(b.id);
+  assert.equal(service.pending('second').length,1);
+});
+
+test('P1: last approval gate wakes controller once without reassigning the worker',async()=>{
+  const {service,change,read}=await setup();
+  await change(operator,'configure',{...config,limit:2});
+  await change(operator,'plan',{cards:[{key:'A',title:'source',worker:'dev'},
+    {key:'B',title:'client',worker:'second',dependencies:[{key:'A',type:'approval'}]}]});
+  const [a,b]=(await read()).cards;
+  await change(agent('second'),'move',{id:b.id,lane:'review',note:'tests'});
+  service.ack(service.pending('lead')[0].id);
+  await change(operator,'move',{id:a.id,lane:'done'});
+  service.supervise(); service.supervise();
+  assert.equal(service.pending('second').length,0);
+  assert.equal(service.pending('lead').length,1);
+  assert.ok(service.pending('lead')[0].task.description.includes(b.id));
+});
+
+test('P1: mixed cycles and conflicting dependency formats roll back atomically',async()=>{
+  const {read,change}=await setup();
+  const b={key:'B',title:'B',dependencies:[{key:'A',type:'approval'}]};
+  await assert.rejects(change(operator,'plan',{cards:[{key:'A',title:'A',after:['B']},b]}),/Cyclic/);
+  await assert.rejects(change(operator,'plan',{cards:[{...b,after:[]}]}),/either/);
+  assert.equal((await read()).cards.length,0);
+});
+
+test('P1: stalled chain reaches controller; scheduled follow-up survives restart, fires once and never restarts work',async()=>{
+  let now=Date.now(); const storage=memoryStorage();
+  const {service,change,read,note}=await setup(storage,()=>now);
+  await change(operator,'plan',{cards:[{key:'A',title:'source'},{key:'B',title:'dependent',after:['A']}]});
+  const [a,b]=(await read()).cards;
+  await change(operator,'move',{id:a.id,lane:'rejected'});
+  now+=1800001; service.supervise();
+  const reminder=service.pending('lead')[0].task;
+  assert.ok(reminder.description.includes(b.id));
+  const follow={id:b.id,owner:'API team',note:'revised contract',minutes:2};
+  await assert.rejects(change(agent('dev'),'follow_up',follow));
+  await change(agent('lead'),'follow_up',follow);
+  await assert.rejects(change(agent('lead'),'follow_up',{...follow,minutes:5}),/postpone/);
+  await note('lead',reminder.ref,'Waiting for API team');
+  await service.run(agent('lead'),'complete_task',{task:reminder.ref});
+  const restored=createWorkItemsService({storage,instanceId:'controller-test',now:()=>now});
+  now+=119999; restored.supervise(); assert.equal(restored.pending('lead').length,0);
+  now++; restored.supervise(); restored.supervise();
+  assert.equal(restored.pending('lead').length,1);
+  assert.equal((await read()).cards[1].lastFollowUp.owner,'API team');
+  assert.equal(restored.pending('dev').length,0);
+});
+
+test('stale assignments recur after backoff, with no duplicate worker or controller starts',async()=>{
+  let now=Date.now(); const storage=memoryStorage();
+  const {service,change,note,read}=await setup(storage,()=>now);
+  await change(operator,'configure',{...config,remindMinutes:1});
+  await change(operator,'plan',{cards:[{key:'A',title:'Work'}]});
+  const event=service.pending('dev')[0];
+  service.ack(event.id,{streamId:'worker',messageId:'m'});
+  now+=60001;
+  assert.deepEqual(service.inspections(),[{agent:'dev',event:event.id,stream:'worker'}]);
+  const observations=new Map([[event.id,true]]);
+  service.supervise(observations);
+  const reminder=service.pending('lead')[0];
+  assert.match(reminder.task.description,/terminal without transition/);
+  await note('lead',reminder.task.ref,'Checked');
+  await service.run(agent('lead'),'complete_task',{task:reminder.task.ref});
+  const restored=createWorkItemsService({storage,instanceId:'controller-test',now:()=>now});
+  now+=120000; restored.supervise(observations);
+  assert.equal(restored.pending('lead').length,0);
+  now+=60001; restored.supervise(observations); restored.supervise(observations);
+  const [again]=restored.pending('lead');
+  assert.equal(again.task.ref,reminder.task.ref); assert.notEqual(again.id,reminder.id);
+  restored.ack(again.id,{streamId:'inspection',messageId:'m2'});
+  now+=60001; restored.supervise(new Map([[again.id,true]]));
+  assert.equal((await read()).cards.find(t=>t.reminder).needsOperator,true);
+  assert.equal(restored.pending('dev').length+restored.pending('lead').length,0);
+  await change(operator,'configure',{...config,paused:true});
+  assert.deepEqual(restored.inspections(),[]);
+});
+
+test('unacknowledged inspection escalates once without creating another event',async()=>{
+  let now=Date.now();
+  const {service,change,read}=await setup(memoryStorage(),()=>now);
+  await change(operator,'configure',{...config,remindMinutes:1});
+  await change(operator,'plan',{cards:[{key:'A',title:'Work'}]});
+  now+=60001; service.supervise();
+  const original=service.pending('lead')[0].id;
+  now+=180001; service.supervise(); service.supervise();
+  const reminder=(await read()).cards.find(t=>t.reminder);
+  assert.equal(reminder.needsOperator,true);
+  assert.equal(reminder.comments.filter(c=>c.text.includes('Keine Zustellbestätigung')).length,1);
+  assert.deepEqual(service.pending('lead').map(e=>e.id),[original]);
+});
+
+test('late terminal response from the previous stream does not apply to a new assignment',async()=>{
+  let now=Date.now();
+  const {service,change,read}=await setup(memoryStorage(),()=>now);
+  await change(operator,'configure',{...config,remindMinutes:1});
+  await change(operator,'plan',{cards:[{key:'A',title:'Work'}]});
+  const id=(await read()).cards[0].id;
+  const old=service.pending('dev')[0];
+  service.ack(old.id,{streamId:'previous',messageId:'old'});
+  now+=60001;
+  const [probe]=service.inspections();
+  await change(agent('dev'),'move',{id,lane:'review',note:'submitted'});
+  await change(agent('lead'),'move',{id,lane:'ready',note:'fix'});
+  const fresh=service.pending('dev')[0];
+  service.ack(fresh.id,{streamId:'new',messageId:'next'});
+  now+=60001;
+  service.supervise(new Map([[probe.event,true]]));
+  assert.match(service.pending('lead')[0].task.description,/activity unconfirmed/);
+  assert.equal((await read()).cards[0].sessions.find(s=>s.current).event,fresh.id);
+});
+
+test('current undelivered assignment survives pause during ack, SQLite event retention and restart',async t=>{
+  const directory=await mkdtemp(join(tmpdir(),'outbox-'));
+  let storage=await sqliteStorage({directory});
+  t.after(async()=>{storage.close();await rm(directory,{recursive:true,force:true});});
+  const {service,change}=await setup(storage);
+  await change(operator,'plan',{cards:[{key:'A',title:'Work'}]});
+  const event=service.pending('dev')[0];
+  await change(operator,'configure',{...config,paused:true});
+  service.ack(event.id,{streamId:'s',messageId:'m'});
+  storage.prune({now:Date.now()+10000,eventMs:1,completedTaskMs:1000});
+  assert.equal(service.pending('dev').length,0);
+  await change(operator,'configure',config);
+  storage.close(); storage=await sqliteStorage({directory});
+  const restored=createWorkItemsService({storage,instanceId:'controller-test'});
+  assert.deepEqual(restored.pending('dev').map(e=>[e.id,e.task.ref]),[[event.id,event.task.ref]]);
+  restored.ack(event.id,{streamId:'s',messageId:'m'});
+  assert.equal(restored.pending('dev').length,0);
+});
+
+test('independent review is assigned, head-bound and returns a correction to the original worker',async()=>{
+  const {service,change,call,read}=await setup();
+  await change(operator,'plan',{cards:[{key:'A',title:'Work'}]});
+  const id=(await read()).cards[0].id;
+  const lead=agent('lead'), reviewer=agent('second'), dev=agent('dev');
+  await change(dev,'move',{id,lane:'review',note:'implementation'});
+  const evidence={id,sha:'a'.repeat(40),url:'https://forge.example/dev/repo/pulls/3',state:'open',ci:'success',review:'missing',comments:0};
+  await call(lead,'evidence',evidence);
+  const request={id,reviewer:'second',note:'Check isolation'};
+  await assert.rejects(change(lead,'request_review',{...request,reviewer:'dev'}));
+  await change(lead,'request_review',request);
+  assert.equal(service.pending('lead').length,0);
+  assert.equal(service.pending('second')[0].task.extra.board.role,'reviewer');
+  await assert.rejects(change(operator,'configure',{...config,workers:['dev']}),/Worker still owns/);
+  await assert.rejects(change(lead,'move',{id,lane:'done',note:'bypass'}));
+  const result={id,sha:evidence.sha,verdict:'approved',note:'checked'};
+  await assert.rejects(change(dev,'review_result',result));
+  await call(lead,'evidence',{...evidence,sha:'b'.repeat(40)});
+  await assert.rejects(change(reviewer,'review_result',result),/Head changed/);
+  await change(reviewer,'review_result',{...result,verdict:'blocked'});
+  assert.equal(service.pending('lead').length,1);
+  await assert.rejects(change(lead,'move',{id,lane:'done',note:'bypass'}));
+  await change(lead,'request_review',request);
+  await change(reviewer,'review_result',{...result,sha:'b'.repeat(40),verdict:'changes'});
+  await change(lead,'move',{id,lane:'ready',note:'Fix isolation'});
+  assert.equal(service.pending('dev')[0].task.extra.board.lastReturn,'Fix isolation');
+  await change(dev,'move',{id,lane:'review',note:'fixed'});
+  await call(lead,'evidence',{...evidence,sha:'c'.repeat(40)});
+  await change(lead,'request_review',request);
+  await change(reviewer,'review_result',{...result,sha:'c'.repeat(40)});
+  await assert.rejects(change(lead,'move',{id,lane:'done'}),/review evidence/);
+  await change(lead,'move',{id,lane:'done',note:'controller verified'});
+  assert.equal((await read()).cards[0].acceptedSha,'c'.repeat(40));
+});
+
+test('backend coalesces stale cards within cooldown, including after restart',async()=>{
   let time=Date.now();const storage=memoryStorage();
   const {service,change,read,note}=await setup(storage,()=>time);
   await change(operator,'configure',{...config,limit:2,remindMinutes:5});

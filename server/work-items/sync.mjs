@@ -22,19 +22,20 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 export function createMachineSync({ service, origin, api, host, ca, servername, token, request = boundedRequest, now = () => Date.now(),
   sleep = delay, maxStartupMs = 60000, log = () => {}, beforeAck = () => {}, setup = workItemsSetup({ service, origin, now }) }) {
   const base = new URL(api);
-  const call = async (route, body) => {
+  const call = async (route, body, timeout = 70000) => {
     const secret = await token();
     if (typeof secret !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(secret)) throw Object.assign(Error('No Work Items machine grant configured'), { status: 401 });
-    const response = await request(new URL(MACHINE_PREFIX + route, base), { method: body === undefined ? 'GET' : 'POST', ca, servername, timeout: 70000,
+    const response = await request(new URL(MACHINE_PREFIX + route, base), { method: body === undefined ? 'GET' : 'POST', ca, servername, timeout,
       headers: { host: host ?? base.host, authorization: `Bearer ${secret}`, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
       body: body === undefined ? undefined : JSON.stringify(body) });
     let data; try { data = JSON.parse(response.bytes.toString()); } catch { data = undefined; }
     return { status: response.status, data };
   };
   // Sends typed data only; the destination API owns the chat identity, title and message.
-  const submit = async (agentId, operation, input, asyncCreate) => {
+  const submit = async (agentId, operation, input, asyncCreate, current = () => true) => {
     const deadline = now() + maxStartupMs;
     for (;;) {
+      if (!current()) return;
       const { status, data } = await call(`/agents/${encodeURIComponent(agentId)}/${operation}`, { ...input, ...(asyncCreate ? { async: true } : {}) });
       if (status === 200 && data?.status === 'accepted' && typeof data.streamId === 'string' && data.streamId && typeof data.messageId === 'string' && data.messageId) return data;
       if (status === 202 && data?.status === 'starting' && now() < deadline) { await sleep(Math.min(5000, Number(data.retryAfterMs) || 1000)); continue; }
@@ -54,7 +55,7 @@ export function createMachineSync({ service, origin, api, host, ca, servername, 
     out.roster = 'ok';
   }
   async function firstSetup(out) {
-    for (const agent of service.agents().filter(a => a.connected && !(Number(a.grantExpiresAt) > now()))) {
+    await parallel(service.agents().filter(a => a.connected && !(Number(a.grantExpiresAt) > now())), async agent => {
       try {
         if (agent.features?.includes(CENTRAL_FEATURE)) {
           await setup.automaticallyConnect(agent.id, async (id, { endpoint, code, connection }) => {
@@ -65,26 +66,58 @@ export function createMachineSync({ service, origin, api, host, ca, servername, 
           out.connected.push(agent.id);
         } else {
           const step = setup.install(agent);
-          if (!step.due) continue;
+          if (!step.due) return;
           // A lost response can mean this invitation already went out. Do not generate a different invitation
           // for the same chat/message identity; the next installation window can issue a fresh attempt.
           await submit(agent.id, 'install', { code: step.invitation.code, day: step.day }, agent.features?.includes(ASYNC_FEATURE));
           out.prompted.push(agent.id);
         }
       } catch (error) { out.failed.push({ agentId: agent.id, step: 'setup', status: error.status ?? null }); log(`Work Items setup for agent ${agent.id} failed: ${error.message}`); }
-    }
+    });
+  }
+  async function parallel(items, fn) {
+    const queue = items.values();
+    await Promise.all(Array.from({length:Math.min(6, items.length)}, async () => {
+      for (const item of queue) await fn(item);
+    }));
   }
   async function deliver(out) {
-    for (const delivery of setup.deliveries()) {
-      const [event] = delivery.events;
+    // Preserve order per agent without letting a slow peer stall other projects.
+    const batches = Map.groupBy(setup.deliveries(), delivery => delivery.agentId);
+    await parallel([...batches.values()], async batch => {
+      for (const delivery of batch) {
+        const [event] = delivery.events;
+        try {
+          const agent = service.agent(delivery.agentId);
+          const current = () => service.pending(delivery.agentId).some(e => e.id === event.id);
+          const receipt = await submit(delivery.agentId, 'assignment', { eventId: event.id, taskRef: event.task.ref }, agent?.features?.includes(ASYNC_FEATURE), current);
+          if (!receipt) continue;
+          await beforeAck(delivery, receipt);
+          service.ack(event.id, receipt);
+          out.delivered.push({ agentId: delivery.agentId, events: [event.id], streamId: receipt.streamId, messageId: receipt.messageId });
+        } catch (error) { out.failed.push({ agentId: delivery.agentId, step: 'delivery', events: [event.id], status: error.status ?? null }); log(`Work Items delivery to agent ${delivery.agentId} failed: ${error.message}`); }
+      }
+    });
+  }
+  // Rotate a bounded probe window, including on large boards with unavailable agents.
+  let cursor = 0;
+  async function inspect() {
+    const handoffs = service.handoffs?.() ?? [];
+    const probes = new Map((service.inspections?.() ?? []).map(r => [r.event, r]));
+    for (const receipt of handoffs) probes.set(receipt.event, receipt);
+    const entries = [...probes.values()];
+    const observations = new Map();
+    const batch = Array.from({length:Math.min(12, entries.length)}, () => entries[cursor++ % entries.length]);
+    await parallel(batch, async receipt => {
       try {
-        const agent = service.agent(delivery.agentId);
-        const receipt = await submit(delivery.agentId, 'assignment', { eventId: event.id, taskRef: event.task.ref }, agent?.features?.includes(ASYNC_FEATURE));
-        await beforeAck(delivery, receipt);
-        service.ack(event.id, receipt);
-        out.delivered.push({ agentId: delivery.agentId, events: [event.id], streamId: receipt.streamId, messageId: receipt.messageId });
-      } catch (error) { out.failed.push({ agentId: delivery.agentId, step: 'delivery', events: [event.id], status: error.status ?? null }); log(`Work Items delivery to agent ${delivery.agentId} failed: ${error.message}`); }
-    }
+        const answer = await call(`/agents/${encodeURIComponent(receipt.agent)}/settled`,
+          {eventId:receipt.event, streamId:receipt.stream}, 5000);
+        if (answer.status !== 200 || answer.data?.settled !== true) return;
+        observations.set(receipt.event, true);
+        if (receipt.pending) service.settled(receipt);
+      } catch { log('Assignment state unavailable; retaining evidence for next sync'); }
+    });
+    service.supervise?.(observations);
   }
   let running;
   /** One pass; concurrent callers share it. Never throws. */
@@ -95,13 +128,7 @@ export function createMachineSync({ service, origin, api, host, ca, servername, 
         await syncRoster(out);
         if (out.roster !== 'ok') return out;
         await firstSetup(out);
-        for (const receipt of service.handoffs?.() ?? []) {
-          try {
-            const answer=await call(`/agents/${encodeURIComponent(receipt.agent)}/settled`,{eventId:receipt.event,streamId:receipt.stream});
-            if(answer.status===200 && answer.data?.settled===true)service.settled(receipt);
-          } catch { log('Assignment state unavailable; retaining evidence for next sync'); }
-        }
-        service.supervise?.();
+        await inspect();
         await deliver(out);
       } catch (error) { out.error = error.message; log(`Work Items sync failed: ${error.message}`); }
       return out;
