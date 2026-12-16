@@ -404,12 +404,19 @@ export function openProjectBoard({ request, openChat, peer, setDecisionCount=()=
         }
         if(t.sessions?.length){
           detail.append(el('h3','Zuweisungen & Gespräche'));
+          const states={running:'arbeitet',queued:'eingeplant',question:'Rückfrage offen',paused:'pausiert',held:'angehalten',blocked:'blockiert',ended:'beendet',unknown:'nicht bestätigt'};
+          if(t.executionState)detail.append(el('p','Ausführung: '+states[t.executionState]));
           for(const session of [...t.sessions].sort((a,b)=>b.event-a.event)){
             const name=names.get(session.agent)??session.agent;
             const when=session.createdAt?new Date(session.createdAt).toLocaleString('de-DE',{dateStyle:'short',timeStyle:'short'}):`#${session.event}`;
             const conversation=button(`${name} · ${when}${session.current?' · aktuell':''}`,async()=>{
               drawer.close();
-              await chat.open(session.agent,{key:`${project}/${t.id}/${session.agent}/${session.stream}`,project,goal:board.goal??projectTitle,name,streamId:session.stream,readOnly:board.archived||session.readOnly},t);
+              const checkQuestion=async()=>{
+                const fresh=await invoke('read',{}), live=fresh.cards.find(c=>c.id===t.id);
+                return !fresh.paused&&!fresh.archived && live?.assignment===t.assignment && live?.executionState==='question' &&
+                  live.sessions?.some(s=>s.current && s.agent===session.agent && s.stream===session.stream && s.event===session.event);
+              };
+              await chat.open(session.agent,{checkQuestion:session.current && t.executionState==='question' ? checkQuestion : undefined,key:`${project}/${t.id}/${session.agent}/${session.stream}`,project,goal:board.goal??projectTitle,name,streamId:session.stream,readOnly:board.archived||session.readOnly},t);
             });
             conversation.dataset.assignmentChat='';
             detail.append(conversation);

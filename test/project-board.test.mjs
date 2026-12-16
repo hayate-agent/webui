@@ -250,6 +250,43 @@ test('P1: prepared work releases its slot; integration and approval gates open a
   assert.equal((await read()).cards[2].lane,'done');
 });
 
+test('queued review binds exact heads and consumes a freed slot once, even with lead offline',async()=>{
+  const {service,change,call,read}=await setup();
+  const lead=agent('lead'), reviewer=agent('second');
+  await change(operator,'capacity',{agent:'second',technicalReviewer:true,account:'bot-two',implementation:1,review:1});
+  await change(operator,'plan',{cards:['A','B','C'].map(key=>({key,title:key,worker:'dev'}))});
+  const cards=(await read()).cards, sha='a'.repeat(40);
+  const evidence=(card,head=sha)=>call(lead,'evidence',{id:card.id,url:'https://forge.example/dev/repo/pulls/'+card.key,sha:head,state:'open',ci:'success',review:'missing',comments:0});
+  for(const card of cards){
+    await change(agent('dev'),'move',{id:card.id,lane:'review',note:'implementation ready'});
+    await evidence(card);
+    const result=await change(lead,'request_review',{id:card.id,note:'verify'});
+    assert.equal(result.queued,card.key!=='A');
+  }
+  assert.equal((await read()).cards[1].reviewDisposition.candidates.find(c=>c.agent==='second').reason,'capacity');
+  await evidence(cards[2],'b'.repeat(40));
+  assert.equal((await read()).cards[2].reviewQueue,undefined);
+  service.syncAgents(team.slice(1));
+  await change(reviewer,'review_result',{id:cards[0].id,sha,note:'feedback',verdict:'changes'});
+  service.syncAgents(team.slice(1));service.syncAgents(team.slice(1));
+  assert.deepEqual(service.pending('second').map(e=>e.task.title),['B']);
+  assert.equal((await read()).cards[1].peer.account,'bot-two');
+});
+
+test('diamond roots deduplicate, offline controller does not idle an approved plan; ACL revocation still stops it',async()=>{
+  const {service,change,read,project}=await setup();
+  await change(operator,'plan',{cards:[{key:'A',title:'root',worker:'dev'},
+    ...['B','C'].map(key=>({key,title:key,after:['A'],worker:'dev'})),{key:'D',title:'D',after:['B','C']}]});
+  const snapshot=await read();
+  assert.deepEqual(snapshot.scheduling.bottlenecks,[{key:'A',affectedTasks:3,unlocksNext:['B','C']}]);
+  service.syncAgents(team.slice(1));
+  await change(operator,'move',{id:snapshot.cards[0].id,lane:'done',note:'verified'});
+  const b=(await read()).cards.find(t=>t.lane==='in_progress');assert.ok(b);
+  await service.run(operator,'invoke_provider_action',{project,action:'webui.set_project_acl',arguments:{entries:[{principal:'agent:dev',permissions:['read','write']}]}});
+  await change(operator,'move',{id:b.id,lane:'done',note:'verified'});
+  assert.equal((await read()).cards.filter(t=>t.lane==='in_progress').length,0);
+});
+
 test('P1: peer review slots are independent and freed on verdict',async()=>{
   const {change,call,read,service}=await setup();
   await change(operator,'plan',{cards:['A','B'].map(key=>({key,title:key,worker:'dev'}))});
@@ -337,6 +374,10 @@ test('stale assignments recur after backoff, with no duplicate worker or control
   now+=120000; restored.supervise(observations);
   assert.equal(restored.pending('lead').length,0);
   now+=60001; restored.supervise(observations); restored.supervise(observations);
+  assert.equal(restored.pending('lead').length,0,'no controller churn during an operator decision');
+  const alertId=restored.decisions()[0].id;
+  await change(operator,'decision',{id:task.id,event:event.id,assignment:task.assignment,outcome:'answer',alertId,note:'Inspect original owner'});
+  restored.supervise(observations);
   const [again]=restored.pending('lead');
   assert.equal(again.task.ref,reminder.task.ref); assert.notEqual(again.id,reminder.id);
   restored.ack(again.id,{streamId:'inspection',messageId:'m2'});
@@ -345,6 +386,31 @@ test('stale assignments recur after backoff, with no duplicate worker or control
   assert.equal(restored.pending('dev').length+restored.pending('lead').length,0);
   await change(operator,'configure',{...config,paused:true});
   assert.deepEqual(restored.inspections(),[]);
+});
+
+test('host observations survive chat termination without a duplicate worker and expire to unknown',async()=>{
+  let now=Date.now();
+  const {service,change,read}=await setup(memoryStorage(),()=>now);
+  await change(operator,'configure',{...config,remindMinutes:0});
+  await change(operator,'plan',{cards:[{key:'A',title:'Work'}]});
+  const event=service.pending('dev')[0];service.ack(event.id,{streamId:'worker',messageId:'m'});
+  assert.equal(service.inspections()[0].event,event.id);
+  service.supervise(new Map([[event.id,true]]));
+  const current=async()=>(await read()).cards[0];
+  const card=await current();
+  const states=new Map([[event.id,{state:'running'}]]);
+  service.supervise(new Map(),states);
+  const version=(await read()).version;
+  service.supervise(new Map(),states);
+  assert.equal((await read()).version,version);
+  assert.equal((await current()).executionState,'running');
+  const park=()=>change(operator,'decision',{id:card.id,assignment:card.assignment,event:event.id,outcome:'park',note:'check'});
+  await assert.rejects(park(),/dispatcher/);
+  now+=180001;assert.equal((await current()).executionState,'unknown');
+  await assert.rejects(park(),/dispatcher/);
+  service.supervise(new Map(),new Map([[event.id+1,{state:'ended'}]]));
+  assert.equal((await current()).executionState,'unknown');
+  assert.equal(service.pending('dev').length+service.pending('lead').length,0);
 });
 
 test('unacknowledged inspection escalates once without creating another event',async()=>{

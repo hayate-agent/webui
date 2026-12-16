@@ -13,11 +13,19 @@ export function unresolvedTerminal(task) {
   return terminal && terminal.assignment===task.board.assignment && !terminal.decision;
 }
 
+export function observedState(t,now){
+  const e=t.board.execution;
+  if(!e || e.assignment!==t.board.assignment || e.event!==currentSession(t)?.event)return 'unknown';
+  const age=now-Date.parse(e.observedAt);
+  return age>=0 && age<180000 ? e.snapshot.state : 'unknown';
+}
+
 export function staleCards(rows, now, interval, plan) {
   const idle = plan.free > 0 && ![...plan.decisions.values()].some(d => d.worker) && !rows.some(t => t.board && !t.board.planning &&
     ['in_progress','review'].includes(t.nativeStatus));
   return rows.filter(t => {
     if (!t.board || t.completed || t.nativeStatus === 'rejected') return false;
+    if (t.board.reviewQueue || t.board.alert?.question || observedState(t,now)==='running') return false;
     if (unresolvedTerminal(t) || t.board.followUp?.at <= now) return true;
     if (t.nativeStatus==='blocked' && t.board.followUp) return false;
     if (now - Date.parse(progressAt(t)) < interval) return false;
