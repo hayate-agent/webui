@@ -44,7 +44,10 @@ export function linkDocuments(body, documents, context, render) {
     link.setAttribute('aria-haspopup', 'dialog');
     link.onclick = () => openDocument(doc, context, render);
     const reference = [...body.querySelectorAll('code, a')].find(node => !node.closest('pre, .bui-code-block') && (node.textContent === doc.path || node.textContent.endsWith('/' + doc.path)));
-    if (reference) reference.replaceWith(link); else body.append(link);
+    if (reference) {
+      link.textContent = reference.textContent;
+      (reference.closest('a') ?? reference).replaceWith(link);
+    } else body.append(link);
   }
 }
 
@@ -53,7 +56,7 @@ async function openDocument(doc, context, render) {
   dialog.className = 'chat-document'; dialog.setAttribute('aria-label', doc.path);
   const header = el('header'), status = el('div', 'Loading document…');
   status.setAttribute('role', 'status');
-  header.append(title, close); dialog.append(header, status);
+  header.append(title, el('span', 'Snapshot at write time'), close); dialog.append(header, status);
   close.onclick = () => {
     if (dialog.dispatchEvent(new Event('cancel', { cancelable: true }))) dialog.close();
   };

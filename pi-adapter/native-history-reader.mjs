@@ -2,7 +2,7 @@ import { readdir, realpath, open } from 'node:fs/promises';
 import { createReadStream } from 'node:fs';
 import { jsonlLines } from './jsonl-lines.mjs';
 import path from 'node:path';
-import { historyPage, meaningful } from './history-page.mjs';
+import { historyPage, meaningful, validToolCallId } from './history-page.mjs';
 
 /** Read-only compatibility for already-running pre-pagination connectors.
  * No SessionManager, migration or write access. Only configured roots are read.
@@ -98,7 +98,7 @@ export class NativeHistoryReader {
   * matching records are parsed (the assistant message holding the call, the tool result). Same root and header checks as load(); read-only;
   * a file of any size. `step` is bounded by the caller. Returns undefined when the call is not in the file. */
  async toolStep(id, cwd, callId, { maxBytes = 1024 * 1024 * 1024 } = {}) {
-  if (typeof callId !== 'string' || !callId || callId.length > 200) return undefined;
+  if (!validToolCallId(callId)) return undefined;
   const quoted = JSON.stringify(callId), needle = line => line.includes(quoted);
   for (const configured of this.roots) {
    const root = await realpath(configured);

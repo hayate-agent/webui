@@ -1,3 +1,4 @@
+import { validToolCallId } from './history-page.mjs';
 import { WebSocket } from 'ws';
 import { chatBindings } from './chat-bindings.mjs';
 import { createMcpTools, mcpConfigFile } from './mcp-tools.mjs';
@@ -298,7 +299,7 @@ export async function startRelayClient({ stateFile, endpoint, adapterOrigin, Web
   }
   if (frame.capability === 'messages' && input.action === 'outline' && /^[A-Za-z0-9_-]+$/.test(input.streamId)) return request(`/api/pi/sessions/${input.streamId}/outline`);
   if (frame.capability === 'messages' && input.action === 'work' && /^[A-Za-z0-9_-]+$/.test(input.streamId)) return request(`/api/pi/sessions/${input.streamId}/work`);
-  if (frame.capability === 'messages' && input.action === 'work-step' && /^[A-Za-z0-9_-]+$/.test(input.streamId) && typeof input.callId === 'string' && input.callId.length <= 80) return request(`/api/pi/sessions/${input.streamId}/step?call=${encodeURIComponent(input.callId)}`);
+  if (frame.capability === 'messages' && input.action === 'work-step' && /^[A-Za-z0-9_-]+$/.test(input.streamId) && validToolCallId(input.callId)) return request(`/api/pi/sessions/${input.streamId}/step?call=${encodeURIComponent(input.callId)}`);
   // Model and reasoning of one chat (`session-model-v1`): `models` is a read, `model` a command with only the two known fields.
   if (frame.capability === 'messages' && input.action === 'models' && /^[A-Za-z0-9_-]+$/.test(input.streamId)) return request(`/api/pi/sessions/${input.streamId}/models`);
   if (frame.capability === 'messages' && input.action === 'model' && /^[A-Za-z0-9_-]+$/.test(input.streamId)) {

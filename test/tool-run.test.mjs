@@ -90,14 +90,15 @@ test('the work route of a live PI session lists the tool calls of its turn befor
   fake.emit('event', { type: 'agent_settled' });
   body = await work(); assert.equal(body.records[0].state, 'returned'); assert.equal(body.records[0].tasks[0].state, 'completed');
   // An EARLIER turn (the live record starts empty with each turn) is read from the session file the PI wrote.
+  const docId = 'call_' + 'x'.repeat(86);
   const folder = path.join(root, 'sessions', '--proj--'); await mkdir(folder, { recursive: true });
   const row = (n, message) => JSON.stringify({ type: 'message', id: 'e' + n, parentId: n > 1 ? 'e' + (n - 1) : null, timestamp: '2026-11-17T00:00:0' + n + 'Z', message });
   await writeFile(path.join(folder, `2026-11-17T00-00-00-000Z_${nativeId}.jsonl`), [JSON.stringify({ type: 'session', version: 3, id: nativeId, cwd: await realpath(root), timestamp: '2026-11-17T00:00:00Z' }),
     row(1, { role: 'assistant', content: [{ type: 'toolCall', id: 'old1', name: 'bash', arguments: { command: 'git status' } }] }),
     row(2, { role: 'toolResult', toolCallId: 'old1', toolName: 'bash', isError: false, content: [{ type: 'text', text: 'clean tree' }] }),
-    row(3, { role: 'assistant', content: [{ type: 'toolCall', id: 'doc', name: 'write_plan_doc', arguments: { path: '.plans/test.md', content: '# Plan' + 'x'.repeat(8000) } }] }),
-    row(4, { role: 'toolResult', toolCallId: 'doc', isError: false, content: [] })].join('\n'));
-  const written = await (await fetch(`${origin}/api/pi/sessions/${created.id}/step?call=doc`, { headers: { origin } })).json();
+    row(3, { role: 'assistant', content: [{ type: 'toolCall', id: docId, name: 'write_plan_doc', arguments: { path: '.plans/test.md', content: '# Plan' + 'x'.repeat(8000) } }] }),
+    row(4, { role: 'toolResult', toolCallId: docId, isError: false, content: [] })].join('\n'));
+  const written = await (await fetch(`${origin}/api/pi/sessions/${created.id}/step?call=${docId}`, { headers: { origin } })).json();
   assert.deepEqual(written.document, { path: '.plans/test.md', text: '# Plan' + 'x'.repeat(8000) });
   fake.emit('event', { type: 'agent_start' });
   assert.equal(toolRunHas(await work()), false, 'the new turn starts with no calls of its own');
