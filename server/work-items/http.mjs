@@ -126,6 +126,11 @@ export function createWorkItemsHttp({ service, addon, operator, origin, connectA
         try { return json(res,200,{bindings:await addon.settings(settings[1],change)}); }
         catch { throw status(400,'Invalid automation configuration'); }
       }
+      if (route === '/alerts/displayed' && req.method === 'POST') {
+        const {task,id}=await body(req);
+        if (typeof task!=='string' || typeof id!=='string') throw status(400,'Expected task and alert IDs');
+        return json(res,200,{ok:service.alertDisplayed(task,id)});
+      }
       if (route === '/assignment-index' && req.method === 'GET') return json(res,200,{entries:service.assignmentIndex()});
       if (route === '/status' && req.method === 'GET') return json(res, 200, { connection: service.connection, label: service.label, storage: service.storageBackend, alerts:service.alerts(), ...(addon ? {projectAddon:1} : {}), ...(machineSync ? { machineSync: true } : {}),
         mcpUrl, agents: service.agents().filter(a => a.connected).map(({ id, name, agentType, features, grantExpiresAt, installRequestedAt }) => ({ id, name, agentType,

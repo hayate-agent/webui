@@ -23,6 +23,7 @@ export function schedule({ project, cfg, all, rows, permitted, capacity }) {
   let used = 0;
   for (const t of all) {
     if (t.completed) continue;
+    if (t.nativeStatus==='blocked' && t.board?.workspace) occupied.add(t.board.workspace);
     const local = (t.project ?? 'default') === project;
     if (!local && !t.board) continue;
     const peer = t.board?.peer?.pending;
@@ -41,8 +42,14 @@ export function schedule({ project, cfg, all, rows, permitted, capacity }) {
   const free = Math.max(0, cfg.limit - used);
   const snapshot = workers.map(w => ({ ...w }));
   const decisions = new Map();
+  // A correction unblocks work already under review. Among other cards,
+  // prefer prerequisites with open dependents, then ordinary work, then prep.
+  const prerequisites = new Set(rows.filter(t=>t.board && !t.completed && t.nativeStatus!=='rejected')
+    .flatMap(t=>t.board.after));
+  const priority = t => t.board.lastReturn && t.board.implementer ? 0 :
+    prerequisites.has(t.board.key) ? 1 : t.board.preparation ? 3 : 2;
   const queue = rows.filter(t => t.board && !t.completed && t.nativeStatus === 'ready')
-    .sort((a,b) => a.updatedAt.localeCompare(b.updatedAt) || Number(!!b.board.worker) - Number(!!a.board.worker));
+    .sort((a,b) => priority(a)-priority(b) || a.updatedAt.localeCompare(b.updatedAt) || Number(!!b.board.worker) - Number(!!a.board.worker));
   for (const t of queue) {
     const waits = gates(t, byKey);
     if (t.board.awaitingIntegration) {

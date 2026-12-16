@@ -127,8 +127,9 @@ export function createMachineSync({ service, origin, api, host, ca, servername, 
       try {
         await syncRoster(out);
         if (out.roster !== 'ok') return out;
-        await firstSetup(out);
+        // Bound receipts do not depend on enrolling newly discovered agents.
         await inspect();
+        await firstSetup(out);
         await deliver(out);
       } catch (error) { out.error = error.message; log(`Work Items sync failed: ${error.message}`); }
       return out;
