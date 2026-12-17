@@ -6,16 +6,18 @@ import path from 'node:path';
 import os from 'node:os';
 import assert from 'node:assert/strict';
 import { createDashboard } from '../server/server.mjs';
+import { attachDocument } from '../pi-adapter/chat-documents.mjs';
 import { createPiService } from '../pi-adapter/service.mjs';
 const directory = await mkdtemp(path.join(os.tmpdir(), 'pi-browser-'));
 let worker, submitted;
-const entries = [{ id: 'hello', parentId: null, type: 'message', message: { role: 'assistant', content: [{ type: 'text', text: 'Native PI history' }] } }];
+const entries = [{ id: 'hello', parentId: null, type: 'message', message: { role: 'assistant', content: [{ type: 'text', text: 'Native PI history\n\n[Local plan](.plans/plan.md)' }] } }];
+await attachDocument(directory, 'browser-rpc', 'hello', '.plans/plan.md', Buffer.from('# Local copy'));
 await writeFile(path.join(directory, 'session.jsonl'), [{ type: 'session', version: 3, id: 'browser-rpc', cwd: directory }, ...entries].map(JSON.stringify).join('\n') + '\n');
 class FixtureOwner extends EventEmitter {
  id = 'browser-rpc'; cwd = directory; dialogs = new Map();
  respondToDialog(id, answer) { submitted = { type: 'dialog', id, answer }; this.dialogs.delete(id); this.emit('event', { type: 'dialog_answered', id }); return { submitted: true }; }
  async ready() { return { sessionId: this.id }; }
- async snapshot() { return { entries: [{ id: 'hello', parentId: null, type: 'message', message: { role: 'assistant', content: [{ type: 'text', text: 'Native PI history' }] } }], leafId: 'hello', busy: false, dialogs: this.dialogs }; }
+ async snapshot() { return { entries, leafId: 'hello', busy: false, dialogs: this.dialogs }; }
  async command(type, data) {
   if (type === 'get_state') return { isStreaming: false };
   if (type === 'get_entries' && data?.since === 'hello') return { entries: [], leafId: 'hello' };
@@ -61,6 +63,13 @@ try {
  await picker.getByRole('button', { name: 'Use this folder', exact: true }).click();
  assert.equal(nativePrompt, false, 'no browser prompt box is used');
  await page.getByText('Native PI history', { exact: true }).waitFor();
+ if (!central) {
+  await page.getByRole('button', { name: 'Local plan' }).click();
+  const attachment = page.locator('dialog.chat-document');
+  await attachment.getByText('Local copy', { exact: true }).waitFor({ timeout: 5000 });
+  await attachment.getByText('Close', { exact: true }).click();
+  await attachment.waitFor({ state: 'detached' });
+ }
  const modal = page.locator('dialog[open]');
  await modal.locator('textarea').fill('From the browser');
  await modal.getByRole('button', { name: 'Send', exact: true }).click();

@@ -1,9 +1,14 @@
 import { chromium } from 'playwright';
+import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import assert from 'node:assert/strict';
 import { createDashboard } from '../server/server.mjs';
 
-const text = 'Start' + 'x'.repeat(48001) + '\n\n```mermaid\nflowchart LR\n A --> B\n```\n\n```mermaid\ninvalid diagram\n```\n\n`vanillalearn/.plans/demo.md`';
+const pdf = { path: 'file:///exports/catalog.pdf', snapshotId: 'a'.repeat(64) + '.pdf' };
+const plan = { path: '.plans/catalog.md', snapshotId: 'b'.repeat(64) + '.md' };
+const files = new Map([[pdf.snapshotId, Buffer.from('%PDF-1.4\n' + 'x'.repeat(216388))], [plan.snapshotId, Buffer.from('# Edited plan')]]);
+const links = '[Catalog PDF](' + pdf.path + ') and [Editorial plan](' + plan.path + ') and [Missing](file:///private/missing.pdf) and [Web](https://example.org)';
+const text = links + '\n\n' + 'Start' + 'x'.repeat(48001) + '\n\n```mermaid\nflowchart LR\n A --> B\n```\n\n```mermaid\ninvalid diagram\n```\n\n`vanillalearn/.plans/demo.md`';
 const doc = { path: '.plans/demo.md', callId: 'x'.repeat(91) };
 const source = '# Original document\n\n```mermaid\nsequenceDiagram\n Alice->>Bob: Hello\n```';
 let sent;
@@ -23,9 +28,13 @@ const backend = createServer(async (req, res) => {
     if (capability === 'activity') return out({ streams: [] });
     if (capability === 'streams') return out({ streams: [{ id: 'dash', title: 'Dash chat', projectId: null }, { id: 'plain', title: 'Plain chat', projectId: null }] });
     if (input.action === 'around' && input.messageId === 'm-dash') return out({ messageId: input.messageId, offset: input.textOffset, chunk: text.slice(input.textOffset), done: true });
+    if (input.action === 'document-read' && input.streamId === 'dash') {
+      const file = files.get(input.snapshotId), offset = input.offset;
+      return out({ offset, size: file.length, version: 'v1', data: file.subarray(offset, offset + 60000).toString('base64') });
+    }
     if (input.action === 'work-step' && input.streamId === 'dash' && input.callId === doc.callId) return out({ document: { path: doc.path, text: source } });
     if (input.action === 'send') { sent = input; return out({ accepted: true }); }
-    if (input.action === 'read') { const id = input.id ?? input.streamId ?? 'dash'; const body = id === 'plain' ? plain : text; return out({ id, title: id === 'plain' ? 'Plain chat' : 'Dash chat', busy: false, messages: [{ id: 'm-' + id, role: 'assistant', text: body.slice(0, 40000), ...(id === 'dash' ? { truncated: true, textLength: body.length } : {}), documents: id === 'dash' ? [doc] : [] }] }); }
+    if (input.action === 'read') { const id = input.id ?? input.streamId ?? 'dash'; const body = id === 'plain' ? plain : text; return out({ id, title: id === 'plain' ? 'Plain chat' : 'Dash chat', busy: false, messages: [{ id: 'm-' + id, role: 'assistant', text: body.slice(0, 40000), ...(id === 'dash' ? { truncated: true, textLength: body.length } : {}), documents: id === 'dash' ? [doc, pdf, plan] : [] }] }); }
     return out({});
   }
   if (req.url.includes('events')) { res.writeHead(200, { 'content-type': 'text/event-stream' }); return res.write(': ready\n\n'); }
@@ -50,8 +59,25 @@ try {
   await page.locator('.chat-diagram iframe[data-ready]').first().waitFor({ timeout: 10000 });
   assert.ok(await page.getByText('Start' + 'x'.repeat(48001), { exact: true }).count());
   await page.locator('.chat-diagram details[open] pre', { hasText: 'invalid diagram' }).waitFor();
-  await page.getByRole('button', { name: 'vanillalearn/.plans/demo.md', exact: true }).click();
+  assert.equal(await page.locator('a[href^="file:"], a[href^=".plans/"]').count(), 0);
+  assert.equal(await page.getByRole('link', { name: 'Web', exact: true }).getAttribute('href'), 'https://example.org');
+  assert.equal(await page.getByText('Missing', { exact: true }).getAttribute('href'), null);
   const overlay = page.locator('dialog.chat-document');
+  for (const [label, doc] of [['Catalog PDF', pdf], ['Editorial plan', plan]]) {
+    await page.getByRole('button', { name: label, exact: true }).click();
+    if (doc === pdf) {
+      const open = overlay.getByRole('link', { name: 'Open PDF' });
+      assert.match(await open.getAttribute('href'), /^blob:/);
+      assert.equal(await open.getAttribute('target'), '_blank');
+      assert.equal(await open.getAttribute('href'), await overlay.getByText('Download').getAttribute('href'));
+    } else await overlay.getByText('Edited plan').waitFor();
+    const [download] = await Promise.all([page.waitForEvent('download'), overlay.getByText('Download').click()]);
+    assert.equal(download.suggestedFilename(), doc.path.split('/').pop());
+    assert.deepEqual(await readFile(await download.path()), files.get(doc.snapshotId));
+    await overlay.getByText('Close', { exact: true }).click();
+    await overlay.waitFor({ state: 'detached' });
+  }
+  await page.getByRole('button', { name: 'vanillalearn/.plans/demo.md', exact: true }).click();
   await overlay.getByText('Original document').waitFor({ timeout: 3000 });
   await overlay.locator('iframe[data-ready]').waitFor({ timeout: 10000 });
   await overlay.getByText('Edit Markdown').click();

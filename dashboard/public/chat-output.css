@@ -4,6 +4,8 @@
 .chat-diagram pre { overflow:auto; max-height:50vh; }
 button.chat-document-link { color:inherit; text-decoration:underline; overflow-wrap:anywhere; cursor:pointer; white-space:normal; }
 dialog.chat-document[open] { display:flex; flex-direction:column; gap:12px; width:min(960px,96vw); height:94dvh; padding:16px; margin:auto; }
+dialog.chat-document-pdf[open] { width:min(600px,96vw); height:auto; }
+.chat-document a { color:inherit; text-decoration:underline; }
 .chat-document header { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
 .chat-document strong { flex:1; overflow-wrap:anywhere; }
 .chat-document section,.chat-document textarea[aria-label=Markdown] { flex:1; min-height:0; overflow:auto; overflow-wrap:anywhere; }

@@ -17,8 +17,8 @@ function documentsFor(entry, byId, text) {
  // Later replies may cite an earlier write. Only carry explicit inline references
  // across answer boundaries, never infer permission to open a filesystem path.
  const references = new Set();
- for (const match of text.matchAll(/`([^`\r\n]+\.md)`/gi)) {
-  references.add(match[1]);
+ for (const match of text.matchAll(/`([^`\r\n]+\.md)`|\]\(([^\s()]{1,512}\.md)\)/gi)) {
+  references.add(match[1] ?? match[2]);
   if (references.size === 32) break;
  }
  let immediate = true;

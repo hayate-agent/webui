@@ -6,6 +6,7 @@ import { centralWorkItemsConnector, jsonServers, CENTRAL_FEATURE } from './work-
 import { readFile, writeFile, mkdir, chmod, lstat, rename } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { validDocumentId } from './chat-documents.mjs';
 export const INHERIT_CHOICE_MS = 3 * 24 * 60 * 60 * 1000;
 const capabilities = ['projects', 'streams', 'messages', 'activity'];
 // Read-only data a dashboard may query on a PI host. Adding a tool here is a security decision (docs/DASHBOARD-TOOLS.md).
@@ -320,6 +321,9 @@ export async function startRelayClient({ stateFile, endpoint, adapterOrigin, Web
   if (frame.capability === 'messages' && input.action === 'changes' && /^[A-Za-z0-9_-]+$/.test(input.streamId) && Number.isSafeInteger(input.since) && input.since >= 0) {
     return request(`/api/pi/sessions/${input.streamId}/changes?since=${input.since}${typeof input.epoch === 'string' && input.epoch.length <= 64 ? '&epoch=' + encodeURIComponent(input.epoch) : ''}`);
   }
+  if (frame.capability === 'messages' && input.action === 'document-read' && typeof input.streamId === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(input.streamId) && validDocumentId(input.snapshotId) && Number.isSafeInteger(input.offset) && input.offset >= 0) {
+    return request(`/api/pi/sessions/${input.streamId}/document?id=${input.snapshotId}&offset=${input.offset}`);
+  }
   if (frame.capability === 'messages' && input.action === 'image-read' && /^[A-Za-z0-9_-]+$/.test(input.streamId) && typeof input.messageId === 'string' && input.messageId.length <= 128 && Number.isSafeInteger(input.index) && Number.isSafeInteger(input.offset ?? 0)) {
     return request(`/api/pi/sessions/${input.streamId}/image?message=${encodeURIComponent(input.messageId)}&index=${input.index}&offset=${input.offset ?? 0}`);
   }
@@ -403,7 +407,7 @@ export async function startRelayClient({ stateFile, endpoint, adapterOrigin, Web
    if (!binary && frame?.type === 'features' && Array.isArray(frame.features)) { if (frame.features.includes('stream-delta-v1')) streaming = current; return; }
    try { if (binary || !UUID.test(frame.id) || frame.type !== 'request' || !frame.input || typeof frame.input !== 'object' || seen.has(frame.id) || seenReads.has(frame.id)) throw Error(); }
    catch { current.close(1008, 'Invalid request'); return; }
-   const readOnly = ['list', 'read', 'resolve', 'submission-status', 'fork-eligibility', 'changes', 'image-read', 'outline', 'around', 'work', 'work-step', 'models', 'directories', 'new-chat-models', 'slash-commands'].includes(frame.input.action) || frame.input.action === 'create' && frame.input.async === true || frame.input.action === 'pi-chats' && ['list', 'preview'].includes(frame.input.operation) || frame.input.action === 'pi' && frame.input.body === undefined
+   const readOnly = ['list', 'read', 'resolve', 'submission-status', 'fork-eligibility', 'changes', 'image-read', 'document-read', 'outline', 'around', 'work', 'work-step', 'models', 'directories', 'new-chat-models', 'slash-commands'].includes(frame.input.action) || frame.input.action === 'create' && frame.input.async === true || frame.input.action === 'pi-chats' && ['list', 'preview'].includes(frame.input.operation) || frame.input.action === 'pi' && frame.input.body === undefined
     // Dashboards poll: listing tools and calling a read tool must not fill the (non-evicting) mutation ledger.
     || frame.input.action === 'dashboard-tools' && (frame.input.op === 'list' || frame.input.op === 'call' && (DASHBOARD_TOOLS.some(tool => tool.name === frame.input.tool && tool.kind === 'read') || frame.input.readOnly === true));
    if (readOnly) {

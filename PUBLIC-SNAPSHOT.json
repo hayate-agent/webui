@@ -1,5 +1,5 @@
 {
-  "contentDigest": "3c711cb008d0d306ba39b999c159fd155e25832a22479b3a228d1e9cf31854b1",
+  "contentDigest": "8cf0e9a3eaf96595a0447f9189c3e502316930afb9605a1cd38654977c2a8ffb",
   "files": [
     {
       "mode": "100644",
@@ -44,7 +44,7 @@
     {
       "mode": "100644",
       "path": "PUBLIC-SOURCE.json",
-      "sha256": "d53be79add4c8907fad0034993b2cff0b49c9e0ee3d9fd60bf3663a070a71abb"
+      "sha256": "06c26696c677207f111d411283087f5725641579ff574a14322ee445e3a606f7"
     },
     {
       "mode": "100644",
@@ -169,7 +169,7 @@
     {
       "mode": "100644",
       "path": "dashboard/public/chat-artifacts.js",
-      "sha256": "1c891ee81871935ad0d58d7ec0f499084a021aff88e04f9172807fa1d5f7e71b"
+      "sha256": "e604dc13a815454a722e06af9ed7528c165da1556b716609278e5ea0dd56c4ba"
     },
     {
       "mode": "100644",
@@ -189,7 +189,7 @@
     {
       "mode": "100644",
       "path": "dashboard/public/chat-output.css",
-      "sha256": "d6a0066df8ee761f35b78923775891b47cb3fc38bfbc67d0b8f5ce34447c21cc"
+      "sha256": "386f2b03a2401e9091259db73c9f17b15cb1931f8d23f8cdad494f41e231422c"
     },
     {
       "mode": "100644",
@@ -354,7 +354,7 @@
     {
       "mode": "100644",
       "path": "dashboard/public/markdown.js",
-      "sha256": "c7b23e9a71a4f3644e3327f9e65bde59fad870535acd6173980bc8a183d622d2"
+      "sha256": "3ab91ae8db6b7a757165759b33f53a3c7fc9ceeec1dc8759d30ec15bc381c5ec"
     },
     {
       "mode": "100644",
@@ -434,7 +434,7 @@
     {
       "mode": "100644",
       "path": "dashboard/public/pi-client.js",
-      "sha256": "f5b9752cea94d2665caa0a1b6594046888d95b6f717503f8347e51fbf8d4f02c"
+      "sha256": "a2aa360bcbd70e36e39a3f8118cd4bb187ef740a9f9a8d17c056d9302a827ed9"
     },
     {
       "mode": "100644",
@@ -904,7 +904,7 @@
     {
       "mode": "100644",
       "path": "docs/PI-ADAPTER.md",
-      "sha256": "35ec68732aa3ff56dec41369618bf7492d55b3f9edac2eea2eb86879d768470b"
+      "sha256": "bc7022893724f8d5035eefc70f8c7bf5d79a0f0ea080923a31287b3c6c3e2ca5"
     },
     {
       "mode": "100644",
@@ -1108,6 +1108,11 @@
     },
     {
       "mode": "100644",
+      "path": "pi-adapter/chat-documents.mjs",
+      "sha256": "58a6c4de3835edbe2f0e75061bfa30d7ac517817dc14f266e19df94ee97052a1"
+    },
+    {
+      "mode": "100644",
       "path": "pi-adapter/command-status.mjs",
       "sha256": "2650949043f374e3a265c0544e22afbde0273c871556d838547b65dd9513c752"
     },
@@ -1139,7 +1144,7 @@
     {
       "mode": "100644",
       "path": "pi-adapter/history-page.mjs",
-      "sha256": "dcdba577bc6c6cfae0d1da1f9504c9c29ea2a63f795537878facfadb83152b98"
+      "sha256": "cb16a4b03d4e013cf95587495ff426edeb53128a692709a8b52e46ec8b1c188b"
     },
     {
       "mode": "100644",
@@ -1219,7 +1224,7 @@
     {
       "mode": "100644",
       "path": "pi-adapter/relay-client.mjs",
-      "sha256": "6102cad3fd05db22656aa0570d8686c18f716b308f6e3b1b6934e9e99e1a4689"
+      "sha256": "e4bb163e2fc83f64b99b9e8699aa3e799cc35e2f0c0a85ed9e43665799927746"
     },
     {
       "mode": "100644",
@@ -1244,7 +1249,7 @@
     {
       "mode": "100644",
       "path": "pi-adapter/service.mjs",
-      "sha256": "d370a6db0cc2e541e1df2192446fb7d2204a421446f547e65c254784e0939b23"
+      "sha256": "d742ce137bfbba5f7872aa274f1b458f0d8357673347f4a817ec71614ad1fda0"
     },
     {
       "mode": "100644",
@@ -1350,6 +1355,11 @@
       "mode": "100644",
       "path": "scripts/perf/firefox-cpu.mjs",
       "sha256": "cdc93af6e8067b46c07175158ab43a7cd367ab9c1e3a210d59a4fc888ed13197"
+    },
+    {
+      "mode": "100644",
+      "path": "scripts/pi-attach-document.mjs",
+      "sha256": "e9dd18a9ee60bcfd110cddc92ce4a9c7911265c4c8c2f38f8ed9028dc9967687"
     },
     {
       "mode": "100644",
@@ -1624,7 +1634,12 @@
     {
       "mode": "100644",
       "path": "test/chat-artifacts.browser.mjs",
-      "sha256": "89444a289cadce25d16fc2763b2af7348fd5fedc067ae193033ca8c9ee5983a5"
+      "sha256": "e44abca2b2da3b5fa835d54fcb2b5e94d61c5ad9f35c120b66395215ded8e032"
+    },
+    {
+      "mode": "100644",
+      "path": "test/chat-documents.test.mjs",
+      "sha256": "40de2e97345af89e98364ab3b11618c2e09201c61abf1063757c1a79d6d944c6"
     },
     {
       "mode": "100644",
@@ -1939,7 +1954,7 @@
     {
       "mode": "100644",
       "path": "test/history-page.test.mjs",
-      "sha256": "0567ef78128a459b3c79cca3d2ea9f99f94928fc48cb065f668611ca85367677"
+      "sha256": "1984993c44ae0a557a54da7ad98454c481d606bdbd7463548f1a69413af49435"
     },
     {
       "mode": "100644",
@@ -2199,7 +2214,7 @@
     {
       "mode": "100644",
       "path": "test/openui-block.test.mjs",
-      "sha256": "e18a40bb368df2822d53a480636424148421bee544e45b1db6e9c68de3751fc2"
+      "sha256": "82d896afaaf55d6346b7bc02409338502e7e6711f3de738d87f8b5d6c6abc3cf"
     },
     {
       "mode": "100644",
@@ -2414,7 +2429,7 @@
     {
       "mode": "100644",
       "path": "test/pi-relay.test.mjs",
-      "sha256": "5cd2eb4a53827927288599d607f301b6d8d338c29a157e05359a2de895b074b4"
+      "sha256": "0b8b8eb9f082ee2296ab987eace838194b3d8cf3483014c64e9d57f983364575"
     },
     {
       "mode": "100644",
@@ -2489,7 +2504,7 @@
     {
       "mode": "100644",
       "path": "test/pi.browser.mjs",
-      "sha256": "5e73a4dcb044f8c104fdc6e0b25e33a04f09caff530d192fb9223d808809e0a3"
+      "sha256": "d74153336fceb7373bf2861297134a6d1a932ff093c4ed17126ce86cc0bfab4c"
     },
     {
       "mode": "100644",
@@ -2864,5 +2879,5 @@
   ],
   "historyPolicy": "fresh public snapshot; no private ancestry or source author metadata",
   "schema": 1,
-  "sourceSHA": "c5a77ab4fd79078dcaa605283f99cf745f0830b3"
+  "sourceSHA": "b89341e5ca0356f31e717805c0b59746657bd7fc"
 }
