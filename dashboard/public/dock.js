@@ -40,6 +40,12 @@ export function dockIcon(name) {
   return svg;
 }
 
+/** Sets (or removes, for `null`) an attribute only when its value differs. */
+const attribute = (node, name, value) => {
+  if (value === null) { if (node.hasAttribute(name)) node.removeAttribute(name); }
+  else if (node.getAttribute(name) !== value) node.setAttribute(name, value);
+};
+
 export function createDock() {
   const element = document.createElement('nav'); element.className = 'panel-dock'; element.hidden = true; element.setAttribute('aria-label', 'Panels');
   const buttons = new Map();
@@ -59,14 +65,17 @@ export function createDock() {
         if (!entry) { entry = make(item.id); entry.button.onclick = () => entry.click?.(); buttons.set(item.id, entry); }
         if (entry.icon !== item.icon) { entry.icon = item.icon; entry.button.replaceChildren(dockIcon(item.icon), entry.dot); }
         entry.click = item.onClick;
-        entry.button.setAttribute('aria-label', item.label); entry.button.title = item.label;
-        if (item.pressed === undefined) entry.button.removeAttribute('aria-pressed'); else entry.button.setAttribute('aria-pressed', String(item.pressed === true));
-        entry.dot.textContent = item.count ? String(item.count) : '';
-        entry.dot.hidden = !item.status && !item.count; if (item.status) entry.dot.dataset.status = item.status; else delete entry.dot.dataset.status;
+        // Avoid mutation records on unchanged stream frames while retaining status counts.
+        attribute(entry.button, 'aria-label', item.label); attribute(entry.button, 'title', item.label);
+        attribute(entry.button, 'aria-pressed', item.pressed === undefined ? null : String(item.pressed === true));
+        const count = item.count ? String(item.count) : '';
+        if (entry.dot.textContent !== count) entry.dot.textContent = count;
+        if (entry.dot.hidden !== (!item.status && !item.count)) entry.dot.hidden = !item.status && !item.count;
+        attribute(entry.dot, 'data-status', item.status ? item.status : null);
         // Move a node only when it is not already in place: moving drops keyboard focus.
         if (element.children[position] !== entry.button) element.insertBefore(entry.button, element.children[position] ?? null);
       });
-      element.hidden = !list.length;
+      if (element.hidden !== !list.length) element.hidden = !list.length;
     },
   };
 }

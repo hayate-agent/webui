@@ -25,13 +25,18 @@ export function createPinnedMessage({ source, jump, scroller }) {
   let frame;
   function refresh() {
     const current = source(); const mark = current?.marks?.at(-1);
-    if (!current || !mark || !element.isConnected) { element.hidden = true; shown = ''; return; }
+    if (!current || !mark || !element.isConnected) { if (!element.hidden) element.hidden = true; shown = ''; return; }
     const row = scroller.querySelector(`[data-history-id="${CSS.escape(mark.id)}"]`);
-    if (scroller.scrollTop < TOP_CLEAR || isInView(scroller, row)) { element.hidden = true; shown = ''; return; }
+    if (scroller.scrollTop < TOP_CLEAR || isInView(scroller, row)) { if (!element.hidden) element.hidden = true; shown = ''; return; }
     const when = messageTime({ at: mark.at });
-    shown = mark.id; text.textContent = clip(mark.text); time.textContent = when ? clock(when) : ''; time.hidden = !when;
-    button.setAttribute('aria-label', `Your last message${when ? ' from ' + clock(when) : ''}: ${clip(mark.text)}. Click to jump to it.`);
-    element.hidden = false;
+    // Called for every change in the chat (each live delta): write only what differs.
+    const label = `Your last message${when ? ' from ' + clock(when) : ''}: ${clip(mark.text)}. Click to jump to it.`, shownText = clip(mark.text), shownTime = when ? clock(when) : '';
+    shown = mark.id;
+    if (text.textContent !== shownText) text.textContent = shownText;
+    if (time.textContent !== shownTime) time.textContent = shownTime;
+    if (time.hidden !== !when) time.hidden = !when;
+    if (button.getAttribute('aria-label') !== label) button.setAttribute('aria-label', label);
+    if (element.hidden) element.hidden = false;
   }
   const schedule = () => { if (frame) return; frame = requestAnimationFrame(() => { frame = undefined; refresh(); }); };
   scroller.addEventListener('scroll', schedule, { passive: true });

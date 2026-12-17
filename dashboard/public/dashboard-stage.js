@@ -84,29 +84,35 @@ export function createDashboardStage({ markdown, layout, onChange }) {
   }
   const step = delta => select(index + delta);
   function render() { draw(); onChange?.(); }
+  const sameSources = (a, b) => a === b || (a.length === b.length && a.every((source, at) => source === b[at]));
+  // The stage is drawn again on every refresh of the chat (each stream frame, each poll): only what differs is written,
+  // because an identical attribute or text write still costs a mutation record and a style pass in the browser.
+  const write = (node, name, value) => { if (node[name] !== value) node[name] = value; };
+  const attribute = (node, name, value) => { if (node.getAttribute(name) !== value) node.setAttribute(name, value); };
+  let maximizeIcon;
   function draw() {
     const collapsed = isCollapsed();
-    element.hidden = !versions.length;
+    write(element, 'hidden', !versions.length);
     if (!versions.length && frame) { frame.remove(); frame = undefined; document.removeEventListener('keydown', onKey); element.classList.remove('is-maximized'); }
-    if (!versions.length) { element.parentElement?.classList.remove('chat-hidden'); content.replaceChildren(); shownSignature = undefined; return; }
+    if (!versions.length) { element.parentElement?.classList.remove('chat-hidden'); if (content.firstChild) content.replaceChildren(); shownSignature = undefined; return; }
     const version = versions[index];
-    position.textContent = `Version ${index + 1} of ${versions.length}`;
-    previous.disabled = index <= 0; next.disabled = index >= versions.length - 1;
-    latest.hidden = index >= versions.length - 1; latest.textContent = fresh ? 'Latest · new' : 'Latest';
+    write(position, 'textContent', `Version ${index + 1} of ${versions.length}`);
+    write(previous, 'disabled', index <= 0); write(next, 'disabled', index >= versions.length - 1);
+    write(latest, 'hidden', index >= versions.length - 1 || collapsed); write(latest, 'textContent', fresh ? 'Latest · new' : 'Latest');
     const chatHidden = layout?.chatHidden(key) === true && !collapsed;
-    element.dataset.chatHidden = chatHidden ? 'true' : 'false';
+    attribute(element, 'data-chat-hidden', chatHidden ? 'true' : 'false');
     element.parentElement?.classList.toggle('chat-hidden', chatHidden);
     if (collapsed && frame) { frame.remove(); frame = undefined; document.removeEventListener('keydown', onKey); }
     element.classList.toggle('is-maximized', frame !== undefined);
     const label = frame ? 'Restore dashboard size' : 'Maximize dashboard';
-    maximize.setAttribute('aria-label', label); maximize.setAttribute('aria-pressed', String(frame !== undefined)); maximize.replaceChildren(dockIcon(frame ? 'restore' : 'maximize'));
-    element.classList.toggle('is-collapsed', collapsed); content.hidden = collapsed;
+    attribute(maximize, 'aria-label', label); attribute(maximize, 'aria-pressed', String(frame !== undefined));
+    const icon = frame ? 'restore' : 'maximize'; if (maximizeIcon !== icon) { maximizeIcon = icon; maximize.replaceChildren(dockIcon(icon)); }
+    element.classList.toggle('is-collapsed', collapsed); write(content, 'hidden', collapsed);
     const toggleLabel = collapsed ? 'Expand dashboard' : 'Collapse dashboard';
-    toggle.setAttribute('aria-label', toggleLabel); toggle.title = toggleLabel;
-    previous.hidden = next.hidden = position.hidden = maximize.hidden = collapsed;
-    if (collapsed) latest.hidden = true;
-    toggle.setAttribute('aria-expanded', String(!collapsed));
-    if (collapsed) { content.replaceChildren(); shownSignature = undefined; return; }
+    attribute(toggle, 'aria-label', toggleLabel); write(toggle, 'title', toggleLabel);
+    for (const item of [previous, next, position, maximize]) write(item, 'hidden', collapsed);
+    attribute(toggle, 'aria-expanded', String(!collapsed));
+    if (collapsed) { if (content.firstChild) content.replaceChildren(); shownSignature = undefined; return; }
     const signature = JSON.stringify([key, version.id, version.sources]);
     if (signature === shownSignature) return;   // same dashboard again: leave it running (no flicker, no lost query state)
     shownSignature = signature;
@@ -117,15 +123,20 @@ export function createDashboardStage({ markdown, layout, onChange }) {
     /** `messages` in display order; `chat` = { key, context } (the agent the dashboard talks to). Call with [] when no chat is shown. */
     update(messages, chat = {}) {
       if (chat.key !== key && frame) setMaximized(false);
-      if (chat.key !== key) { key = chat.key; selectedId = undefined; index = -1; shownSignature = undefined; fresh = false; cache.clear(); }
+      const switched = chat.key !== key;
+      if (switched) { key = chat.key; selectedId = undefined; index = -1; shownSignature = undefined; fresh = false; cache.clear(); }
       context = chat.context;
-      const found = [];
+      const found = [], before = versions, beforeIndex = index, beforeFresh = fresh;
       for (const message of messages ?? []) if (message.role === 'assistant') { const sources = sourcesOf(message); if (sources.length) found.push({ id: message.id, at: message.at ?? message.timestamp, sources }); }
       versions = found.slice(-MAX_VERSIONS);
-      for (const id of [...cache.keys()]) if (!(messages ?? []).some(message => message.id === id)) cache.delete(id);
+      const present = new Set((messages ?? []).map(message => message.id));   // one pass, not one scan of the history per cached message
+      for (const id of [...cache.keys()]) if (!present.has(id)) cache.delete(id);
       if (selectedId !== undefined) { const at = versions.findIndex(version => version.id === selectedId); if (at < 0) selectedId = undefined; else { index = at; fresh = fresh || versions.length - 1 > at; } }
       if (selectedId === undefined) index = versions.length - 1;
-      render();
+      // The same versions (sourcesOf returns the cached array of an unchanged message) at the same position: nothing on the stage or in the dock changes.
+      const same = !switched && index === beforeIndex && fresh === beforeFresh && versions.length === before.length
+        && versions.every((version, at) => version.id === before[at].id && sameSources(version.sources, before[at].sources));
+      if (!same) render();
     },
     /** The chip of a block in the chat: bring that version (or, for a block still being written, the latest) into view. */
     show(source) {

@@ -101,8 +101,11 @@ try {
  assert.ok(toolRequests.some(entry => entry.startsWith('GET ') && entry.includes('mcp__itops__itops_tickets')), 'the dashboard reads the tools of its agent');
  // The same dashboard delivered again (an unrelated message arrives) is left running: same element, no re-mount.
  await page.evaluate(() => { document.querySelector('.dashboard-stage .openui-block').dataset.keep = 'yes'; });
+ // Energy: nothing in the stage (bar, pager, icon, dashboard) is written again when its versions did not change.
+ await page.evaluate(() => { window.stageChanges = []; window.stageWatch = new MutationObserver(list => { for (const record of list) if (!record.target.closest?.('.openui-block') && !record.target.parentElement?.closest('.openui-block')) window.stageChanges.push(`${record.type}:${record.target.className}:${record.attributeName ?? ''}`); }); window.stageWatch.observe(document.querySelector('.dashboard-stage'), { subtree: true, childList: true, attributes: true, characterData: true }); });
  push('u6', 'user', 'thanks'); push('a6', 'assistant', 'You are welcome.'); announce();
  await page.waitForFunction(() => document.body.textContent.includes('You are welcome.'), undefined, { timeout: 10000 });
+ assert.deepEqual(await page.evaluate(() => { window.stageWatch.disconnect(); return window.stageChanges; }), [], 'the stage around an unchanged dashboard is not written again');
  assert.equal(await page.evaluate(() => document.querySelector('.dashboard-stage .openui-block')?.dataset.keep), 'yes', 'an unchanged dashboard is not rebuilt');
  // A block that is still being written does not count until its closing fence is there (never a half program);
  // then the dashboard updates before the answer is even finished.

@@ -68,6 +68,20 @@ try {
  for (let i = 5; i < 9; i++) { push('text.delta', { delta: ` more ${i}` }); await settle(page); }
  const kept = await selected(page);
  assert.ok(kept.includes('Checking the run'), `selection in the live thinking survives live updates, got "${kept}"`);
+ await page.evaluate(() => getSelection().removeAllRanges()); await settle(page);
+ // Energy: an answer delta changes only the live answer. The history rows, the unchanged live thinking and the working line keep their nodes
+ // (no new markdown, no new measuring of the history); the live answer still shows every delta.
+ await page.evaluate(() => {
+  window.kept = { row: document.querySelector('[data-message-id="a0"]'), thinking: document.querySelector('[data-live="thinking"]'), working: document.querySelector('.tui-working') };
+  window.historyChanges = 0; window.historyWatch = new MutationObserver(list => { window.historyChanges += list.length; });
+  window.historyWatch.observe(document.querySelector('.history-viewport'), { subtree: true, childList: true, attributes: true, characterData: true });
+ });
+ for (let i = 0; i < 6; i++) { push('text.delta', { delta: ` tail ${i}` }); await settle(page); }
+ await page.locator('[data-live^="text"]').filter({ hasText: 'tail 5' }).waitFor({ timeout: 3000 });
+ const stream = await page.evaluate(() => { window.historyWatch.disconnect(); return { changes: window.historyChanges, row: window.kept.row?.isConnected, thinking: window.kept.thinking?.isConnected, working: window.kept.working?.isConnected }; });
+ assert.deepEqual(stream, { changes: 0, row: true, thinking: true, working: true }, `answer deltas leave history, thinking and working line untouched ${JSON.stringify(stream)}`);
+ push('thinking.delta', { delta: ' and more thinking' });
+ await page.locator('[data-live="thinking"]').filter({ hasText: 'and more thinking' }).waitFor({ timeout: 3000 });
  // 3. The live answer is selected, then the turn ends and its text moves into the history: the selection survives until released.
  const answer = await pick(page, '[data-live^="text"] .body, [data-live^="text"]');
  assert.match(answer, /Live answer part one/);

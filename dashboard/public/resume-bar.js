@@ -40,8 +40,9 @@ export function createResumeBar({ resume }) {
     element,
     /** `locked`: the open chat is a saved one that can be continued. */
     show(locked, key) {
-      current = locked ? key : undefined; element.hidden = !locked;
-      if (locked && !busy) { text.textContent = 'Saved session · read-only'; button.textContent = 'Continue here'; hint.hidden = false; }
+      current = locked ? key : undefined; if (element.hidden !== !locked) element.hidden = !locked;
+      // Called on every refresh of the open chat: identical texts are not written again.
+      if (locked && !busy) { if (text.textContent !== 'Saved session · read-only') text.textContent = 'Saved session · read-only'; if (button.textContent !== 'Continue here') button.textContent = 'Continue here'; if (hint.hidden) hint.hidden = false; }
     },
   };
 }

@@ -11,8 +11,16 @@ export function createHistoryViewport({ render, scroller, onEarlier, onEnd, guar
   const signatureOf = message => { let value = signatures.get(message); if (value === undefined) { value = JSON.stringify(message); signatures.set(message, value); } return value; };
   // The browser's own scroll anchoring would double-compensate our manual correction.
   scroller.style.overflowAnchor = 'none';
-  let messages = [], start = -1, end = -1, frame, disposed = false, loading = false, userScrolled = false, measuring = false;
-  const resize = new ResizeObserver(() => { if (!disposed) { measuring = true; schedule(); } });
+  let messages = [], ownList, start = -1, end = -1, frame, disposed = false, loading = false, userScrolled = false, measuring = false;
+  // `liveHeight` = height of the rows right after a live row was measured in place: the observer's echo of exactly that change is not
+  // measured a second time (it would measure every mounted row again on every delta of a streaming answer).
+  let liveHeight;
+  const resize = new ResizeObserver(entries => {
+    if (disposed) return;
+    const echo = liveHeight !== undefined && entries.every(entry => entry.target === rows && Math.abs(entry.contentRect.height - liveHeight) < 0.5);
+    liveHeight = undefined;
+    if (!echo) { measuring = true; schedule(); }
+  });
   resize.observe(rows); resize.observe(scroller);
   const markInteraction = event => {
     if (event.type === 'wheel' && event.deltaY < 0 || event.type === 'touchmove' || event.type === 'keydown' && ['ArrowUp', 'PageUp', 'Home'].includes(event.key)) { userScrolled = true; letGo?.(); schedule(); }
@@ -65,7 +73,7 @@ export function createHistoryViewport({ render, scroller, onEarlier, onEnd, guar
       const signature = signatureOf(message);
       let cached = nodes.get(message.id);
       // A row the reader is selecting stays as it is (its repaint is postponed until the selection ends): a replaced node loses the selection.
-      if (guard && cached && cached.signature !== signature && guard.holds(cached.node)) guard.defer(`row:${message.id}`, () => !nodes.get(message.id) || !guard.holds(nodes.get(message.id).node), () => paint(true));
+      if (guard && cached && cached.signature !== signature && guard.holds(cached.node)) guard.defer(`row:${message.id}`, () => !!nodes.get(message.id) && guard.holds(nodes.get(message.id).node), () => paint(true));
       else if (!cached || cached.signature !== signature) {
         if (cached) for (const details of cached.node.querySelectorAll('details[data-disclosure-id]')) disclosures.set(details.dataset.disclosureId, details.open);
         const node = render(message); node.dataset.historyId = message.id;
@@ -115,10 +123,15 @@ export function createHistoryViewport({ render, scroller, onEarlier, onEnd, guar
     }
     scroller.scrollTop = scroller.scrollHeight;
   }
+  // Following the end with the end window mounted and no spacer above it in view: a scroll that only followed the growing live row needs no
+  // new window (paintOnce would walk the history from its first message just to find the same window again). Real scrolls (the reader moved
+  // away: not following), resizes and measurements (force) and a visible spacer gap still paint.
+  const endWindowShown = () => following && end === messages.length && start >= 0 && (start === 0 || top.getBoundingClientRect().bottom <= scroller.getBoundingClientRect().top + 1);
   function schedule() {
     if (frame || disposed) return;
     frame = requestAnimationFrame(() => {
-      frame = undefined; const force = measuring; measuring = false; paint(force);
+      frame = undefined; const force = measuring; measuring = false;
+      if (force || !endWindowShown()) paint(force);
       const grown = scroller.scrollHeight !== seenHeight; seenHeight = scroller.scrollHeight;
       if (following && grown && gapToEnd() > 1) scroller.scrollTop = scroller.scrollHeight;
       if (userScrolled && scroller.scrollTop < 100 && onEarlier && !loading) {
@@ -128,9 +141,41 @@ export function createHistoryViewport({ render, scroller, onEarlier, onEnd, guar
     });
   }
   scroller.addEventListener('scroll', schedule, { passive: true });
+  // A streaming answer changes only the live row at the end: that row alone is drawn again and measured; the rows above it, the spacers
+  // and the reading position stay as they are. A row that is not mounted (the reader is further up) costs nothing at all.
+  function liveRow(message) {
+    const cached = nodes.get(message.id);
+    if (!cached || !cached.node.isConnected) return;
+    if (guard?.holds(cached.node)) { guard.defer(`row:${message.id}`, () => !!nodes.get(message.id) && guard.holds(nodes.get(message.id).node), () => paint(true)); return; }
+    for (const details of cached.node.querySelectorAll('details[data-disclosure-id]')) disclosures.set(details.dataset.disclosureId, details.open);
+    const node = render(message); node.dataset.historyId = message.id;
+    for (const details of node.querySelectorAll('details[data-disclosure-id]')) if (disclosures.has(details.dataset.disclosureId)) details.open = disclosures.get(details.dataset.disclosureId);
+    cached.node.replaceWith(node); nodes.set(message.id, { node, signature: signatureOf(message) });
+    const pitch = Math.max(1, node.getBoundingClientRect().height + (parseFloat(getComputedStyle(node).marginBottom) || 0));
+    if (heights.has(message.id)) measuredSum -= heights.get(message.id); else measuredCount++;
+    heights.set(message.id, pitch); measuredSum += pitch;
+    liveHeight = rows.getBoundingClientRect().height;
+  }
   return {
     element,
+    /** Returns false when `next` holds the same messages (same ids, same content) as before, or only the live answer at the end grew
+     * (its row was redrawn in place): nothing above it was measured or moved. Live answers re-render the chat on every delta. */
     update(next) {
+      // ONE pass over the list finds the first message that differs (mostly by identity; a copy is compared by its cached signature).
+      // Nothing differs: nothing to do. Only the live answer at the end differs: only its row (see liveRow). Else the whole history pass.
+      if (messages.length && next.length === messages.length) {
+        const same = index => next[index] === messages[index] || (next[index].id === messages[index].id && signatureOf(next[index]) === signatureOf(messages[index]));
+        let index = 0; while (index < next.length && same(index)) index++;
+        // The same messages again: a private copy (see updateLive) is kept - adopting `next` would force a new copy on the next live delta.
+        if (index === next.length) { if (messages !== ownList) messages = next; return false; }
+        const last = next.length - 1;
+        // (Not mounted - the reader is further up: its estimate is kept by id, the row is drawn when it comes into view.)
+        if (index === last && next[last].live && messages[last].live && next[last].id === messages[last].id) {
+          if (messages === ownList) messages[last] = next[last]; else messages = next;
+          if (end === next.length) liveRow(next[last]);
+          return false;
+        }
+      }
       const usingActions = rows.querySelector('.message-actions:hover, .message-actions:focus-within');
       // Strict: a reader who moved up even a little is NOT at the bottom, so a live update never pulls them back down.
       const atBottom = !usingActions && scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= 8;
@@ -153,6 +198,25 @@ export function createHistoryViewport({ render, scroller, onEarlier, onEnd, guar
         const current = nodes.get(anchorId)?.node;
         if (current) scroller.scrollTop += current.getBoundingClientRect().top - anchorTop;
       }
+      return true;
+    },
+    /** The caller VERIFIED that only the live answer at the end changed (the same history otherwise): swap that one message and redraw its
+     * row, without looking at the history in front of it. Returns undefined when that does not hold (no live answer at the end, another id):
+     * the caller then runs the full update() with its whole list. */
+    updateLive(message) {
+      const last = messages.length - 1;
+      if (last < 0 || !message?.live || !messages[last].live || messages[last].id !== message.id) return undefined;
+      if (messages[last] === message || signatureOf(messages[last]) === signatureOf(message)) return false;
+      // The list given to update() belongs to the caller: copy it once, then later deltas only swap the last entry (constant work per delta).
+      if (messages !== ownList) messages = ownList = [...messages];
+      messages[last] = message;
+      if (end === messages.length) liveRow(message);
+      return false;
+    },
+    /** Stay at the end without measuring rows again (the rows did not change; content below them, the live answer, grew). */
+    followEnd() {
+      following = true; onEnd?.(true);
+      if (gapToEnd() > 1) scroller.scrollTop = scroller.scrollHeight;
     },
     refresh: () => paint(true),
     // Id of the first row that is at least partly visible (the reader's position in the history).

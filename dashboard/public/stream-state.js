@@ -65,6 +65,7 @@ export function createStreamState({ fetchChanges, reload, onUpdate = () => {}, o
     const message = data.message; if (!message?.id) break;
     const index = view.messages.findIndex(item => item.id === message.id);
     if (index >= 0) view.messages[index] = message; else view.messages.push(message);
+    view.historyRevision++;
     if (view.messages.length > 256) view.messages.splice(0, view.messages.length - 256);
     // A commentary append follows message.end and an asynchronous durable write.
     // New text may have streamed meanwhile; progress/notice entries do not own it.
@@ -76,7 +77,7 @@ export function createStreamState({ fetchChanges, reload, onUpdate = () => {}, o
    case 'message.status': {
     if (!messageStatusBadge(data.status) || typeof data.messageId !== 'string') break;
     const index = view.messages.findIndex(item => item.id === data.messageId && item.role === 'user');
-    if (index >= 0) view.messages[index] = { ...view.messages[index], accepted: true, deliveryStatus: data.status };
+    if (index >= 0) { view.messages[index] = { ...view.messages[index], accepted: true, deliveryStatus: data.status }; view.historyRevision++; }
     break;
    }
    case 'usage.update': if (data.usage && typeof data.usage === 'object') view.usage = data.usage; break;
@@ -126,7 +127,8 @@ export function createStreamState({ fetchChanges, reload, onUpdate = () => {}, o
   /** Starts from a GET page. Returns the normalized view object (mutated in place). */
   reset(session, page) {
    queued = []; timers.clearTimeout(endedTimer);
-   view = { session, epoch: page.stream?.epoch, seq: page.stream?.seq ?? 0, title: page.title, messages: [...(page.messages ?? [])], usage: page.usage, dialogs: [...(page.dialogs ?? [])].slice(-8),
+   // historyRevision counts every change of `messages` (a new view starts a new count): a frame with the same view and revision changed only live state.
+   view = { session, epoch: page.stream?.epoch, seq: page.stream?.seq ?? 0, title: page.title, messages: [...(page.messages ?? [])], historyRevision: 0, usage: page.usage, dialogs: [...(page.dialogs ?? [])].slice(-8),
     activity: { busy: !!(page.busy && !page.busyUnknown), text: page.liveText ?? page.activity?.text ?? '', textAt: page.activity?.textAt, thinking: page.liveThinking ?? page.activity?.thinking ?? '', executions: [...(page.liveTools ?? page.activity?.executions ?? [])].map(tool => tool.status === 'running' && tool.startedAt === undefined ? { ...tool, startedAt: tool.durationMs !== undefined ? now() - tool.durationMs : now() } : tool), waiting: null } };
    return view;
   },

@@ -20,7 +20,7 @@ export function mountTooltips(root = document) {
     tip.style.left = `${Math.round(left)}px`; tip.style.top = `${Math.round(Math.max(margin, top))}px`; tip.dataset.side = below ? 'below' : 'above';
   };
   const hide = () => {
-    clearTimeout(timer); timer = undefined; tip.hidden = true;
+    clearTimeout(timer); timer = undefined; if (!tip.hidden) tip.hidden = true;
     if (target && held !== undefined) { target.setAttribute('title', held); target.removeAttribute('data-tip-held'); target.removeAttribute('aria-describedby'); }
     target = undefined; held = undefined;
   };
