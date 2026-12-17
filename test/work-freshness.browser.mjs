@@ -64,6 +64,7 @@ try {
  assert.match(await panel.locator('.work-panel-stale').textContent(), /No answer from the agent since \d\d:\d\d/);
  assert.match(await panel.locator('.work-card-state').first().textContent(), /^last seen: running$/, 'the run is no longer shown as current');
  assert.equal(await panel.locator('.work-panel-count').textContent(), 'no answer');
+ assert.equal(await panel.evaluate(root => root.getAnimations({ subtree: true }).filter(a => a.animationName === 'work-spin').length), 0, 'stale work stops spinning');
  assert.equal(await panel.locator('.work-dispatch-tools').count(), 0);
  assert.match(await panel.locator('.work-dispatch').textContent(),/Tool status unknown/);
  agent = 'up';

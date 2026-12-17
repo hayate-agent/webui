@@ -1,6 +1,6 @@
 // The agent's work (steps, router and subagent runs) stands to the RIGHT of the open chat. It appears only for agents that announce
 // `work-list-v1`, shows active runs first, follows the chat that is open (never a stale answer), and is below the chat on narrow screens.
-import { chromium } from 'playwright';
+import { chromium, firefox } from 'playwright';
 import { createServer } from 'node:http';
 import assert from 'node:assert/strict';
 import { createDashboard } from '../server/server.mjs';
@@ -62,11 +62,26 @@ await new Promise(resolve => backend.listen(0, '127.0.0.1', resolve));
 const reserve = createServer(); await new Promise(resolve => reserve.listen(0, '127.0.0.1', resolve)); const port = reserve.address().port; await new Promise(resolve => reserve.close(resolve));
 const origin = `http://127.0.0.1:${port}`;
 const dashboard = await createDashboard({ origin, upstream: `http://127.0.0.1:${backend.address().port}` });
-const browser = await chromium.launch({ headless: true });
+const browser = await (process.argv.includes('--firefox') ? firefox : chromium).launch({ headless: true });
 try {
  const page = await browser.newPage({ viewport: { width: 1280, height: 820 } }); const errors = []; page.on('pageerror', error => errors.push(error.message));
- await page.goto(origin);
+ await page.goto(origin, { waitUntil: 'domcontentloaded', timeout: 60000 });
  const panel = page.locator('.work-panel');
+ const assertTurning = async icon => {
+  await icon.evaluate(node => node.parentElement.scrollIntoView({ block: 'nearest' }));
+  // Active details can be redrawn by a poll. Resolve the locator again rather than holding a detached SVG.
+  let first;
+  for (let attempt = 0; attempt < 30; attempt++) {
+   const transform = await icon.evaluate(node => {
+    const style = getComputedStyle(node);
+    return style.animationName === 'work-spin' ? style.transform : null;
+   });
+   if (transform && first && transform !== first) return;
+   first = transform;
+   await page.waitForTimeout(100);
+  }
+  assert.fail('expected a visible rotating work indicator: ' + icon);
+ };
  const inline = panel.locator('.work-panel-inline').first();
  const closeInline = async () => { await inline.getByRole('button', { name: 'Back', exact: true }).click(); await inline.waitFor({ state: 'hidden' }); };
  if (mode === 'nostep') {
@@ -79,11 +94,18 @@ try {
   assert.equal(await detail.locator('.work-detail-step').count(), 1, 'the step is listed');
   assert.equal(await detail.locator('.work-detail-step-open').count(), 0, 'but cannot be opened');
   assert.equal(stepAsks.length, 0, 'and nothing was asked');
-  // Energy: the open detail of running work shows its state still (running symbol in the accent colour), without an endless animation.
-  const still = await detail.evaluate(root => { const head = root.querySelector('.work-detail[data-state="active"] > .work-detail-head > .work-icon'); return { icon: head?.dataset.icon, label: head?.getAttribute('aria-label') ?? head?.textContent, moving: [...root.querySelectorAll('*')].filter(element => { const style = getComputedStyle(element); return style.animationName !== 'none' && style.animationIterationCount === 'infinite'; }).length, stroke: head && getComputedStyle(head).strokeWidth }; });
-  assert.equal(still.icon, 'spinner', `the running detail keeps its running symbol ${JSON.stringify(still)}`);
-  assert.equal(still.moving, 0, `nothing in the detail moves endlessly ${JSON.stringify(still)}`);
-  assert.equal(parseFloat(still.stroke), 2, `the still running symbol is drawn bolder ${JSON.stringify(still)}`);
+  const head = detail.locator('.work-detail-head > .work-icon');
+  await assertTurning(head);
+  const hide = hidden => page.evaluate(value => {
+   if (value) Object.defineProperty(document, 'hidden', { value, configurable: true });
+   else delete document.hidden;
+   document.dispatchEvent(new Event('visibilitychange'));
+  }, hidden);
+  await hide(true);
+  assert.equal(await panel.evaluate(root => root.getAnimations({ subtree: true }).filter(a => a.animationName === 'work-spin').length), 0, 'background tab');
+  await hide(false);
+  await assertTurning(head);
+  assert.equal(await detail.locator('.work-detail-step .work-icon').evaluate(node => getComputedStyle(node).animationName), 'none');
   console.log('work panel: step output only for agents that announce it'); process.exit(0);
  }
  if (mode === 'legacy') {
@@ -139,16 +161,19 @@ try {
   }));
   assert.deepEqual(quiet, [], `unchanged work (two polls, three aging ticks) writes nothing into the DOM: ${quiet.slice(0, 8).join(' | ')}`);
   assert.equal(await page.locator('.work-card[data-work-id="r1"] .work-task[data-state="running"] svg.work-icon').getAttribute('data-icon'), 'spinner', 'the running step keeps its spinner');
-  // Energy: nothing in the panel moves endlessly (heads, steps, dispatch steps). Running stays recognisable WITHOUT motion: the running
-  // symbol, the accent colour, a bolder stroke and the state word of the head ("running").
-  const moving = await page.evaluate(() => [...document.querySelectorAll('.work-panel *')].filter(element => { const style = getComputedStyle(element); return style.animationName !== 'none' && style.animationIterationCount === 'infinite'; }).map(element => element.className.baseVal ?? element.className));
-  assert.deepEqual(moving, [], `no endless animation in the work panel ${JSON.stringify(moving)}`);
+  const main = panel.locator('.work-card[data-work-id="r1"]');
+  await assertTurning(main.locator('.work-card-head > .work-icon'));
+  await assertTurning(main.locator('.work-task[data-state="running"] > .work-icon'));
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  assert.equal(await panel.evaluate(root => root.getAnimations({ subtree: true }).filter(a => a.animationName === 'work-spin').length), 0);
   const running = await page.locator('.work-card[data-work-id="r1"]').evaluate(card => { const head = card.querySelector(':scope > .work-card-head > .work-icon'), step = card.querySelector('.work-task[data-state="running"] > .work-icon'), done = card.querySelector('.work-task[data-state="completed"] > .work-icon'), style = node => getComputedStyle(node);
    return { state: card.dataset.state, word: card.querySelector('.work-card-state')?.textContent, head: head.dataset.icon, step: step.dataset.icon, headColor: style(head).color, stepColor: style(step).color, doneColor: style(done).color, muted: getComputedStyle(card.querySelector('.work-task[data-state="pending"] > .work-icon')).color, headStroke: style(head).strokeWidth, doneStroke: style(done).strokeWidth }; });
   assert.equal(running.state, 'active'); assert.match(running.word ?? '', /running/, `the head names the state ${JSON.stringify(running)}`);
   assert.deepEqual([running.head, running.step], ['spinner', 'spinner'], 'running head and step keep their own (open ring) symbol');
   assert.ok(running.headColor === running.stepColor && running.headColor !== running.doneColor && running.headColor !== running.muted, `running is coloured apart from done and waiting ${JSON.stringify(running)}`);
-  assert.ok(parseFloat(running.headStroke) > parseFloat(running.doneStroke), `the still running symbol is drawn bolder ${JSON.stringify(running)}`);
+  assert.ok(parseFloat(running.headStroke) > parseFloat(running.doneStroke), 'a static running symbol is drawn bolder');
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await assertTurning(main.locator('.work-card-head > .work-icon'));
   await page.locator('.work-card[data-work-id="r1"]').evaluate(node => { window.keptCard = node; });
   records.s1[records.s1.findIndex(record => record.id === 'r1')] = { ...records.s1.find(record => record.id === 'r1'), goal: 'Fix the keyboard overlap (again)', updatedAt: 3.2 };
   await page.locator('.work-card[data-work-id="r1"] .work-card-goal').filter({ hasText: 'Fix the keyboard overlap (again)' }).waitFor({ timeout: 9000 });
@@ -259,6 +284,7 @@ try {
   await dialog.waitFor({ state: 'visible' });
   assert.match(await dialog.locator('.work-detail-step[data-state="running"] .work-detail-step-meta').textContent(), /running · gpt-6\.1-sol · high/, 'the model is shown in the detail');
   assert.equal(await dialog.locator('.work-detail-step').count(), 3, 'all steps of the run');
+  await assertTurning(dialog.locator('.work-detail-step[data-state="running"] > .work-icon'));
   // While open it follows the agent: a new step arrives without reopening.
   records.s1[0].tasks.push({ id: 'z', label: 'Appeared while the detail was open', state: 'running' });
   await dialog.locator('.work-detail-step-label', { hasText: 'Appeared while the detail was open' }).waitFor({ timeout: 9000 });
@@ -332,6 +358,7 @@ try {
     await page.getByRole('button', { name: 'Dispatch chat', exact: true }).first().click();
     const dispatch = page.locator('.work-dispatch[data-dispatch-id="d0d0d0d0-1111-2222-3333-444444444444"]');
     await dispatch.waitFor({ timeout: 9000 });
+    await assertTurning(dispatch.locator('[data-work-id="run-step2"] > .work-dispatch-open > .work-icon'));
     const calls = dispatch.locator('[data-work-id="run-step2"] .work-dispatch-tools .work-task-label');
     assert.deepEqual(await calls.allTextContents(), ['bash','read']);
     assert.equal((await toolCount.textContent()).trim(), 'Tool calls: 1 running · 1/2 done');
