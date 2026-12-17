@@ -89,6 +89,7 @@ export function createWorkItemsService({ storage, instanceId, label = 'WebUI', n
     if (!finishing) require(principal,projectOf(t),permission);
     else if (!permissions(principal,projectOf(t)).has(permission)) fail('forbidden','Missing permission');
     if (t.board) {
+      if (t.board.reminder && (t.board.superseded || t.completed)) fail('invalid_input','Inspection attempt already closed');
       if (mode === 'done' && t.board.pendingEvidence) fail('invalid_input','Pending evidence requires controller review via board.move');
       if (mode === 'done') return visible(board.move(principal,t,t.nativeStatus === 'in_progress' && !t.board.planning && principal.kind !== 'operator' ? 'review' : 'done'));
       editable(principal,t);
@@ -307,7 +308,12 @@ export function createWorkItemsService({ storage, instanceId, label = 'WebUI', n
         if (e.agent !== agentId) continue;
         const t = get('task', e.taskId);
         if (!currentDelivery(t,e) || !permissions({kind:'agent',id:agentId},projectOf(t)).has('read')) continue;
-        rows.push({ id:e.seq, type:e.type, detectedAt:e.detectedAt, task:taskRef(t) });
+        const peer=t.board?.peer;
+        const repository=peer?.pending && peer.reviewer===agentId && peer.account &&
+          /^(https:\/\/[a-zA-Z0-9.-]+(?::[0-9]+)?\/[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+)\/pulls\/[^/]+$/.exec(peer.url)?.[1];
+        rows.push({ id:e.seq, type:e.type, detectedAt:e.detectedAt, task:taskRef(t),
+          ...(t.board ? {managed:true} : {}),
+          ...(repository ? {requirement:{capability:'forgejo.review',account:peer.account,repository}} : {}) });
         if (rows.length >= limit) break;
       }
       if (batch.length < size) break;

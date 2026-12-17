@@ -44,7 +44,7 @@ try {
       openChat: (id, params) => {
         window.chat = { id, ...params };return 'test-stream';
       },
-      peer:async(id,cap,input)=>{if(input.action==='send'){window.sent={...input,agent:id};return {disposition:'handled'};}return {messages:window.sent?[{role:'assistant',id:'a',text:'Antwort'}]:[{id:'old',role:'assistant',text:'Bearbeitungsverlauf',jobQuestion:{jobId:'job-1',questionId:'q-2'}}]};},
+      peer:async(id,cap,input)=>{if(input.action==='submission-status' && input.answerReceipt && input.id===window.sent?.id && input.streamId==='worker-1')return {status:'accepted',answerPhase:window.answerPhase};if(input.action==='send'){window.sent={...input,agent:id};return {disposition:'handled'};}return {messages:window.sent?[{role:'assistant',id:'a',text:'Antwort'}]:[{id:'old',role:'assistant',text:'Bearbeitungsverlauf',jobQuestion:{jobId:'job-1',questionId:'q-2'}}]};},
     });
   });
   const click = (name) => page.getByText(name, { exact: true }).first().click();
@@ -105,6 +105,9 @@ try {
   await page.waitForFunction(()=>window.sent?.text==='/jobs answer job-1 q-2 Was fehlt?');
   assert.equal(await page.evaluate(()=>window.sent.streamId),'worker-1');
   assert.equal(await page.evaluate(()=>window.sent.agent),'Coder');
+  await page.getByText(/Annahme der Antwort durch den Host nicht bestätigt/).waitFor();
+  await page.evaluate(()=>window.answerPhase='running');
+  await page.getByText('Antwort vom Host angenommen · Worker aktiv').waitFor({timeout:8000});
   await page.getByLabel('Chat schließen').click();
   await page.locator('article strong').click();
   await click('Feedback im Projektchat');

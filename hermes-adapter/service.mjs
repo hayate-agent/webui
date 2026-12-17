@@ -1,5 +1,6 @@
 import { realpath, readdir, stat } from 'node:fs/promises';
 import path from 'node:path';
+import { commandStatus } from '../pi-adapter/command-status.mjs';
 import { createEventLog } from '../pi-adapter/event-log.mjs';
 import { connectorState, operationJournal, ID, UUID } from './state.mjs';
 import { createProjection, dialogs, message, hermesRowId } from './projection.mjs';
@@ -18,8 +19,12 @@ export async function createHermesService({ gateway, directory, roots, sharedSes
  const allowedRoots = await Promise.all(roots.map(root => realpath(root)));
  for (const root of allowedRoots) if (!(await stat(root)).isDirectory()) throw Error('Hermes root must be a directory');
  const bindings = await connectorState(directory), journal = await operationJournal(directory);
- const log = createEventLog(), writes = new Set(), attached = new Map(), repairs = new Map();
+ const log = createEventLog(), commands = commandStatus(log), writes = new Set(), attached = new Map(), repairs = new Map();
+ const handoffs = new Map();
  const projection = createProjection(log, { onMessageStatus(id, messageId, status) {
+  const key = JSON.stringify([id,messageId]);
+  handoffs.get(key)?.(status === 'incomplete' ? 'unknown' : status,'Hermes turn');
+  handoffs.delete(key);
   const write = bindings.rememberCompletion(id, messageId, status).catch(() => {});
   writes.add(write); void write.then(() => writes.delete(write));
  } });
@@ -129,7 +134,7 @@ export async function createHermesService({ gateway, directory, roots, sharedSes
    if (input.action === 'list') {
     const sessions = await listing();
     const known = new Map(sessions.map(session => [session.id, session]));
-    const streams = Object.entries(bindings.sessions).filter(([, value]) => value.status === 'active').map(([id]) => ({ id, title: known.get(id)?.name ?? 'Hermes session', projectId: null, unavailable: !known.has(id) }));
+    const streams = Object.entries(bindings.sessions).filter(([, value]) => value.status === 'active').map(([id]) => ({ id, ...commands.summary(id), title: known.get(id)?.name ?? 'Hermes session', projectId: null, unavailable: !known.has(id) }));
     return { streams, features: FEATURES };
    }
   }
@@ -161,7 +166,7 @@ export async function createHermesService({ gateway, directory, roots, sharedSes
     const deliveryStatus = row.role === 'user' ? value.messageStatuses.get(row.id) ?? storedStatuses?.[row.id] ?? 'accepted' : undefined;
     return reactions.overlay(id, deliveryStatus ? { ...row, deliveryStatus } : row);
    });
-   return bounded({ id, title: snapshot.info?.title ?? 'Hermes session', projectId: null, ...page, controlRef: snapshot.execution_generation, busy: snapshot.running === true, busyUnknown: snapshot.pending?.some(p => p.status === 'unknown') === true,
+   return bounded({ id, ...commands.page(id), title: snapshot.info?.title ?? 'Hermes session', projectId: null, ...page, controlRef: snapshot.execution_generation, busy: snapshot.running === true, busyUnknown: snapshot.pending?.some(p => p.status === 'unknown') === true,
     liveText, liveThinking, dialogs: dialogs(snapshot), stream, activity: snapshot.running ? { text: liveText, thinking: liveThinking, executions, tools: {} } : null });
   }
   if (input.action === 'work') {
@@ -200,15 +205,33 @@ export async function createHermesService({ gateway, directory, roots, sharedSes
    if (steer && !prior && (!snapshot.running || !Number.isInteger(input.controlRef) || input.controlRef !== snapshot.execution_generation)) throw Error('Hermes execution is no longer available for steering');
    return journal.run(input.id, intent, async () => {
     if (slash) {
+     const report = commands.start(id,input.text.slice(1).split(/\s/,1)[0]);
+     report('running','Hermes dispatch');
+     try {
      const result = await executeSlash(request, id, input.text);
      if (['send', 'skill'].includes(result.type)) {
       if (typeof result.message !== 'string' || !result.message.trim()) throw Error('Hermes command returned no prompt');
       const receipt = await request('prompt.submit', { session_id: id, text: result.message, api_text: withGuide(result.message), submission_id: input.id, queued: input.mode === 'followUp' });
       if (receipt.ref?.session_id !== id) throw Error('Hermes admission session mismatch');
+      const messageId = hermesRowId(receipt.user_row_id);
+      if (messageId) {
+       const prior = projection.get(id)?.messageStatuses?.get(messageId);
+       if (prior) report(prior === 'incomplete' ? 'unknown' : prior,'Hermes turn');
+       else {
+        handoffs.set(JSON.stringify([id,messageId]),report);
+        if (handoffs.size > 256) handoffs.delete(handoffs.keys().next().value);
+        report('accepted','Handed to Hermes — see turn');
+       }
+      } else report('unknown','Handed to Hermes · no correlated result');
       return { accepted: true, ...(result.notice ? { output: String(result.notice).slice(0, 12000) } : {}) };
      }
+     report(result.type === 'error' || result.error ? 'failed' : 'completed','Hermes command response');
      attached.delete(id); log.append(id, 'history.reset', {});
      return { accepted: true, operation: 'command', output: String(result.output ?? result.notice ?? '').slice(0, 12000), ...(result.type === 'prefill' && typeof result.message === 'string' ? { prefill: result.message.slice(0, 32000) } : {}) };
+     } catch (error) {
+      report('unknown','Check Hermes before retrying');
+      throw error;
+     }
     }
     const params = steer ? { session_id: id, text: input.text, execution_generation: input.controlRef } : { session_id: id, text: input.text, api_text: withGuide(input.text), submission_id: input.id, queued: input.mode === 'followUp' };
     const receipt = await request(steer ? 'session.steer' : 'prompt.submit', params);

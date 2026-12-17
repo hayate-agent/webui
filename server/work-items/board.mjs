@@ -2,7 +2,7 @@
 import { delivery, heads, receipts, reviewFields, requiresVerification, sameHeads, validateHeads, verified } from './review-policy.mjs';
 import { bottlenecks, reviewOptions, reviewWait } from './disposition.mjs';
 import { schedule, gates } from './scheduler.mjs';
-import { currentSession, observedState, staleCards, nextInspection, progressAt, revision, inspectionClaims, unresolvedTerminal } from './watchdog.mjs';
+import { currentSession, observedState, staleCards, nextInspection, progressAt, revision, inspectionClaims, unresolvedTerminal, retryInspection } from './watchdog.mjs';
 import { randomUUID } from 'node:crypto';
 import { action, fail, schema as s } from './contract.mjs';
 
@@ -258,6 +258,7 @@ export function projectBoard({ get, put, tx, listTasks, permissions, configuredP
       lead = principal.id === cfg.controller;
     const actor = human ? 'operator' : user(principal.id);
     const worker = t.nativeStatus === 'in_progress' && t.assignees.includes(actor);
+    if (t.board.reminder && (t.board.superseded || t.completed)) invalid('Inspection attempt already closed');
     if (!human && !lead && !(worker && ['review', 'blocked'].includes(lane))) denied();
     if (t.board.terminal?.childHold && !worker && lane!==t.nativeStatus) invalid('Active child: require worker handoff');
     if (!human && t.board.peer?.pending) invalid('Await board.review_result before changing the card');
@@ -954,7 +955,7 @@ export function projectBoard({ get, put, tx, listTasks, permissions, configuredP
       // have stopped. Persist the observation, never replay or free on it.
       let changed=false;
       for (const t of rows) {
-        if (!active(t) || t.board.planning || t.board.reviewQueue) continue;
+        if (!active(t) || t.board.planning && !t.board.reminder || t.board.reviewQueue) continue;
         const session=currentSession(t);
         if (!session || !permitted(session.agent,project)) continue;
         const snapshot=executions.get(session.event);
@@ -965,6 +966,7 @@ export function projectBoard({ get, put, tx, listTasks, permissions, configuredP
           t.board={...t.board,execution};
           put('task',t.id,t);
         }
+        if(t.board.reminder) continue;
         if(observations.get(session.event)!==true || t.board.terminal?.event===session.event) continue;
         t.board={...t.board,terminal:{event:session.event,assignment:t.board.assignment,at:stamp()}};
         put('task',t.id,t);
@@ -981,7 +983,21 @@ export function projectBoard({ get, put, tx, listTasks, permissions, configuredP
         }
         // Never launch a second controller turn over a possibly stopped or delegated run.
         const session = currentSession(reminder);
-        const terminal = session && observations.get(session.event) === true;
+        const snapshot=session && executions.get(session.event);
+        if (session && permitted(cfg.controller,project) && permissions({kind:'agent',id:cfg.controller},project).has('assign') &&
+            retryInspection(reminder,rows,snapshot,owner)) {
+          // Task refs are the write fence for complete_task and comments. Never recycle
+          // a retired ref: an old controller may still submit its delayed result.
+          const id=randomUUID(), at=stamp();
+          put('task',reminder.id,{...reminder,completed:true,completedAt:at,nativeStatus:'rejected',assignees:[],
+            board:{...reminder.board,superseded:id,needsOperator:false,alert:undefined}});
+          store({id,project,title:reminder.title,description:reminder.description,author:'system',createdAt:at,comments:[],
+            board:{key:id,planning:true,reminder:true,claims:inspectionClaims(reminder,rows),attempt:2,previousEvent:session.event,
+              inspection:reminder.board.inspection??reminder.id,reviewStart:0,after:[]},nativeStatus:'in_progress',assignees:[owner]},undefined,'system',
+            'Erneute Projektprüfung nach bestätigtem Ausfall #'+session.event);
+          save(project,cfg);continue;
+        }
+        const terminal = session && (observations.get(session.event) === true || snapshot?.settled && snapshot.direct?.state!=='running');
         const overdue = now - Date.parse(progressAt(reminder)) >= 3 * interval;
         if ((terminal || overdue) && !reminder.board.needsOperator) {
           const reason = terminal ? 'Projektprüfung ohne Abschluss beendet.' : session ? 'Projektprüfung überfällig.' : 'Keine Zustellbestätigung der Projektprüfung.';
@@ -1006,12 +1022,11 @@ export function projectBoard({ get, put, tx, listTasks, permissions, configuredP
         .map(t=>nextInspection(t,prior,now,interval,observations))
         .filter(item=>item.at<=now).sort((a,b)=>a.at-b.at).slice(0,40);
       if(!due.length)return;
-      const reminder = reminders.find(t=>t.completed);
-      const id=reminder?.id??randomUUID();
+      const id=randomUUID();
       const claims=due.map(({task,next})=>({id:task.id,revision:next.revision}));
       const keys=due.map(({task:t,next})=>t.id+' ('+t.nativeStatus+', '+next.state+', Prüfung '+next.count+')').join(', ');
       const description=`Projektprüfung: ${keys}. Freie Projektplätze: ${plan.free}. Prüfe scheduling, waitingReason und waits in board.read. Plane unabhängige Arbeit bei freier Kapazität, ohne Abhängigkeiten abzuschwächen. Bei terminal ohne Übergang: Auftrag und Kinder prüfen. Keine automatische Freigabe. Laufstatus, Nachweise, Kinder und Kapazität intern klären: board.follow_up und board.decision investigate. Nur für echte Rechte-, Freigabe- oder Fachentscheidungen escalate mit category permission/approval/product und kurzer deutscher Frage in question. board.follow_up ist keine Zustellung. Lies die aktuellen Kommentare. Prüfe bestehende Aufträge und Ergebnisse, kläre offene Reviews und koordiniere die zuständigen Agenten. Für Peer-Reviews board.request_review nutzen, für Korrekturen board.move nach ready mit Feedback. Keine Doppelstarts, keine Review-Kaskade. Keine gestoppten Aufträge neu starten. Bei fehlender Freigabe an Operator eskalieren. Bei unverändertem externem Hindernis genau eine konkrete Blockade dokumentieren. Ergebnis als internal.add_comment, dann complete_task für diese Erinnerung.`;
-      store({id,project,title:'Projektprüfung · '+get('project',project).title.slice(0,100),description,author:'system',createdAt:reminder?.createdAt??stamp(),comments:reminder?.comments.slice(-8)??[],board:{key:id,planning:true,reminder:true,claims,reviewStart:reminder ? Math.min(8,reminder.comments.length) : 0,after:[]},nativeStatus:'in_progress',assignees:[owner]},reminder,'system',`Statusprüfung für ${due.length} Aufgaben`);
+      store({id,project,title:'Projektprüfung · '+get('project',project).title.slice(0,100),description,author:'system',createdAt:stamp(),comments:[],board:{key:id,planning:true,reminder:true,claims,attempt:1,inspection:id,reviewStart:0,after:[]},nativeStatus:'in_progress',assignees:[owner]},undefined,'system',`Statusprüfung für ${due.length} Aufgaben`);
       const seen=Object.fromEntries(rows.filter(t=>prior.seen[t.id]).map(t=>[t.id,prior.seen[t.id]]));
       for(const {task,next} of due) {
         seen[task.id]=next;

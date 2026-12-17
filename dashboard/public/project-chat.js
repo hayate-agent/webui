@@ -25,7 +25,19 @@ export function projectChat({el,field,openChat,peer}) {
     try{streamId=opts.streamId??await openChat(id,opts);if(!streamId)throw Error('Chat nicht verfügbar');}
     catch(e){status.textContent=e.message;active=null;return;}
     if(current!==generation)return;
-    let loading=false, last='',before,answer;const history=new Map();
+    let loading=false, last='',before,answer,answerMessage,answerStatus='';
+    const confirmAnswer=async()=>{
+      if(!answerMessage)return;
+      const message=answerMessage;
+      const result=await peer(id,'messages',{action:'submission-status',streamId,id:message,answerReceipt:true}).catch(()=>null);
+      if(current!==generation || message!==answerMessage)return;
+      const phase=new Map([['ready','Antwort gespeichert'],['running','Worker aktiv'],['completed','Worker beendet'],
+        ['paused','Worker pausiert'],['blocked','Worker blockiert'],['cancelled','Worker abgebrochen']]).get(result?.answerPhase);
+      if(result?.status==='accepted' && phase){
+        answerStatus='Antwort vom Host angenommen · '+phase;
+        answerMessage=undefined;
+      }
+    };const history=new Map();
     const selectQuestion=m=>{
       answer=m;
       subject.textContent=m?'Antwort auf: '+m.text.slice(0,110):context?.title??opts.title;
@@ -69,7 +81,8 @@ export function projectChat({el,field,openChat,peer}) {
           paint();
           if(follow)messages.scrollTop=messages.scrollHeight;last=signature;
         }
-        status.textContent=snap.busy?'In Bearbeitung …':rows.length?'':'Noch keine Nachrichten';
+        await confirmAnswer();
+        status.textContent=answerStatus || (snap.busy?'In Bearbeitung …':rows.length?'':'Noch keine Nachrichten');
       }catch(e){status.textContent=e.message;}finally{loading=false;}
     };
     send.disabled=!!opts.readOnly;editor.focus();
@@ -92,7 +105,10 @@ export function projectChat({el,field,openChat,peer}) {
         }
         if(current!==generation)return;
         editor.value='';drafts.delete(key);attempt=null;
-        if(selected){selectQuestion();opts.checkQuestion=undefined;paint();}
+        if(selected){
+          answerMessage=payload.id;answerStatus='Nachricht zugestellt · Annahme der Antwort durch den Host nicht bestätigt';
+          selectQuestion();opts.checkQuestion=undefined;paint();
+        }else{answerMessage=undefined;answerStatus='';}
         await read();
       } catch(e){status.textContent=e.message;}finally{send.disabled=false;editor.disabled=false;editor.focus();}
     };

@@ -115,6 +115,27 @@ Additional neutral contracts (old PI routes remain supported):
   The agent must refuse a stale ref, never retarget the next run. Dialog generation
   may be an opaque native run ID (not a fabricated canonical integer generation).
 
+### Command activity (optional, independent of model turns)
+
+Any agent can send a `command.status` stream delta. Include the same latest
+rows as `commands` on messages/read (last 12, oldest update first) for reload
+and reconnect, and the active or last row as `command` on each streams/list
+item for the sidebar. No agent-name detection or new write capability is needed.
+
+    {"command":"pr-and-merge","runId":"job-7","seq":3,"state":"running","phase":"Review","done":2,"total":5,"started":1800000000000,"at":1800000010000,"steps":["Prepare","Review"]}
+
+The envelope scopes a row to the authorized stream. Use a unique opaque
+runId (1–200 ASCII word characters, dots, colons or hyphens), command without
+slash or arguments (same alphabet, max 80), and increasing positive integer
+seq per run, independent of the envelope sequence. Time fields are Unix ms.
+Use short, safe plain-text phases (120 characters), optional counters and up
+to eight recent phases. Never send credentials, raw tool arguments or logs.
+States: accepted, running, waiting, input; terminal: completed, blocked, failed,
+cancelled, unknown. Command acceptance is not evidence of workflow success.
+Only use a confirmed outcome. A disconnect must not trigger resubmission.
+Legacy agents can omit these fields. Model-only transports do not implicitly
+gain native slash support. The bounded live cache is not an audit log.
+
 ### Per-message delivery and outcome
 
 A send acknowledgement or a user row in `messages/read` may carry `deliveryStatus`:

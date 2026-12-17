@@ -10,6 +10,38 @@ import { workItemsSetup } from './http.mjs';
 import { CENTRAL_FEATURE } from './service.mjs';
 
 export const MACHINE_PREFIX = '/api/work-items-machine/v1';
+const protectedReasons = ['order_unresolved','order_closed','order_missing','generation_mismatch','binding_uncertain','binding_revoked','manual_stop','effects_unknown','expired','technical_blocker'];
+const knownReasons = new Set([...protectedReasons,'dependency','backoff','capacity','parent_active','question','unavailable']);
+export function projectAssignment(raw,v2) {
+  const counts=Object.fromEntries(['running','ready','paused','blocked','completed','cancelled'].map(k=>[k,raw?.counts?.[k]]));
+  const values=Object.values(counts);
+  if(raw?.version!==1 && !(v2 && raw?.version===2)) return;
+  const {questions,held,assessments}=raw;
+  if(![...values,questions,held,assessments].every(n=>Number.isSafeInteger(n)&&n>=0&&n<=64)) return;
+  const total=values.reduce((n,x)=>n+x,0);
+  if(total>64 || questions>counts.paused || held>total || assessments>total) return;
+  const snapshot={counts,questions,held,assessments};
+  if(raw.version===2){
+    if(!Array.isArray(raw.reasons) || raw.reasons.length>knownReasons.size || !raw.reasons.every(r=>knownReasons.has(r)) ||
+        !Number.isSafeInteger(raw.answered) || raw.answered<0 || raw.answered>total) return;
+    snapshot.reasons=raw.reasons; snapshot.answered=raw.answered;
+    const d=raw.direct;
+    if(d!==undefined){
+      if(!['running','result','failed','interrupted','unavailable','stopped'].includes(d?.state) || !['clear','unknown'].includes(d.effects))return;
+      snapshot.direct={state:d.state,effects:d.effects,...(d.recovered===true ? {recovered:true} : {}),
+        ...(['verified','wrong_account','missing_right','wrong_connector','unknown'].includes(d.capability)?{capability:d.capability}:{})};
+    }
+  }
+  if(!total && !snapshot.direct) return;
+  const reason=protectedReasons.find(r=>snapshot.reasons?.includes(r)) ??
+    (snapshot.direct?.effects==='unknown' && ['failed','interrupted','unavailable'].includes(snapshot.direct.state) ? 'effects_unknown' : undefined);
+  const direct=snapshot.direct?.state;
+  snapshot.state=reason || direct==='stopped' ? 'held' : questions?'question':held?'held':
+    counts.paused?'paused':counts.running || direct==='running'?'running':counts.ready?'queued':counts.blocked?'blocked':
+    direct && direct!=='result' ? 'blocked':'ended';
+  if(reason) snapshot.reason=reason;
+  return snapshot;
+}
 const ASYNC_FEATURE = 'async-chat-create-v1';
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -90,7 +122,8 @@ export function createMachineSync({ service, origin, api, host, ca, servername, 
         try {
           const agent = service.agent(delivery.agentId);
           const current = () => service.pending(delivery.agentId).some(e => e.id === event.id);
-          const receipt = await submit(delivery.agentId, 'assignment', { eventId: event.id, taskRef: event.task.ref }, agent?.features?.includes(ASYNC_FEATURE), current);
+          const receipt = await submit(delivery.agentId, 'assignment', { eventId: event.id, taskRef: event.task.ref,
+            ...(event.managed && agent?.features?.includes('assignment-state-v2') ? {binding:2,...(event.requirement?{requirement:event.requirement}:{})} : {}) }, agent?.features?.includes(ASYNC_FEATURE), current);
           if (!receipt) continue;
           await beforeAck(delivery, receipt);
           service.ack(event.id, receipt);
@@ -112,21 +145,21 @@ export function createMachineSync({ service, origin, api, host, ca, servername, 
       try {
         const route = '/agents/'+encodeURIComponent(receipt.agent)+'/settled';
         const address={eventId:receipt.event,streamId:receipt.stream};
-        let answer=await call(route,{...address,assignmentState:1},5000);
+        const v2=service.agent(receipt.agent)?.features?.includes('assignment-state-v2');
+        let answer=await call(route,{...address,assignmentState:v2?2:1},5000);
+        if(v2 && answer.status===400) answer=await call(route,{...address,assignmentState:1},5000);
         // Pre-projection machines reject unknown fields. Only fall back for this read.
         if(answer.status===400)answer=await call(route,address,5000);
         if(answer.status!==200)return;
         const raw=answer.data?.assignmentState;
         if(raw!==undefined){
-          const counts=Object.fromEntries(['running','ready','paused','blocked','completed','cancelled'].map(k=>[k,raw?.counts?.[k]]));
-          const values=Object.values(counts);
-          if(raw?.version!==1||![...values,raw.questions,raw.held,raw.assessments].every(n=>Number.isSafeInteger(n)&&n>=0&&n<=64))return;
-          const total=values.reduce((n,x)=>n+x,0);
-          if(!total||total>64||raw.questions>counts.paused||raw.held>total||raw.assessments>total)return;
-          const state=counts.running?'running':raw.questions?'question':counts.paused?'paused':counts.blocked?'blocked':counts.ready?'queued':raw.held?'held':'ended';
-          executions.set(receipt.event,{state,counts,questions:raw.questions,held:raw.held,assessments:raw.assessments});
-          if(state!=='ended')return;
-        }
+          const snapshot=projectAssignment(raw,v2===true);
+          if (!snapshot) return;
+          executions.set(receipt.event,{...snapshot,...(snapshot.direct && answer.data.settled===true ? {settled:true} : {})});
+          if(snapshot.state!=='ended') return;
+          // A legacy aggregate or a saved reply is not proof of clean effects.
+          if (receipt.pending && snapshot.direct?.effects!=='clear') return;
+        } else if (v2 || receipt.pending) return;
         if (answer.data?.settled !== true) return;
         observations.set(receipt.event, true);
         if (receipt.pending) service.settled(receipt);

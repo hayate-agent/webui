@@ -40,7 +40,10 @@ export async function syncCentralWorkItems({ request, openChat, featuresOf = () 
   for (const delivery of deliveries) {
     try {
       const ids = delivery.events.map(event => event.id);
-      const receipt=await openChat(delivery.agentId, { title: delivery.title, text: delivery.prompt, key: `wi-assign-${status.connection}-${delivery.agentId}-${ids.join('.')}` });
+      const [event]=delivery.events;
+      const assignment=ids.length===1 && event.managed && featuresOf(delivery.agentId)?.includes('assignment-state-v2')
+        ? {event:event.id,task:event.task.ref,...(event.requirement?{requirement:event.requirement}:{})} : undefined;
+      const receipt=await openChat(delivery.agentId, { ...(assignment?{assignment}:{}),title: delivery.title, text: delivery.prompt, key: `wi-assign-${status.connection}-${delivery.agentId}-${ids.join('.')}` });
       await request(`${ROUTE}/deliveries`, { delivered: ids, ...(receipt?.streamId && ids.length===1 ? {receipt}: {}) });
       out.delivered.push(delivery.agentId);
     } catch { out.failed.push(delivery.agentId); }

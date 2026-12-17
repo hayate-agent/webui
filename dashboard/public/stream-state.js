@@ -30,6 +30,17 @@ export function createStreamState({ fetchChanges, reload, onUpdate = () => {}, o
     if (!view.activity.text && Number.isFinite(data.at) && data.at > 0) view.activity.textAt = data.at;
     view.activity.text = (view.activity.text + (data.delta ?? '')).slice(0, 4 * 1024 * 1024); view.activity.busy = true; break;
    case 'thinking.delta': view.activity.thinking = (view.activity.thinking + (data.delta ?? '')).slice(-MAX_THINKING); view.activity.busy = true; break;
+   case 'command.status': {
+    if (typeof data.runId !== 'string' || typeof data.command !== 'string' || !Number.isSafeInteger(data.seq)) break;
+    const old = view.commands.find(row => row.runId === data.runId);
+    if (old && (old.seq >= data.seq || old.command !== data.command || ['completed','failed','cancelled','blocked','unknown'].includes(old.state))) break;
+    view.commands = [...view.commands.filter(row => row !== old),data];
+    if (view.commands.length > 12) {
+     const index = view.commands.findIndex(row => row !== data && ['completed','failed','cancelled','blocked','unknown'].includes(row.state));
+     view.commands.splice(Math.max(0,index),1);
+    }
+    break;
+   }
    case 'tool.status': {
     const tools = view.activity.executions; const index = tools.findIndex(tool => tool.id === data.id);
     const next = { ...(index >= 0 ? tools[index] : {}), ...data };
@@ -128,7 +139,7 @@ export function createStreamState({ fetchChanges, reload, onUpdate = () => {}, o
   reset(session, page) {
    queued = []; timers.clearTimeout(endedTimer);
    // historyRevision counts every change of `messages` (a new view starts a new count): a frame with the same view and revision changed only live state.
-   view = { session, epoch: page.stream?.epoch, seq: page.stream?.seq ?? 0, title: page.title, messages: [...(page.messages ?? [])], historyRevision: 0, usage: page.usage, dialogs: [...(page.dialogs ?? [])].slice(-8),
+   view = { session, commands:Array.isArray(page.commands) ? page.commands.slice(-12).filter(row => typeof row?.runId === 'string') : [], epoch: page.stream?.epoch, seq: page.stream?.seq ?? 0, title: page.title, messages: [...(page.messages ?? [])], historyRevision: 0, usage: page.usage, dialogs: [...(page.dialogs ?? [])].slice(-8),
     activity: { busy: !!(page.busy && !page.busyUnknown), text: page.liveText ?? page.activity?.text ?? '', textAt: page.activity?.textAt, thinking: page.liveThinking ?? page.activity?.thinking ?? '', executions: [...(page.liveTools ?? page.activity?.executions ?? [])].map(tool => tool.status === 'running' && tool.startedAt === undefined ? { ...tool, startedAt: tool.durationMs !== undefined ? now() - tool.durationMs : now() } : tool), waiting: null } };
    return view;
   },

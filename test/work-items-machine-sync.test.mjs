@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { startCentralWorkItems } from '../server/work-items/index.mjs';
-import { createMachineSync } from '../server/work-items/sync.mjs';
+import { createMachineSync, projectAssignment } from '../server/work-items/sync.mjs';
 import { createHash } from 'node:crypto';
 import { stableUuid as browserUuid } from '../dashboard/public/work-items-central.js';
 // Synchronous twin of the browser's stableUuid (asserted equal below), for the fake agent API.
@@ -193,4 +193,28 @@ test('machine sync: the browser path and the agent API name the same delivery', 
   const { stableUuid: server } = await import(pathToFileURL(path.join(process.env.HAYATE_PLUGINS_ROOT, 'dashboard-api/work-items-machine.mjs')));
   for (const salt of ['chat', 'message']) { assert.equal(server(key, salt), await browserUuid(key, salt)); assert.equal(stableUuid(key, salt), await browserUuid(key, salt)); }
   assert.match(stableUuid(key, 'chat'), /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+});
+
+test('v2 negotiation: exact direct receipt, reasons before counters and no legacy retry grant',async()=>{
+  const raw={version:2,counts:{running:0,ready:0,paused:0,blocked:0,cancelled:0,completed:0},questions:0,held:0,assessments:0,answered:0,reasons:[],direct:{state:'unavailable',effects:'clear',recovered:true,token:'private'}};
+  assert.equal(projectAssignment(raw,false),undefined);
+  assert.equal(projectAssignment({...raw,counts:{...raw.counts,ready:1},reasons:['order_unresolved']},true).state,'held');
+  const graph={...raw,direct:undefined,counts:{...raw.counts,completed:3,ready:1,blocked:2},reasons:['dependency']};
+  assert.equal(projectAssignment(graph,true).state,'queued');
+  assert.equal(projectAssignment({...graph,reasons:['order_unresolved','dependency']},true).state,'held');
+  assert.equal(projectAssignment({...raw,reasons:['injected']},true),undefined);
+  const agents=[{id:'runner',features:['assignment-state-v2'],grantExpiresAt:Date.now()+60000}];
+  const event={id:19,managed:true,task:{ref:'ref'},requirement:{capability:'forgejo.review',account:'bot',repository:'https://host/org/repo'}};
+  let sent,probe,observed;
+  const service={connection:'test',agents:()=>agents,agent:()=>agents[0],syncAgents(){},pending:()=>[event],ack(){},
+    inspections:()=>[{agent:'runner',event:11,stream:'chat'}],supervise:(map,states)=>{observed=states.get(11);}};
+  const request=async(url,options)=>{
+    const reply=data=>({status:200,bytes:Buffer.from(JSON.stringify(data))});
+    if(url.pathname.endsWith('/agents'))return reply({connection:'test',agents});
+    if(url.pathname.endsWith('/settled')){probe=JSON.parse(options.body);return reply({settled:true,assignmentState:raw});}
+    sent=JSON.parse(options.body);return reply({status:'accepted',streamId:'s',messageId:'m'});
+  };
+  await sync(service,{url:ORIGIN},{request,setup:{deliveries:()=>[{agentId:'runner',events:[event]}]}}).run();
+  assert.equal(probe.assignmentState,2);assert.deepEqual(sent,{eventId:19,taskRef:'ref',binding:2,requirement:event.requirement});
+  assert.equal(observed.settled,true);assert.equal(observed.direct.token,undefined);assert.equal(observed.direct.recovered,true);
 });

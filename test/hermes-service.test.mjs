@@ -90,6 +90,8 @@ test('explicit Hermes slash commands execute natively, show output and never bec
  assert.deepEqual(await ask(input), { accepted: true, operation: 'command', output: 'Native command result' });
  assert.deepEqual(await ask(input), { accepted: true, operation: 'command', output: 'Native command result' });
  assert.equal(gateway.calls.filter(row => row.method === 'slash.exec').length, 1);
+ const page = await ask({action:'read',streamId:'session'});
+ assert.deepEqual(page.commands.map(row => [row.command,row.state]),[['reload','completed']]);
  assert.equal(gateway.calls.some(row => ['prompt.submit', 'session.steer'].includes(row.method)), false);
 });
 

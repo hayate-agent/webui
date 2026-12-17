@@ -88,10 +88,11 @@ test('native handled terminal commands need no settled event; model prompts stil
  const prior = process.env.PI_WEBUI_BRIDGE_DIR; process.env.PI_WEBUI_BRIDGE_DIR = directory;
  const server = await createOwnerServer(directory), handlers = new Map(), commands = new Map(), prompts = [];
  let busy = false, finishAsync;
+ const events = {on:(name,fn)=>handlers.set(name,fn)};
  const ctx = { mode: 'tui', cwd: directory, isIdle: () => !busy, sessionManager: {
   getSessionId: () => 'handled-session', getSessionName: () => 'Handled', getBranch: () => [], getLeafId: () => null,
  } };
- connector({ registerCommand: (name, options) => commands.set(name, options), on: (name, callback) => handlers.set(name, callback),
+ connector({ events, registerCommand: (name, options) => commands.set(name, options), on: (name, callback) => handlers.set(name, callback),
   getCommands: () => [{ name: 'status', source: 'extension' }, { name: 'start-work', source: 'extension' }, { name: 'async-command', source: 'extension' }, { name: 'template', source: 'prompt' }],
   sendUserMessage: (text, options) => {
    prompts.push([text, options]);
@@ -100,6 +101,10 @@ test('native handled terminal commands need no settled event; model prompts stil
   }, setSessionName: () => {} });
  try {
   const registered = once(server.events, 'change'); handlers.get('session_start')({}, ctx); await registered;
+  const commandEvent = once(server.events,'event');
+  handlers.get('webui:command')({sessionId:'other-session',status:{phase:'wrong session'}});
+  handlers.get('webui:command')({sessionId:'handled-session',status:{phase:'Review'}});
+  assert.equal((await commandEvent)[0].event.status.phase,'Review');
   // Native extension handlers may return without ever emitting agent_settled.
   for (const text of ['/status', '/status args', '/status']) {
    assert.deepEqual(await server.command('handled-session', 'prompt', { text }), { accepted: true });

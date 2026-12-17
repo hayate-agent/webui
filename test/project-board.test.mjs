@@ -271,6 +271,7 @@ test('queued review binds exact heads and consumes a freed slot once, even with 
   service.syncAgents(team.slice(1));service.syncAgents(team.slice(1));
   assert.deepEqual(service.pending('second').map(e=>e.task.title),['B']);
   assert.equal((await read()).cards[1].peer.account,'bot-two');
+  assert.deepEqual(service.pending('second')[0].requirement,{capability:'forgejo.review',account:'bot-two',repository:'https://forge.example/dev/repo'});
 });
 
 test('diamond roots deduplicate, offline controller does not idle an approved plan; ACL revocation still stops it',async()=>{
@@ -379,10 +380,11 @@ test('stale assignments recur after backoff, with no duplicate worker or control
   await change(operator,'decision',{id:task.id,event:event.id,assignment:task.assignment,outcome:'answer',alertId,note:'Inspect original owner'});
   restored.supervise(observations);
   const [again]=restored.pending('lead');
-  assert.equal(again.task.ref,reminder.task.ref); assert.notEqual(again.id,reminder.id);
+  assert.notEqual(again.task.ref,reminder.task.ref); assert.notEqual(again.id,reminder.id);
+  await assert.rejects(restored.run(agent('lead'),'complete_task',{task:reminder.task.ref}),/already closed/);
   restored.ack(again.id,{streamId:'inspection',messageId:'m2'});
   now+=60001; restored.supervise(new Map([[again.id,true]]));
-  assert.equal((await read()).cards.find(t=>t.reminder).needsOperator,true);
+  assert.equal((await read()).cards.find(t=>t.reminder && t.lane==='in_progress').needsOperator,true);
   assert.equal(restored.pending('dev').length+restored.pending('lead').length,0);
   await change(operator,'configure',{...config,paused:true});
   assert.deepEqual(restored.inspections(),[]);
@@ -411,6 +413,38 @@ test('host observations survive chat termination without a duplicate worker and 
   service.supervise(new Map(),new Map([[event.id+1,{state:'ended'}]]));
   assert.equal((await current()).executionState,'unknown');
   assert.equal(service.pending('dev').length+service.pending('lead').length,0);
+});
+
+for (const mode of ['interrupted','unavailable','unknown','result','recorded','unconfirmed','stopped','legacy'])
+test('inspection attempts are fenced, no business replay: '+mode,async()=>{
+  let now=Date.now();const storage=memoryStorage();
+  const {service,change,note,read}=await setup(storage,()=>now);
+  await change(operator,'configure',{...config,remindMinutes:1});
+  await change(operator,'plan',{cards:[{key:'A',title:'Work'}]});
+  const worker=service.pending('dev')[0]; const initial=(await read()).cards[0];
+  now+=60001;service.supervise();const first=service.pending('lead')[0];
+  service.ack(first.id,{streamId:'first',messageId:'m'});
+  if(mode==='recorded')await note('lead',first.task.ref,'Result saved');
+  const snapshot={settled:true,state:'blocked',counts:{running:0,ready:0,blocked:0,paused:0,cancelled:0,completed:0},reasons:[],
+    direct:{state:mode==='unknown'||mode==='recorded'?'interrupted':mode==='unconfirmed'?'unavailable':mode,effects:mode==='unknown'?'unknown':'clear'}};
+  if(mode==='legacy')delete snapshot.direct;
+  const apply=(svc,event)=>svc.supervise(new Map(),new Map([[event,snapshot]]));
+  apply(service,first.id);
+  if(mode==='unavailable'){
+    assert.equal(service.pending('lead').length,0);snapshot.direct.recovered=true;apply(service,first.id);
+  }
+  const restored=createWorkItemsService({storage,instanceId:'controller-test',now:()=>now});
+  apply(restored,first.id);
+  assert.equal(restored.pending('dev')[0].id,worker.id);assert.equal((await read()).cards[0].assignment,initial.assignment);
+  if(!['interrupted','unavailable'].includes(mode)){assert.equal(restored.pending('lead').length,0);return;}
+  const [next]=restored.pending('lead');assert.ok(next);assert.equal(restored.pending('lead').length,1);
+  assert.notEqual(next.task.ref,first.task.ref);
+  await assert.rejects(note('lead',first.task.ref,'late'));await assert.rejects(restored.run(agent('lead'),'complete_task',{task:first.task.ref}));
+  restored.ack(next.id,{streamId:'second',messageId:'n'});apply(restored,next.id);
+  assert.equal(restored.pending('lead').length,0);
+  await note('lead',next.task.ref,'Checked');await restored.run(agent('lead'),'complete_task',{task:next.task.ref});
+  await assert.rejects(restored.run(agent('lead'),'complete_task',{task:next.task.ref}));
+  assert.equal((await read()).cards.filter(c=>c.reminder&&c.lane==='done').length,1);
 });
 
 test('unacknowledged inspection escalates once without creating another event',async()=>{
@@ -679,7 +713,7 @@ test('backend coalesces stale cards within cooldown, including after restart',as
   const restored=createWorkItemsService({storage,instanceId:'controller-test',now:()=>time});
   restored.supervise();assert.equal(restored.pending('lead').length,0);
   await note('dev',worker.task.ref,'new evidence');time+=300001;restored.supervise();
-  assert.equal(restored.pending('lead').length,1);assert.equal((await read()).cards.length,3);
+  assert.equal(restored.pending('lead').length,1);assert.equal((await read()).cards.filter(c=>c.lane!=='done').length,3);
   assert.equal(restored.pending('dev')[0].id,worker.id);
 });
 

@@ -58,3 +58,17 @@ export function inspectionClaims(reminder, rows) {
   return reminder.board.claims ?? rows.filter(t => !t.board?.reminder && t.board &&
     Date.parse(progressAt(t)) <= Date.parse(progressAt(reminder)) && reminder.description?.includes(`${t.id} (`)).map(t => ({id:t.id, revision:revision(t)}));
 }
+
+// A reminder owns its inspection, not the underlying assignment. Only a fresh,
+// exact host receipt can retire that attempt. Never infer safety from silence.
+export function retryInspection(reminder, rows, snapshot, owner) {
+  const d=snapshot?.direct;
+  if (!reminder.board.reminder || reminder.completed || reminder.board.superseded || reminder.board.attempt>=2 ||
+      snapshot?.settled!==true || d?.effects!=='clear' || snapshot.state!=='blocked' || snapshot.reasons?.length!==0 ||
+      !snapshot.counts || !['running','ready','paused','blocked','completed','cancelled'].every(k=>snapshot.counts[k]===0) ||
+      !(d.state==='interrupted' || d.state==='unavailable' && d.recovered===true)) return false;
+  // A result already recorded on the card wins even if the chat later failed.
+  if (reminder.comments.slice(reminder.board.reviewStart??0).some(c=>c.author===owner || c.author==='operator')) return false;
+  const claims=inspectionClaims(reminder,rows);
+  return claims.length>0 && claims.every(c=>rows.some(t=>t.id===c.id && t.board && !t.completed && !t.board.alert?.question && revision(t)===c.revision));
+}

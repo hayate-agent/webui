@@ -117,6 +117,45 @@ export async function mountWorkspace({ request, notice, markdown, updates, reque
   layout.onChange(() => { stage.refresh(); syncDock(); });
   const chatMarkdown = (text, options) => markdown(text, { chip: source => dashboardChip(stage, source), ...options });
   // The answer being written counts for the dashboard as soon as a block in it is complete (not only when the answer ends).
+  const labels = new Map(Object.entries({
+    accepted:'Accepted', running:'Running', waiting:'Waiting', input:'Input needed',
+    completed:'Completed', failed:'Failed', cancelled:'Cancelled', blocked:'Blocked', unknown:'Status unknown',
+  }));
+  function commandLabel(row) {
+    if (typeof row?.command !== 'string' || !/^[\w.:-]{1,80}$/.test(row.command) || !labels.has(row.state)) return '';
+    return '/' + row.command + ' · ' + labels.get(row.state);
+  }
+  const openCommands = new Set();
+  function commandRows(fragment, rows, stale = false) {
+    if (!Array.isArray(rows)) return;
+    const valid = rows.slice(-12).filter(commandLabel);
+    for (const row of valid) {
+      if (row !== valid.at(-1) && !['running','waiting','input','accepted'].includes(row.state)) continue;
+      const uncertain = stale && ['accepted','running','waiting','input'].includes(row.state);
+      const details = [commandLabel(uncertain ? {...row,state:'unknown'} : row)];
+      if (typeof row.phase === 'string' && row.phase) details.push(row.phase.slice(0,120));
+      if (Number.isSafeInteger(row.done) && row.total > 0 && Number.isSafeInteger(row.total)) details.push(row.done + '/' + row.total);
+      if (Number.isFinite(row.at)) {
+        if (Number.isFinite(row.started) && row.at >= row.started) details.push(Math.floor((row.at-row.started)/1000) + 's');
+        details.push('Last update ' + new Date(row.at).toLocaleTimeString());
+      }
+      const item = node('details',undefined,'workspace-context');
+      const summary = node('summary');
+      const line = node('span',details.join(' · '));
+      line.setAttribute('role','status');
+      summary.append(line);
+      item.append(summary);
+      const phases = Array.isArray(row.steps) ? row.steps.slice(-8).filter(step => typeof step === 'string').map(step => step.slice(0,120)) : [];
+      item.append(node('p',phases.join(' → ') || 'No further steps reported.'));
+      item.open = openCommands.has(row.runId);
+      item.ontoggle = () => {
+        if (!item.isConnected) return;
+        if (item.open) openCommands.add(row.runId); else openCommands.delete(row.runId);
+        if (openCommands.size > 64) openCommands.delete(openCommands.values().next().value);
+      };
+      fragment.append(item);
+    }
+  }
   const liveMessage = activity => {
     const text = visibleLiveText(activity?.text);
     return text ? { id: 'live-answer', role: 'assistant', text, live: true, at: activity.textAt } : null;
@@ -875,10 +914,10 @@ export async function mountWorkspace({ request, notice, markdown, updates, reque
   // Central Work Items of this WebUI (work-items-central.js): connect agents and push assignments, once a minute.
   let workItemsTimer, workItemsAvailable = true;
 
-  const workItemsChat = async (agentId, { title, text, key }) => {
+  const workItemsChat = async (agentId, { title, text, key, assignment }) => {
     const stream = await startupRequest(agentId, { action: 'create', projectId: null, title, idempotencyKey: await stableUuid(key, 'chat') });
     const messageId=await stableUuid(key,'message');
-    await peerRequest(agentId, 'messages', { action: 'send', streamId: stream.id, id: messageId, text });
+    await peerRequest(agentId, 'messages', { action: 'send', streamId: stream.id, id: messageId, text, ...(assignment?{assignment}:{}) });
     return {streamId:stream.id,messageId};
   };
   function scheduleWorkItemsSync(delay = 60000) {
@@ -1319,7 +1358,8 @@ export async function mountWorkspace({ request, notice, markdown, updates, reque
     };
     function row(stream) {
       const element = node('div', undefined, 'workspace-stream-row'); element.dataset.streamId = stream.id;
-      const title = chatLabel(stream);
+      const status = commandLabel(stream.command);
+      const title = chatLabel(stream) + (status ? ' · ' + status : '');
       const select = button(`${stream.unread ? '● ' : ''}${title}`, () => agentId ? selectRemote(agentId, stream.id) : selectStream(stream.id));
       select.classList.add(...rowButtonClass.split(' '));
       if (agentId) { select.addEventListener('pointerenter', () => prefetchRemote(agentId, stream.id)); select.addEventListener('focus', () => prefetchRemote(agentId, stream.id)); }
@@ -1662,6 +1702,7 @@ export async function mountWorkspace({ request, notice, markdown, updates, reque
       }, guard: { holds, defer } }) };
     }
     fragment.append(localHistory.viewport.element);
+    commandRows(fragment,stream.commands);
     if (stream.activity) {
       fragment.append(node('p', Object.entries(stream.activity.tools).filter(([, n]) => n).map(([name, n]) => `${name} ×${n}`).join(' · ') || 'Waiting for agent output…', 'workspace-context'));
     }
@@ -1788,7 +1829,7 @@ export async function mountWorkspace({ request, notice, markdown, updates, reque
       // Unchanged history (same view, same revision): the same bounded slice as the last frame, not a new copy per delta.
       const slice = selection.streamSlice?.view === view && selection.streamSlice.revision === view.historyRevision ? selection.streamSlice.messages : view.messages.slice(-256);
       selection.streamSlice = { view, revision: view.historyRevision, messages: slice };
-      selection.conversation = { ...selection.conversation, messages: slice, usage: view.usage ?? selection.conversation.usage, busy: view.activity.busy, ...(view.controlRef !== undefined ? { controlRef: view.controlRef } : {}), activity: waiting, dialogs: view.dialogs.filter(dialog => !dialog.expiresAt || dialog.expiresAt > Date.now()) };
+      selection.conversation = { ...selection.conversation, commands:view.commands, messages: slice, usage: view.usage ?? selection.conversation.usage, busy: view.activity.busy, ...(view.controlRef !== undefined ? { controlRef: view.controlRef } : {}), activity: waiting, dialogs: view.dialogs.filter(dialog => !dialog.expiresAt || dialog.expiresAt > Date.now()) };
       void showRemote(selection, true).catch(() => {});
     });
   }
@@ -2103,6 +2144,7 @@ export async function mountWorkspace({ request, notice, markdown, updates, reque
       const keptLive = new Set([...fragment.childNodes].map(child => child.keep ?? child));
       for (const child of [...body.children]) if (child.dataset?.live && !keptLive.has(child) && holds(child)) { held = true; const keep = document.createComment('live'); keep.keep = child; fragment.append(keep); }
       if (held) defer(`live:${selection.agentId}:${selection.streamId}`, () => [...body.children].some(child => child.dataset?.live && holds(child)), () => { if (remoteSelection === selection) { selection.signature = undefined; void showRemote(selection, true).catch(() => {}); } });
+      if (!selection.detached) commandRows(fragment,conversation.commands,conversation.stale || selection.warm);
       if (conversation.activity) {
         const line = node('p', Object.entries(conversation.activity.tools ?? {}).filter(([, count]) => count).map(([name, count]) => `${name} ×${count}`).join(' · ') || 'Target is working…', 'workspace-context tui-working');
         const working = [...body.children].find(child => child.classList?.contains('tui-working'));   // the same line stays (no new node per frame)
@@ -2237,6 +2279,13 @@ export async function mountWorkspace({ request, notice, markdown, updates, reque
       finally { invalidating = false; }
     };
     const onEvent = frame => {
+      if (frame.envelope?.kind === 'command.status' && commandLabel(frame.envelope.data)) {
+        const stream = agentSnapshots.get(frame.agentId)?.streams?.find(item => item.id === frame.envelope.session);
+        if (stream && (stream.command?.runId !== frame.envelope.data.runId || stream.command.seq < frame.envelope.data.seq)) {
+          stream.command = frame.envelope.data;
+          renderTree();
+        }
+      }
       const selection = remoteSelection;
       if (!selection || frame.agentId !== selection.agentId || frame.envelope.session !== selection.streamId) {
         if (frame.agentId && frame.envelope?.session && !(selection && frame.agentId === selection.agentId && frame.envelope.session === selection.streamId)) refreshCachedChat(frame.agentId, frame.envelope.session);

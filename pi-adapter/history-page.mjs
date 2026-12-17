@@ -54,7 +54,21 @@ export function textChunk(entries, id, offset) {
  return { messageId: id, offset, chunk, done: offset + chunk.length === text.length };
 }
 
+// Only explicit delivery receipts. Reviewer transcripts, handoffs and raw errors
+// may contain secrets or active markup. Never pass them through to the renderer.
+export function commandReceipt(entry) {
+ if (entry?.type !== 'custom_message' || entry.display !== true ||
+     !['commit-and-push-result','pr-and-merge-result','pr-and-review-result'].includes(entry.customType)) return;
+ const command = entry.customType.slice(0,-7);
+ const body = messageText(entry);
+ const final = body.match(/^Final state: (PASS|BLOCKED|FAIL)[ \t]*$/gm)?.at(-1)?.trim();
+ return { id:entry.id, role:'assistant', notice:true, commandReceipt:true, timestamp:entry.timestamp,
+  text:'/' + command + ' · ' + (final ?? (body.startsWith('/' + command + ' — Fehler') ? 'Error' : 'Result received · verify outcome')) };
+}
+
 export function projectMessage(entry, budget = 100000, byId) {
+ const receipt = commandReceipt(entry);
+ if (receipt) return receipt;
  const source = entry.message, blocks = Array.isArray(source.content) ? source.content : [];
  // `timestamp` is when the entry was appended; `order` is when the message was created (a message typed while
  // the agent works is appended AFTER the running step, but belongs where it was typed).
@@ -85,6 +99,7 @@ export function projectMessage(entry, budget = 100000, byId) {
  * Tool calls and their outputs are NOT messages of the chat - they live in the Agents panel, like the Hayate agents. An answer that
  * only called tools (no text, no reasoning, no error) is not shown at all. */
 export function meaningful(entry) {
+ if (commandReceipt(entry)) return true;
  if (entry?.type !== 'message') return false;
  const source = entry.message, role = source?.role;
  if (role === 'user') return true;
@@ -213,7 +228,7 @@ export function historyOutline(entries, leafId) {
  branch.reverse();
  const marks = [];
  branch.forEach((entry, index) => {
-  if (entry.message.role !== 'user') return;
+  if (entry.message?.role !== 'user') return;
   const source = entry.message, blocks = Array.isArray(source.content) ? source.content : [];
   const text = typeof source.content === 'string' ? source.content : blocks.filter(block => block.type === 'text').map(block => block.text).join('\n');
   const when = Number.isFinite(source.timestamp) ? source.timestamp : entry.timestamp;
