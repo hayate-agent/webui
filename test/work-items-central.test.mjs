@@ -124,7 +124,7 @@ test('project ACLs are defined and viewed by agents and operators through provid
   assert.equal(project.split('.')[1], service.connection);
   const caps = await service.tool(agent('peter'), 'describe_capabilities', { project });
   assert.equal(caps.ok, true, JSON.stringify(caps));
-  assert.deepEqual(caps.actions.map(a => a.id), ['board.ingest', 'board.evidence', 'board.delivery', 'board.verify_review', 'board.request_review', 'board.review_result', 'board.capacity', 'board.decision', 'board.follow_up', 'board.contract', 'board.release', 'board.lifecycle', 'board.read', 'board.configure', 'board.delegate', 'board.plan', 'board.move',
+  assert.deepEqual(caps.actions.map(a => a.id), ['board.ingest', 'board.evidence', 'board.delivery', 'board.verify_review', 'board.request_review', 'board.cancel_review_queue', 'board.review_result', 'board.capacity', 'board.decision', 'board.follow_up', 'board.contract', 'board.release', 'board.lifecycle', 'board.read', 'board.configure', 'board.delegate', 'board.plan', 'board.move',
     'knowledge.list', 'knowledge.read', 'knowledge.history', 'knowledge.create', 'knowledge.update',
     'messages.list', 'messages.read', 'messages.post', 'messages.reply', 'messages.resolve', 'webui.get_project_acl', 'webui.set_project_acl']);
   // Agent peter restricts the project: PI may only read.

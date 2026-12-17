@@ -61,18 +61,20 @@ test('slow assignment does not block a second agent; probes bind exact events an
   const agents=['first','second'].map(id=>({id,grantExpiresAt:Date.now()+60000}));
   const deliveries=agents.map(({id},index)=>({agentId:id,events:[{id:index+1,task:{ref:id}}]}));
   const acked=[], probes=[];
-  let observed, release;
+  let observed, release,execution;
   const slow=new Promise(resolve=>{release=resolve;});
   const service={connection:'test',agents:()=>agents,agent:id=>agents.find(a=>a.id===id),syncAgents(){},
     pending:id=>deliveries.find(d=>d.agentId===id).events,ack:id=>acked.push(id),
     inspections:()=>[{agent:'first',event:11,stream:'old'},{agent:'second',event:12,stream:'current'}],
-    supervise:map=>{observed=map;}};
+    supervise:(map,states)=>{observed=map;execution=states;}};
   const request=async (url,options)=>{
     const reply=data=>({status:200,bytes:Buffer.from(JSON.stringify(data))});
     if(url.pathname.endsWith('/agents'))return reply({connection:'test',agents});
     if(url.pathname.endsWith('/settled')){
       const body=JSON.parse(options.body); probes.push(body);
-      return reply({settled:body.eventId===11});
+      if(body.eventId===11 && body.assignmentState)return {status:400,bytes:Buffer.from('{}')};
+      if(body.eventId===11)return reply({settled:true});
+      return reply({settled:true,assignmentState:{version:1,counts:{running:0,ready:0,paused:1,blocked:1,completed:0,cancelled:0},questions:1,held:0,assessments:0}});
     }
     if(!url.pathname.endsWith('/assignment'))throw Error('unexpected operation');
     if(url.pathname.endsWith('first/assignment'))await slow;
@@ -81,7 +83,8 @@ test('slow assignment does not block a second agent; probes bind exact events an
   };
   const out=await sync(service,{url:ORIGIN},{request,setup:{deliveries:()=>deliveries}}).run();
   assert.deepEqual(out.failed,[]);
-  assert.deepEqual(probes,[{eventId:11,streamId:'old'},{eventId:12,streamId:'current'}]);
+  assert.deepEqual(probes,[{eventId:11,streamId:'old',assignmentState:1},{eventId:12,streamId:'current',assignmentState:1},{eventId:11,streamId:'old'}]);
+  assert.equal(execution.get(12).state,'question');
   assert.deepEqual([...observed],[[11,true]]);
   assert.deepEqual(acked.sort(),[1,2]);
 });

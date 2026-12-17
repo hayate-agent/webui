@@ -478,7 +478,9 @@ export async function mountWorkspace({ request, notice, markdown, updates, reque
     while (storedReceipts.size > 16) storedReceipts.delete(storedReceipts.keys().next().value);
     try { sessionStorage.setItem('workspace.status-receipts', JSON.stringify([...storedReceipts])); } catch { /* Storage is optional. */ }
   }
-  let activeDraftKey;
+  // Bind the empty composer before async workspace discovery can trigger the
+  // first render. Otherwise keystrokes during startup have no draft owner.
+  let activeDraftKey = JSON.stringify(['new', null]);
   // A new chat has one draft, whichever agent is picked afterwards: text typed before choosing the agent must not vanish.
   const draftKey = () => remoteSelection ? JSON.stringify(['remote', remoteSelection.agentId, remoteSelection.streamId]) : streamId ? JSON.stringify(['local', streamId, projectId ?? null]) : JSON.stringify(['new', projectId ?? null]);
   // The message being answered (Reply): part of the draft of THIS chat, shown as a set-off bar above the field, never as text inside it.

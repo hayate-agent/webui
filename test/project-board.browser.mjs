@@ -44,7 +44,7 @@ try {
       openChat: (id, params) => {
         window.chat = { id, ...params };return 'test-stream';
       },
-      peer:async(id,cap,input)=>{if(input.action==='send'){window.sent={...input,agent:id};return {disposition:'handled'};}return {messages:window.sent?[{role:'assistant',id:'a',text:'Antwort'}]:[{id:'old',role:'assistant',text:'Bearbeitungsverlauf'}]};},
+      peer:async(id,cap,input)=>{if(input.action==='send'){window.sent={...input,agent:id};return {disposition:'handled'};}return {messages:window.sent?[{role:'assistant',id:'a',text:'Antwort'}]:[{id:'old',role:'assistant',text:'Bearbeitungsverlauf',jobQuestion:{jobId:'job-1',questionId:'q-2'}}]};},
     });
   });
   const click = (name) => page.getByText(name, { exact: true }).first().click();
@@ -91,14 +91,18 @@ try {
   await page.locator('[data-lane=in_progress] article').waitFor();
   assert.equal(service.pending('Coder').length, 1);
   assert.equal(await page.locator('article img').count(), 0);
-  service.ack(service.pending('Coder')[0].id,{streamId:'worker-1',messageId:'original'});
+  const assignmentEvent=service.pending('Coder')[0].id;
+  service.ack(assignmentEvent,{streamId:'worker-1',messageId:'original'});
+  service.supervise(new Map(),new Map([[assignmentEvent,{state:'question'}]]));
   await page.getByLabel('Details schließen').click();
   await click('Aktualisieren');
   await page.locator('[data-lane=in_progress] article strong').click();
   await page.getByRole('button',{name:/Coder · #/}).click();
   await page.getByText('Bearbeitungsverlauf',{exact:false}).first().waitFor();
+  await click('Auf Rückfrage antworten');
   await page.getByLabel('Nachricht an Coder').fill('Was fehlt?');
-  await click('Senden');
+  await click('Rückfrage beantworten');
+  await page.waitForFunction(()=>window.sent?.text==='/jobs answer job-1 q-2 Was fehlt?');
   assert.equal(await page.evaluate(()=>window.sent.streamId),'worker-1');
   assert.equal(await page.evaluate(()=>window.sent.agent),'Coder');
   await page.getByLabel('Chat schließen').click();

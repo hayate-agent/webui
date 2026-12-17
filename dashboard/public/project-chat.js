@@ -1,3 +1,4 @@
+import { backgroundJobCommand } from './background-job-command.js';
 // A project has one stable remote stream. Reading the stream never submits a turn.
 export function projectChat({el,field,openChat,peer}) {
   const pane=el('section',undefined,'pb-chat');pane.hidden=true;
@@ -24,10 +25,23 @@ export function projectChat({el,field,openChat,peer}) {
     try{streamId=opts.streamId??await openChat(id,opts);if(!streamId)throw Error('Chat nicht verfügbar');}
     catch(e){status.textContent=e.message;active=null;return;}
     if(current!==generation)return;
-    let loading=false, last='',before;const history=new Map();
+    let loading=false, last='',before,answer;const history=new Map();
+    const selectQuestion=m=>{
+      answer=m;
+      subject.textContent=m?'Antwort auf: '+m.text.slice(0,110):context?.title??opts.title;
+      send.textContent=m?'Rückfrage beantworten':'Senden';
+      editor.focus();
+    };
     const paint=()=>{
       messages.replaceChildren(...[...history.values()].filter(m=>['user','assistant'].includes(m.role)&&m.text).map(m=>{
-        const item=el('p',undefined,'pb-'+m.role);item.append(el('strong',m.role==='user'?'Du':opts.name),document.createTextNode(m.text));return item;
+        const item=el('p',undefined,'pb-'+m.role);item.append(el('strong',m.role==='user'?'Du':opts.name),document.createTextNode(m.text));
+        if(opts.checkQuestion && !opts.readOnly && m.role==='assistant' && m.jobQuestion &&
+            [m.jobQuestion.jobId,m.jobQuestion.questionId].every(v=>typeof v==='string' && /^[a-zA-Z0-9_-]{1,80}$/.test(v))){
+          const choose=el('button',answer===m?'Antwort abbrechen':'Auf Rückfrage antworten');
+          choose.onclick=()=>{if(!send.disabled){selectQuestion(answer===m?undefined:m);paint();}};
+          item.append(choose);
+        }
+        return item;
       }));
       older.hidden=!before;
     };
@@ -61,17 +75,25 @@ export function projectChat({el,field,openChat,peer}) {
     send.disabled=!!opts.readOnly;editor.focus();
     send.onclick=async()=>{
       if(send.disabled||!editor.value.trim()||current!==generation)return;
-      const text=`Projekt ${opts.project}\nZiel: ${opts.goal}\n${context?`Karte: ${context.id} · ${context.title}\n`:''}Feedback: ${editor.value.trim()}`;
+      const selected=answer;
+      if(selected && editor.value.trim().length>8000){status.textContent='Antwort zu lang (maximal 8000 Zeichen).';return;}
+      const text=selected?backgroundJobCommand('answer',{jobId:selected.jobQuestion.jobId,questionId:selected.jobQuestion.questionId,value:editor.value}):`Projekt ${opts.project}\nZiel: ${opts.goal}\n${context?`Karte: ${context.id} · ${context.title}\n`:''}Feedback: ${editor.value.trim()}`;
       if(attempt?.text!==text||attempt.streamId!==streamId)attempt={id:crypto.randomUUID(),text,streamId};
       const payload=attempt;send.disabled=true;editor.disabled=true;
       try{
+        if(selected){
+          if(!(await opts.checkQuestion()))throw Error('Auftrag geändert. Projekt neu öffnen.');
+          if(current!==generation)return;
+        }
         const receipt=await peer(id,'messages',{action:'send',...payload}).catch(()=>null);
         if(receipt?.accepted!==true && !['handled','queued','steered'].includes(receipt?.disposition)){
           const known=await peer(id,'messages',{action:'submission-status',streamId,id:payload.id});
           if(known?.status!=='accepted')throw Error('Zustellung nicht bestätigt');
         }
         if(current!==generation)return;
-        editor.value='';drafts.delete(key);attempt=null;await read();
+        editor.value='';drafts.delete(key);attempt=null;
+        if(selected){selectQuestion();opts.checkQuestion=undefined;paint();}
+        await read();
       } catch(e){status.textContent=e.message;}finally{send.disabled=false;editor.disabled=false;editor.focus();}
     };
     editor.onkeydown=e=>{if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)){e.preventDefault();send.click();}};

@@ -40,6 +40,11 @@ export function createWorkItemsService({ storage, instanceId, label = 'WebUI', n
   function permissions(principal, projectId = DEFAULT_PROJECT.id) {
     if (principal.kind === 'operator') return new Set(PERMISSIONS);
     if (principal.kind !== 'agent' || !connected(principal.id)) return new Set();
+    return configuredPermissions(principal,projectId);
+  }
+  // Only for reconciling existing plans, never for authenticating a caller.
+  function configuredPermissions(principal,projectId){
+    if (!get('agent',principal.id)) return new Set();
     const acl = get('acl', projectId);
     if (!acl) return new Set(PERMISSIONS); // Default: all connected agents may do everything.
     const out = new Set();
@@ -64,7 +69,7 @@ export function createWorkItemsService({ storage, instanceId, label = 'WebUI', n
       put('assignment-link',String(seq),{...event,seq});
     }
   };
-  const board = projectBoard({ get, put, tx, listTasks: () => storage.list(scope,'task'), permissions, stamp, announce,
+  const board = projectBoard({ get, put, tx, listTasks: () => storage.list(scope,'task'), permissions, configuredPermissions, stamp, announce,
     removeProject(project,rows) {
       for(const row of rows) storage.remove(scope,'task',row.id);
       shared.clear(project);
@@ -353,9 +358,9 @@ export function createWorkItemsService({ storage, instanceId, label = 'WebUI', n
     return out;
   }
   const inspections = () => board.inspections(now());
-  const supervise = (observations = new Map()) => {
+  const supervise = (observations = new Map(),executions = new Map()) => {
     for (const p of storage.list(scope,'project')) {
-      if (!p.archived && get('board',p.id)?.controller) board.supervise(p.id, now(), observations);
+      if (!p.archived && get('board',p.id)?.controller) board.supervise(p.id, now(), observations,executions);
     }
   };
   return { connection, scope, label, assignmentIndex, alerts:board.alerts, decisions:board.decisions, alertDisplayed:board.alertDisplayed, supervise, inspections, handoffs:board.handoffs, settled:board.settled, recordEvidence: board.recordEvidence, run, tool, adapter, permissions, getAcl, setAcl, syncAgents, issueGrant, finishEnrollmentGrant, authenticate, prune, pending, ack,

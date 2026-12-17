@@ -106,18 +106,33 @@ export function createMachineSync({ service, origin, api, host, ca, servername, 
     const probes = new Map((service.inspections?.() ?? []).map(r => [r.event, r]));
     for (const receipt of handoffs) probes.set(receipt.event, receipt);
     const entries = [...probes.values()];
-    const observations = new Map();
+    const observations = new Map(), executions = new Map();
     const batch = Array.from({length:Math.min(12, entries.length)}, () => entries[cursor++ % entries.length]);
     await parallel(batch, async receipt => {
       try {
-        const answer = await call(`/agents/${encodeURIComponent(receipt.agent)}/settled`,
-          {eventId:receipt.event, streamId:receipt.stream}, 5000);
-        if (answer.status !== 200 || answer.data?.settled !== true) return;
+        const route = '/agents/'+encodeURIComponent(receipt.agent)+'/settled';
+        const address={eventId:receipt.event,streamId:receipt.stream};
+        let answer=await call(route,{...address,assignmentState:1},5000);
+        // Pre-projection machines reject unknown fields. Only fall back for this read.
+        if(answer.status===400)answer=await call(route,address,5000);
+        if(answer.status!==200)return;
+        const raw=answer.data?.assignmentState;
+        if(raw!==undefined){
+          const counts=Object.fromEntries(['running','ready','paused','blocked','completed','cancelled'].map(k=>[k,raw?.counts?.[k]]));
+          const values=Object.values(counts);
+          if(raw?.version!==1||![...values,raw.questions,raw.held,raw.assessments].every(n=>Number.isSafeInteger(n)&&n>=0&&n<=64))return;
+          const total=values.reduce((n,x)=>n+x,0);
+          if(!total||total>64||raw.questions>counts.paused||raw.held>total||raw.assessments>total)return;
+          const state=counts.running?'running':raw.questions?'question':counts.paused?'paused':counts.blocked?'blocked':counts.ready?'queued':raw.held?'held':'ended';
+          executions.set(receipt.event,{state,counts,questions:raw.questions,held:raw.held,assessments:raw.assessments});
+          if(state!=='ended')return;
+        }
+        if (answer.data?.settled !== true) return;
         observations.set(receipt.event, true);
         if (receipt.pending) service.settled(receipt);
       } catch { log('Assignment state unavailable; retaining evidence for next sync'); }
     });
-    service.supervise?.(observations);
+    service.supervise?.(observations,executions);
   }
   let running;
   /** One pass; concurrent callers share it. Never throws. */
