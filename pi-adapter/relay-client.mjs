@@ -261,7 +261,7 @@ export async function startRelayClient({ stateFile, endpoint, adapterOrigin, Web
     // A broker from a previous boot is known to have stopped, even if its chat had been idle for days.
     const recent = session => session.fromPreviousBoot === true || Date.now() - Math.max(session.releasedAt ?? 0, session.updatedAt ?? session.mtime ?? 0) <= INHERIT_CHOICE_MS;
     const chosen = session => selected[session.id] ?? (session.nativeId ?? session.native ? (session.owner === 'disk' && !recent(session) ? undefined : selected[session.nativeId ?? session.native]) : undefined);
-    for (const session of result.sessions) knownChats.set(session.id, { id: session.id, projectId: null, title: session.name, readOnly: session.owner === 'disk' || session.readOnly === true, features: session.features ?? [], cwd: session.cwd, ...(session.nativeId ? { native: session.nativeId } : {}) });
+    for (const session of result.sessions) knownChats.set(session.id, { id: session.id, ...(session.command ? { command:session.command } : {}), projectId: null, title: session.name, readOnly: session.owner === 'disk' || session.readOnly === true, features: session.features ?? [], cwd: session.cwd, ...(session.nativeId ? { native: session.nativeId } : {}) });
     for (const session of result.sessions) if (chosen(session)?.status !== 'active') knownChats.delete(session.id);
     for (const id of [...knownChats.keys()]) if (!result.sessions.some(session => session.id === id) && selected[id]?.status !== 'active') knownChats.delete(id);
     const connected = new Set(result.sessions.map(session => session.id));

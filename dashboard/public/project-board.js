@@ -406,6 +406,9 @@ export function openProjectBoard({ request, openChat, peer, setDecisionCount=()=
           detail.append(el('h3','Zuweisungen & Gespräche'));
           const states={running:'arbeitet',queued:'eingeplant',question:'Rückfrage offen',paused:'pausiert',held:'angehalten',blocked:'blockiert',ended:'beendet',unknown:'nicht bestätigt'};
           if(t.executionState)detail.append(el('p','Ausführung: '+states[t.executionState]));
+          const snapshot=t.executionState && t.executionState!=='unknown' && t.execution?.snapshot;
+          if(snapshot?.reason)detail.append(el('p','Start gesperrt: '+snapshot.reason));
+          if(snapshot?.direct?.capability)detail.append(el('p','Forgejo-Prüfung: '+snapshot.direct.capability));
           for(const session of [...t.sessions].sort((a,b)=>b.event-a.event)){
             const name=names.get(session.agent)??session.agent;
             const when=session.createdAt?new Date(session.createdAt).toLocaleString('de-DE',{dateStyle:'short',timeStyle:'short'}):`#${session.event}`;

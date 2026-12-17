@@ -1,4 +1,6 @@
 import { connectorState, operationJournal, UUID, ID } from './state.mjs';
+import { commandStatus } from '../pi-adapter/command-status.mjs';
+import { isSlashCommand } from './slash-command.mjs';
 import { createEventLog } from '../pi-adapter/event-log.mjs';
 import { hermesTurnStatus, message } from './projection.mjs';
 import { noMcpTools } from './mcp-config.mjs';
@@ -16,9 +18,24 @@ export async function createPlatformService({ api, directory, nativeUrl, mcpTool
  if (contract.protocol !== 'hayate-webui-gateway-v1' || contract.native_commands !== true || contract.session_adoption !== false) deny();
  const bindings = await connectorState(directory), journal = await operationJournal(directory), log = createEventLog();
  await bindings.profile('gateway-plugin:' + nativeUrl);
+ const commands = commandStatus(log);
+ function record(id, runId, name, status) {
+  const prior = commands.page(id).commands?.find(row => row.runId === runId);
+  const state = ({ pending:'accepted', processing:'running', 'output-ready':'waiting', completed:'unknown', unknown:'unknown', failed:'failed', cancelled:'cancelled' })[status];
+  if (!state || prior?.state === state || prior && state === 'accepted') return;
+  commands.report(id,{runId,command:name,seq:(prior?.seq ?? 0)+1,state,phase:status === 'output-ready' ? 'Output received · completion unconfirmed' : state === 'unknown' ? 'Gateway finished · outcome unconfirmed' : 'Hermes gateway'});
+ }
  const watched = new Map(); let stopped = false, polling = false;
  const observe = async id => {
   const native = await call({ action: 'read', chat_id: id });
+  for (const entry of (native.commands ?? []).slice(-10)) {
+   if (typeof entry.text === 'string' && isSlashCommand(entry.text) && !commands.page(id).commands?.some(row => row.runId === entry.id))
+    record(id,entry.id,entry.text.slice(1).split(/\s/,1)[0],'output-ready');
+  }
+  for (const row of native.submission_statuses ?? []) {
+   const prior = commands.page(id).commands?.find(item => item.runId === row.id);
+   if (prior) record(id,row.id,prior.command,row.status);
+  }
   const signature = JSON.stringify([native.revision, native.busy]);
   if (watched.has(id) && watched.get(id) !== signature) {
    log.append(id, 'history.reset', {});
@@ -64,7 +81,7 @@ export async function createPlatformService({ api, directory, nativeUrl, mcpTool
     const result = await call({ action: 'slash-commands', ...(input.streamId === undefined ? {} : { chat_id: input.streamId }) });
     return { commands: result.commands };
    }
-   if (input.action === 'list') return { streams: (await catalog()).filter(row => selected(row.id)).map(row => ({ id: row.id, title: row.title, projectId: null })), features: FEATURES };
+   if (input.action === 'list') return { streams: (await catalog()).filter(row => selected(row.id)).map(row => ({ id: row.id, ...commands.summary(row.id), title: row.title, projectId: null })), features: FEATURES };
    if (input.action === 'create') {
     if (!UUID.test(input.idempotencyKey ?? '') || input.projectId != null || input.cwd !== undefined) deny();
     const result = await journal.run(input.idempotencyKey, { action: 'plugin-create', title: input.title ?? null }, async () => {
@@ -104,7 +121,7 @@ export async function createPlatformService({ api, directory, nativeUrl, mcpTool
    const submissionStatuses = (Array.isArray(native.submission_statuses) ? native.submission_statuses : []).slice(-64)
     .filter(row => UUID.test(row?.id ?? '') && (['processing', 'unknown'].includes(row.status) || hermesTurnStatus(row.status)))
     .map(row => ({ id: row.id, status: hermesTurnStatus(row.status) ?? row.status }));
-   return { id, title: row.title, projectId: null, ...page, ...(input.before === undefined && submissionStatuses.length ? { submissionStatuses } : {}), stream, busy: native.busy === true, readOnly: false, activity: null };
+   return { id, ...commands.page(id), title: row.title, projectId: null, ...page, ...(input.before === undefined && submissionStatuses.length ? { submissionStatuses } : {}), stream, busy: native.busy === true, readOnly: false, activity: null };
   }
   if (input.action === 'submission-status') {
    if (!UUID.test(input.id ?? '')) deny();
@@ -119,6 +136,7 @@ export async function createPlatformService({ api, directory, nativeUrl, mcpTool
    return journal.run(input.id, { action: 'plugin-send', id, text: input.text }, async () => {
     const result = await call({ action: 'send', chat_id: id, operation_id: input.id, text: input.text, guide: WEBUI_GUIDE });
     if (result.chatId !== id || result.operationId !== input.id || !['completed', 'output-ready', 'pending', 'failed', 'cancelled'].includes(result.status)) deny();
+    if (isSlashCommand(input.text)) record(id,input.id,input.text.slice(1).split(/\s/,1)[0],result.status);
     if (!watched.has(id)) watched.set(id, null);
     log.append(id, 'history.reset', {});
     // Pending is admission ONLY. Never label it completed or silently retry it.

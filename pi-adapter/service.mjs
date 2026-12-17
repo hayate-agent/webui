@@ -13,7 +13,8 @@ import { NativeHistoryReader } from './native-history-reader.mjs';
 import { readWork, joinTurn } from './work-list.mjs';
 import { createToolRun, stepFromRecords } from './tool-run.mjs';
 import { choices as modelChoices, currentChoice, checkChoice } from './model-choice.mjs';
-import { historyPage, historyOutline, historyAround, jsonPrefix, textChunk, imageChunk, imageSummaries, quiet } from './history-page.mjs';
+import { commandStatus } from './command-status.mjs';
+import { commandReceipt, historyPage, historyOutline, historyAround, jsonPrefix, textChunk, imageChunk, imageSummaries, quiet } from './history-page.mjs';
 import { createEventLog, createPiEventNormalizer } from './event-log.mjs';
 import { createPiReactions } from './reactions.mjs';
 import { createModelPreviews } from './model-preview.mjs';
@@ -23,7 +24,7 @@ export function projectEntries(entries, leafId) {
   const branch = [], seen = new Set();
   let entry = byId.get(leafId);
   while (entry && !seen.has(entry.id)) { seen.add(entry.id); branch.unshift(entry); entry = byId.get(entry.parentId); }
-  return branch.filter(entry => entry.type === 'message' && ['user', 'assistant', 'toolResult'].includes(entry.message?.role)).map(entry => ({
+  return branch.filter(entry => commandReceipt(entry) || entry.type === 'message' && ['user', 'assistant', 'toolResult'].includes(entry.message?.role)).map(entry => commandReceipt(entry) ?? ({
     id: entry.id, role: entry.message.role,
     text: typeof entry.message.content === 'string' ? entry.message.content : (entry.message.content ?? []).filter(block => block.type === 'text').map(block => block.text).join('\n'),
     timestamp: entry.timestamp ?? entry.message.timestamp,
@@ -83,13 +84,13 @@ export async function createPiService({ directory, roots, port = 0, executable =
     const tried = new Set();
     for (;;) {
       if (!full()) { pendingCreations++; return true; }
-      const worker = [...workers.values()].filter(candidate => !pinned.has(candidate.id) && !tried.has(candidate) && !candidate.releasing && !candidate.closed && !candidate.busy)
+      const worker = [...workers.values()].filter(candidate => !pinned.has(candidate.id) && !tried.has(candidate) && !candidate.releasing && !candidate.closed && !candidate.busy && !commands.active(candidate.id))
         .sort((a, b) => usedAt(a) - usedAt(b))[0];
       if (!worker) return false;
       tried.add(worker); worker.releasing = true;
       try {
         const state = await worker.command('get_state');
-        if (state.isStreaming || state.isCompacting || state.pendingMessageCount || worker.busy || typeof state.sessionFile !== 'string') continue;
+        if (state.isStreaming || state.isCompacting || state.pendingMessageCount || worker.busy || commands.active(worker.id) || typeof state.sessionFile !== 'string') continue;
         const persisted = await stat(state.sessionFile).catch(() => undefined);
         if (!persisted?.isFile() || persisted.size === 0) continue;
         await worker.close();
@@ -105,6 +106,7 @@ export async function createPiService({ directory, roots, port = 0, executable =
   const liveTexts = new Map(), names = new Map(), liveThinking = new Map(), liveTools = new Map();
   // Extension point: `sinks` observe every stream envelope (auditing, forwarding).
   const log = createEventLog({ sinks });
+  const commands = commandStatus(log);
   const normalizer = createPiEventNormalizer(log, { flushMs: 100 });
   let reactions;   // created below, once `remotePage` exists
   const toolRun = createToolRun();   // tool calls of the current/last turn, for the Agents panel
@@ -124,6 +126,13 @@ export async function createPiService({ directory, roots, port = 0, executable =
     if (event.type === 'session_info_changed') {
       const name = event.name ?? event.sessionName;
       if (typeof name === 'string') names.set(sessionId, name.slice(0, 300));
+    }
+    if (event.type === 'command.status' || event.type === 'extension_ui_request' && event.method === 'setStatus' && event.statusKey === 'webui:command') {
+      try {
+        const update = event.type === 'command.status' ? event.status : JSON.parse(event.statusText);
+        commands.report(sessionId,update);
+        if (['completed','failed','blocked'].includes(update.state)) trackEntries(sessionId);
+      } catch { /* malformed UI events never interrupt a session */ }
     }
     toolRun.note(sessionId, event);
     if (event.type === 'message_update' && event.assistantMessageEvent?.type === 'text_delta') liveTexts.set(sessionId, ((liveTexts.get(sessionId) ?? '') + event.assistantMessageEvent.delta).slice(0, 100000));
@@ -153,7 +162,7 @@ export async function createPiService({ directory, roots, port = 0, executable =
     const at = session => catalog.activity(session.id);
     // RPC owners have no registered title. Recover the native persisted name,
     // including after gateway restart; never let the generic live row hide it.
-    return [...live.map(session => ({ ...session, name: names.get(session.id) ?? (session.owner === 'rpc' ? savedNames.get(session.id) : undefined) ?? session.name, ...(at(session) !== undefined ? { updatedAt: at(session) } : {}) })), ...saved.filter(session => !active.has(session.nativeId)).map(session => {
+    return [...live.map(session => ({ ...session, ...commands.summary(session.id), name: names.get(session.id) ?? (session.owner === 'rpc' ? savedNames.get(session.id) : undefined) ?? session.name, ...(at(session) !== undefined ? { updatedAt: at(session) } : {}) })), ...saved.filter(session => !active.has(session.nativeId)).map(session => {
       const released = releasedAt.get(session.nativeId);
       return { ...session, ...(released !== undefined ? { releasedAt: released } : {}), ...(previousBoot.has(session.nativeId) ? { fromPreviousBoot: true } : {}) };
     })];
@@ -233,7 +242,7 @@ export async function createPiService({ directory, roots, port = 0, executable =
       if (worker.initialSnapshot !== initialSnapshot) throw Error('Session history changed; reload conversation');
       return { ...initialSnapshot, readOnly: false, currentState: state };
     }
-    if (!saved && worker.persistent && !worker.busy) {
+    if (!saved && (worker.persistent || commands.page(id).commands) && !worker.busy) {
       const state = await worker.command('get_state', {}, readTimeoutMs);
       return { entries: [], leafId: null, busy: worker.busy, sessionFile: state.sessionFile, dialogs: [...worker.dialogs.values()], readOnly: false };
     }
@@ -296,7 +305,7 @@ export async function createPiService({ directory, roots, port = 0, executable =
       page.usage = { ...page.usage, provider: model?.provider, model: model?.id, thinkingLevel };
     }
     const liveFields = page.readOnly || before ? { liveText: '', liveThinking: '', liveTools: [] } : live;
-    const response = { ...page, ...(Array.isArray(page.messages) ? { messages: quiet(page.messages).map(message => reactions.overlay(id, message)) } : {}), ...(await withContext(id, nativeOwner, page, before)), ...liveFields, stream };
+    const response = { ...page, ...commands.page(id), ...(Array.isArray(page.messages) ? { messages: quiet(page.messages).map(message => reactions.overlay(id, message)) } : {}), ...(await withContext(id, nativeOwner, page, before)), ...liveFields, stream };
     // Reserve room for the relay envelope. Page older rows out before shortening a live preview.
     if (response.liveText && Buffer.byteLength(JSON.stringify(response)) > 225000) {
       let available = 225000 - Buffer.byteLength(JSON.stringify({ ...response, liveText: '' }));
@@ -905,7 +914,7 @@ export async function createPiService({ directory, roots, port = 0, executable =
         worker.releasing = true;
         try {
           const state = await worker.command('get_state');
-          if (state.isStreaming || state.isCompacting || state.pendingMessageCount || worker.busy) return json(409, { error: 'Session busy: stop or wait before releasing' });
+          if (state.isStreaming || state.isCompacting || state.pendingMessageCount || worker.busy || commands.active(id)) return json(409, { error: 'Session busy: stop or wait before releasing' });
           if (typeof state.sessionFile !== 'string') return json(409, { error: 'PI has not persisted this session yet' });
           const persistedFile = await stat(state.sessionFile).catch(error => { if (error.code === 'ENOENT') return undefined; throw error; });
           if (!persistedFile?.isFile() || persistedFile.size === 0) return json(409, { error: 'Session has no persisted conversation yet' });

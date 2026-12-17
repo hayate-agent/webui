@@ -41,6 +41,10 @@ test('gateway-plugin mode is explicit, never adopts native-runs state or invents
  const input = { action: 'send', streamId: key, id: randomUUID(), text: '/version' };
  const acknowledged = await dispatch('messages', input);
  assert.equal(acknowledged.output, 'Native version');
+ const command = (await dispatch('messages',{action:'read',streamId:key})).commands[0];
+ assert.equal(command.command,'version');
+ assert.equal(command.runId,input.id);
+ assert.equal(command.state,'unknown');
  assert.equal(acknowledged.deliveryStatus, 'unknown', 'platform delivery success is not a native model outcome');
  await dispatch('messages', input);
  await service.stop(); service = await create(); await dispatch('messages', input);

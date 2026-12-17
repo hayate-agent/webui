@@ -81,6 +81,10 @@ export default function piWebUIConnector(pi) {
     }
     socket.write(bytes + '\n');
   };
+  pi.events?.on('webui:command', event => {
+    if (active && context && event.sessionId === context.sessionManager.getSessionId())
+      send({ type:'event', event:{ type:'command.status', status:event.status } });
+  });
   pi.on('session_start', (_event, ctx) => {
     const directory = connectorDirectory();
     if (!directory || ctx.mode !== 'tui') return;

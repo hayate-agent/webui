@@ -10,8 +10,9 @@ const history = [
  { id: 'u0', role: 'user', text: 'Start deployment', at: Date.now() - 20000 },
  { id: 'a0', role: 'assistant', text: 'The earlier answer which I want to copy word for word.', at: Date.now() - 10000 },
 ];
-const clients = new Set(); let seq = 0, live = '', thinking = '', busy = true;
+const clients = new Set(); let commands = [], seq = 0, live = '', thinking = '', busy = true;
 const push = (kind, data) => {
+ if (kind === 'command.status') commands = [data];
  if (kind === 'text.delta') live += data.delta;
  if (kind === 'thinking.delta') thinking += data.delta;
  const envelope = { v: 1, epoch: 'sel', session: 'chat', seq: ++seq, kind, data };
@@ -31,7 +32,7 @@ const backend = createServer(async (req, res) => {
   if (url.searchParams.get('capability') === 'projects') return json({ projects: [] });
   if (input.action === 'list') return json({ streams: [{ id: 'chat', title: 'Deployment', projectId: null }], features: [] });
   if (input.action === 'changes') return json({ epoch: 'sel', events: [] });
-  return json({ id: 'chat', title: 'Deployment', busy, messages: history, activity: busy ? { text: live, thinking, tools: {} } : null, stream: { epoch: 'sel', session: 'chat', seq } });
+  return json({ id: 'chat', title: 'Deployment', busy, commands, messages: history, activity: busy ? { text: live, thinking, tools: {} } : null, stream: { epoch: 'sel', session: 'chat', seq } });
  }
  res.writeHead(404); res.end();
 });
@@ -93,6 +94,17 @@ try {
  assert.ok((await selected(page)).includes('Live answer part one'), 'selection of the live answer survives the end of the turn');
  await page.evaluate(() => getSelection().removeAllRanges());
  await page.waitForFunction(() => !document.querySelector('[data-live]'), null, { timeout: 5000 });
+ const status = {command:'pr-and-merge',runId:'test',state:'running',seq:1,phase:'Review',done:2,total:5};
+ push('command.status',status);
+ const line = page.locator('[role=status]').filter({hasText:'/pr-and-merge'});
+ await line.filter({hasText:'Review · 2/5'}).waitFor({timeout:5000});
+ push('command.status',{...status,state:'blocked',seq:2});
+ await line.filter({hasText:'Blocked'}).waitFor({timeout:5000});
+ assert.equal(await line.count(),1);
+ await page.reload();
+ await page.getByRole('button',{name:'Deployment',exact:true}).first().click();
+ await line.filter({hasText:'Blocked'}).waitFor({timeout:5000});
+ assert.equal(await line.count(),1);
  assert.deepEqual(errors, []);
  console.log('selection while live test passed');
 } catch (error) { console.error(error); process.exitCode = 1; } finally { await browser.close(); await dashboard.close?.(); backend.close(); setTimeout(() => process.exit(process.exitCode ?? 0), 50); }
