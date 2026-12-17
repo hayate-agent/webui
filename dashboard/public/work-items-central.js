@@ -26,7 +26,6 @@ export async function syncCentralWorkItems({ request, openChat, featuresOf = () 
   try { status = await request(STATUS_ROUTE); }
   catch (error) { if (error.status === 404) return { available: false }; throw error; }
   const out = { available: true, connection: status.connection, connected: [], delivered: [], failed: [] };
-  if (status.decisions?.length) out.decisionCount = status.decisions.length;
   if (status.machineSync === true) return out;
   for (const agent of status.agents ?? []) {
     if (agent.connected || !(agent.push || featuresOf(agent.id)?.includes('work-items-central-v1'))) continue;

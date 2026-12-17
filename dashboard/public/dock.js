@@ -17,7 +17,6 @@ const SHAPES = {
   done: [['circle', { cx: 12, cy: 12, r: 9 }], ['path', 'm8 12.5 3 3 5-6']],
   maximize: [['path', 'M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7']],
   restore: [['path', 'M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7']],
-  kanban: [['rect', { x: 3, y: 3, width: 18, height: 18, rx: 2 }], ['path', 'M8 7v7M12 7v3M16 7v10']],
   tasks: [['path', 'm9 11 3 3L22 4'], ['path', 'M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11']],
   sort: [['path', 'M3 6h13M3 12h9M3 18h5M17 8v11M17 19l-3-3M17 19l3-3']],
   side: [['path', 'M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM9 3v18']],

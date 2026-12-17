@@ -1,6 +1,6 @@
-# Project controller and Kanban
+# Legacy project controller
 
-Central Work Items are the system of record, not another queue. Open **Projektsteuerung / Kanban** in the dock. Select an existing project or create one. Legacy items appear immediately; display is read-only until an explicit change. Select a controller and separate workers per project. There is no global agent choice. The controller needs read/write/assign, workers read/write. Configure project ACLs separately; existing default ACLs are unchanged. Keep project context in the goal and acceptance criteria, not in credentials or copied chat histories.
+The Hayate WebUI no longer ships Kanban, project dialogs or decision badges. Central Work Items still own existing records and execution. VanillaFlow is separate; removing this interface does not migrate any data or start another scheduler. References to old UI controls below are historical.
 
 ## Start from a backlog
 
@@ -86,4 +86,4 @@ On get_task, extra.projectContext supplies bounded references and excerpts for t
 
 Enable machine sync for browser-independent delivery. Central storage and current agent-link support are required. No external repository credentials are added. This implementation handles explicit Work Item evidence; it does not yet ingest Forgejo webhooks, measure billed inference, automatically recover stalled agent sessions, merge PRs, or deploy releases. Goal context is logical, not an OS sandbox. Agent behavior and evidence quality require a live pilot. Confirm the selected controller and its project ACLs before activation. Do not reinterpret a historical done flag as verified deployment.
 
-Run `npm test`, `node test/project-board.browser.mjs`, `node test/dock.browser.mjs`. The browser test uses a real in-memory Work Items service and a mocked chat opener. SQLite coverage includes a persisted 18-task backlog, second project isolation and restart. No live task mutation is needed to exercise these checks.
+Run `npm test` and `node test/dock.browser.mjs`. The dock test checks that pending decisions do not restore the board and that due tasks remain available.

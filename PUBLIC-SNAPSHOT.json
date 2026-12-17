@@ -1,5 +1,5 @@
 {
-  "contentDigest": "d4aaaacd80b6a59a726ca31a603eb6ba9f58892fc9570c58a4b975d4986ffe24",
+  "contentDigest": "3c711cb008d0d306ba39b999c159fd155e25832a22479b3a228d1e9cf31854b1",
   "files": [
     {
       "mode": "100644",
@@ -44,7 +44,7 @@
     {
       "mode": "100644",
       "path": "PUBLIC-SOURCE.json",
-      "sha256": "8acddf1c48e12dca359eadc0cb0a77d6d694537527792976dfe60bda3ce09487"
+      "sha256": "d53be79add4c8907fad0034993b2cff0b49c9e0ee3d9fd60bf3663a070a71abb"
     },
     {
       "mode": "100644",
@@ -254,7 +254,7 @@
     {
       "mode": "100644",
       "path": "dashboard/public/dock.js",
-      "sha256": "ed035b1fa583e469e3d5cf4c1756fbb1375bf49a650a79fb7a5be826f09be88b"
+      "sha256": "4938eac3f48e14892da67cb00f940766228f43da44726d60310cff4284f3cec3"
     },
     {
       "mode": "100644",
@@ -450,31 +450,6 @@
       "mode": "100644",
       "path": "dashboard/public/preferences.js",
       "sha256": "67d5dc83271bade0bc5ed1cb59dfba396de84831babb197ac29989cdc35ed82d"
-    },
-    {
-      "mode": "100644",
-      "path": "dashboard/public/project-automation.js",
-      "sha256": "973a6033d0784d249750c94cb1fef2e0ffb5046e1b5ed3564e46f6df09e53b36"
-    },
-    {
-      "mode": "100644",
-      "path": "dashboard/public/project-board.js",
-      "sha256": "ebfe0727cffe346c525e2ef76b85fa39671d00f8c58d9cbea43f8f79bba5fbcf"
-    },
-    {
-      "mode": "100644",
-      "path": "dashboard/public/project-chat.js",
-      "sha256": "80c238884a4b916f4043955af0e08ddd2440131f8dc1e2a172b15b14d228c7cf"
-    },
-    {
-      "mode": "100644",
-      "path": "dashboard/public/project-collaboration.js",
-      "sha256": "1875971db0450a782783013d6bd3170ff5577ce13031c2a8a36bd7f80d80f808"
-    },
-    {
-      "mode": "100644",
-      "path": "dashboard/public/project-runs.js",
-      "sha256": "4e47341e8ce5a6488e2d8eb840e8c7ac693b29a9c4d096f5493b7854119ddda5"
     },
     {
       "mode": "100644",
@@ -794,7 +769,7 @@
     {
       "mode": "100644",
       "path": "dashboard/public/work-items-central.js",
-      "sha256": "b2e7d2ab692554782203a07b8a2eaaf13ee4750f405bd39cdb40b9b3d96dce47"
+      "sha256": "999964f0204227e9dff3008d77ed7f1fecf3642d0acbbec33084c9cd56af1902"
     },
     {
       "mode": "100644",
@@ -829,7 +804,7 @@
     {
       "mode": "100644",
       "path": "dashboard/public/workspace-client.js",
-      "sha256": "d604f4431c966dee802032201364b0290aef9cff65cd5750dc56bb3c9916a057"
+      "sha256": "e2dc3da458578db70fae6a5461e9ab750d914b9e1225575b1f806f1b1ffe1801"
     },
     {
       "mode": "100644",
@@ -839,7 +814,7 @@
     {
       "mode": "100644",
       "path": "dashboard/public/workspace-polish.css",
-      "sha256": "cec288430e79942a35234d404d149807a152c36fefc4cdb5ba20a94795e0bd35"
+      "sha256": "f43d9da38c127e6ff7cd92930387b2db2c436ac237d9212c5afeee61a5eebc49"
     },
     {
       "mode": "100644",
@@ -944,7 +919,7 @@
     {
       "mode": "100644",
       "path": "docs/PROJECT-CONTROLLER.md",
-      "sha256": "3eeb71fecd07e599ff58ecafc74792f56e79b6879d521978dba7e73a8c61da6b"
+      "sha256": "797e721e58bff58c2836e35ebb5628099307a26cf25f4fc1ca5d5ab1384b3998"
     },
     {
       "mode": "100644",
@@ -1119,7 +1094,7 @@
     {
       "mode": "100644",
       "path": "package.json",
-      "sha256": "6ddf87084befb10fbafb1610ced0f98bac30329863544a1f2143b7e2efa1c7f8"
+      "sha256": "775185173579c9268c8613d975e17f0c6b4cc3f0c265ff546fa4f2ee782cb692"
     },
     {
       "mode": "100644",
@@ -1304,7 +1279,7 @@
     {
       "mode": "100644",
       "path": "scripts/build.mjs",
-      "sha256": "ed348f39000c358c43eecaecf7aa45534b85f672f8587ca716a5193e071b52b2"
+      "sha256": "8c36b8dbea58142ff163860c9725f336ba68809aa4b365e2d5086a0df2c42f0f"
     },
     {
       "mode": "100644",
@@ -1464,7 +1439,7 @@
     {
       "mode": "100644",
       "path": "server/web-assets.mjs",
-      "sha256": "16cbbde38179e0e8acd101fa0b7379e1059e823350b26c606a1a3bd62588cb2c"
+      "sha256": "14cbd96acabeae004a445a2ee7d98afabc268a5c7e7f2d24dafea37f853ec574"
     },
     {
       "mode": "100644",
@@ -1774,7 +1749,7 @@
     {
       "mode": "100644",
       "path": "test/dock.browser.mjs",
-      "sha256": "c234eb94d3270e2552dd7c09907434f934abc16343b214b12bcb7f797b177124"
+      "sha256": "d9c9b81ab01d79aa92106b68656857697591aadbbaa20b3b26d3ba66f9f9432e"
     },
     {
       "mode": "100644",
@@ -2538,18 +2513,8 @@
     },
     {
       "mode": "100644",
-      "path": "test/project-board.browser.mjs",
-      "sha256": "512dc2c8b577a81e2d5aaae60a25b561e21a6a877b40243fd720088dd5e4e2a8"
-    },
-    {
-      "mode": "100644",
       "path": "test/project-board.test.mjs",
       "sha256": "3fdd6852b1ea61e1c08ed8b5a529980c6a73dd02c0835709fce5e28c3d6b0807"
-    },
-    {
-      "mode": "100644",
-      "path": "test/project-runs.test.mjs",
-      "sha256": "9e81891fb6c5ff544b66fd3e5d8c674910fa89811d0239032a664713d3fdb57f"
     },
     {
       "mode": "100644",
@@ -2899,5 +2864,5 @@
   ],
   "historyPolicy": "fresh public snapshot; no private ancestry or source author metadata",
   "schema": 1,
-  "sourceSHA": "15c6797ccc500d9742d45f5fb58609528666fc42"
+  "sourceSHA": "c5a77ab4fd79078dcaa605283f99cf745f0830b3"
 }
