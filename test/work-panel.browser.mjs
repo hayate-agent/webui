@@ -79,6 +79,11 @@ try {
   assert.equal(await detail.locator('.work-detail-step').count(), 1, 'the step is listed');
   assert.equal(await detail.locator('.work-detail-step-open').count(), 0, 'but cannot be opened');
   assert.equal(stepAsks.length, 0, 'and nothing was asked');
+  // Energy: the open detail of running work shows its state still (running symbol in the accent colour), without an endless animation.
+  const still = await detail.evaluate(root => { const head = root.querySelector('.work-detail[data-state="active"] > .work-detail-head > .work-icon'); return { icon: head?.dataset.icon, label: head?.getAttribute('aria-label') ?? head?.textContent, moving: [...root.querySelectorAll('*')].filter(element => { const style = getComputedStyle(element); return style.animationName !== 'none' && style.animationIterationCount === 'infinite'; }).length, stroke: head && getComputedStyle(head).strokeWidth }; });
+  assert.equal(still.icon, 'spinner', `the running detail keeps its running symbol ${JSON.stringify(still)}`);
+  assert.equal(still.moving, 0, `nothing in the detail moves endlessly ${JSON.stringify(still)}`);
+  assert.equal(parseFloat(still.stroke), 2, `the still running symbol is drawn bolder ${JSON.stringify(still)}`);
   console.log('work panel: step output only for agents that announce it'); process.exit(0);
  }
  if (mode === 'legacy') {
@@ -124,6 +129,32 @@ try {
   assert.equal(await page.locator('.work-card').first().locator('.work-card-goal').textContent(), 'Fix the keyboard overlap');
   assert.equal(await page.locator('.work-card[data-work-id="r1"] .work-task[data-state="running"] .work-task-label').textContent(), 'Write the fix');
   assert.equal(await page.locator('.work-card[data-work-id="r1"] .work-task[data-state="running"]').getAttribute('title'), 'Write the fix · running · gpt-6.1-sol · high', 'the model is in the tooltip, not a line of its own');
+  // Energy: polls (~4 s) and the aging tick (3 s) that bring the same work must not touch the panel or the dock. The spinner keeps turning
+  // (CSS), the list keeps its nodes, a changed answer still appears at once.
+  await page.waitForTimeout(4500);   // the answer that already carries the order above has arrived
+  const quiet = await page.evaluate(() => new Promise(resolve => {
+   const seen = []; const observer = new MutationObserver(list => { for (const record of list) seen.push(`${record.type}:${record.target.className || record.target.nodeName}:${record.attributeName ?? ''}`); });
+   observer.observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true });   // panel, dock, header: the whole page
+   setTimeout(() => { observer.disconnect(); resolve(seen); }, 9000);
+  }));
+  assert.deepEqual(quiet, [], `unchanged work (two polls, three aging ticks) writes nothing into the DOM: ${quiet.slice(0, 8).join(' | ')}`);
+  assert.equal(await page.locator('.work-card[data-work-id="r1"] .work-task[data-state="running"] svg.work-icon').getAttribute('data-icon'), 'spinner', 'the running step keeps its spinner');
+  // Energy: nothing in the panel moves endlessly (heads, steps, dispatch steps). Running stays recognisable WITHOUT motion: the running
+  // symbol, the accent colour, a bolder stroke and the state word of the head ("running").
+  const moving = await page.evaluate(() => [...document.querySelectorAll('.work-panel *')].filter(element => { const style = getComputedStyle(element); return style.animationName !== 'none' && style.animationIterationCount === 'infinite'; }).map(element => element.className.baseVal ?? element.className));
+  assert.deepEqual(moving, [], `no endless animation in the work panel ${JSON.stringify(moving)}`);
+  const running = await page.locator('.work-card[data-work-id="r1"]').evaluate(card => { const head = card.querySelector(':scope > .work-card-head > .work-icon'), step = card.querySelector('.work-task[data-state="running"] > .work-icon'), done = card.querySelector('.work-task[data-state="completed"] > .work-icon'), style = node => getComputedStyle(node);
+   return { state: card.dataset.state, word: card.querySelector('.work-card-state')?.textContent, head: head.dataset.icon, step: step.dataset.icon, headColor: style(head).color, stepColor: style(step).color, doneColor: style(done).color, muted: getComputedStyle(card.querySelector('.work-task[data-state="pending"] > .work-icon')).color, headStroke: style(head).strokeWidth, doneStroke: style(done).strokeWidth }; });
+  assert.equal(running.state, 'active'); assert.match(running.word ?? '', /running/, `the head names the state ${JSON.stringify(running)}`);
+  assert.deepEqual([running.head, running.step], ['spinner', 'spinner'], 'running head and step keep their own (open ring) symbol');
+  assert.ok(running.headColor === running.stepColor && running.headColor !== running.doneColor && running.headColor !== running.muted, `running is coloured apart from done and waiting ${JSON.stringify(running)}`);
+  assert.ok(parseFloat(running.headStroke) > parseFloat(running.doneStroke), `the still running symbol is drawn bolder ${JSON.stringify(running)}`);
+  await page.locator('.work-card[data-work-id="r1"]').evaluate(node => { window.keptCard = node; });
+  records.s1[records.s1.findIndex(record => record.id === 'r1')] = { ...records.s1.find(record => record.id === 'r1'), goal: 'Fix the keyboard overlap (again)', updatedAt: 3.2 };
+  await page.locator('.work-card[data-work-id="r1"] .work-card-goal').filter({ hasText: 'Fix the keyboard overlap (again)' }).waitFor({ timeout: 9000 });
+  assert.equal(await page.evaluate(() => window.keptCard.isConnected), false, 'changed work is drawn anew');
+  records.s1[records.s1.findIndex(record => record.id === 'r1')] = { ...records.s1.find(record => record.id === 'r1'), goal: 'Fix the keyboard overlap', updatedAt: 3 };
+  await page.locator('.work-card[data-work-id="r1"] .work-card-goal').filter({ hasText: /^Fix the keyboard overlap$/ }).waitFor({ timeout: 9000 });
   // Status is a SYMBOL per step and per run, not a word; a different symbol for each state.
   assert.equal(await page.locator('.work-task-mark, .work-task .work-card-state').count(), 0, 'a step has no status word or glyph character, only its symbol (the head of a run names its state)');
   const icons = await page.locator('.work-card[data-work-id="r1"] .work-task').evaluateAll(rows => rows.map(row => [row.dataset.state, row.querySelector('svg.work-icon').dataset.icon]));

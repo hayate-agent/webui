@@ -255,6 +255,16 @@ export async function mountWorkspace({ request, notice, markdown, updates, reque
   agentMeta.append(connectionStatus, chatContext, lifecycleLabel);
   headingIdentity.append(headingText, agentMeta, meterSlot);
   // Repaint the header meter but keep the same chat's model button element, so an open picker stays anchored.
+  // Every stream frame and poll repaints the header: an unchanged meter (same chat, same usage, same picker) is not built again.
+  // The model button always calls the picker of the latest paint (its chat state), also when the meter itself was kept.
+  let meterSignature, meterPick;
+  function paintMeter(usage, pick, key) {
+    meterPick = pick;
+    const signature = JSON.stringify([key, usage ?? null, !!pick]);
+    if (signature === meterSignature && meterSlot.firstChild) return;
+    meterSignature = signature;
+    showMeter(usage || pick ? renderContextMeter(usage, pick ? trigger => meterPick?.(trigger) : undefined) : undefined, key);
+  }
   function showMeter(nextMeter, key) {
     const anchor = meterSlot.querySelector('[data-model-picker]');
     const nextAnchor = nextMeter?.querySelector('[data-model-picker]');
@@ -267,18 +277,21 @@ export async function mountWorkspace({ request, notice, markdown, updates, reque
       while (anchor.nextElementSibling) anchor.nextElementSibling.remove();
     } else meterSlot.replaceChildren(...(nextMeter ? [nextMeter] : []));
   }
+  // Header writes happen on every refresh of the open chat: only a value that differs is written (an identical write still costs a mutation and style work).
+  const write = (target, name, value) => { if (target[name] !== value) target[name] = value; };
+  const attribute = (target, name, value) => { if (target.getAttribute(name) !== value) target.setAttribute(name, value); };
   function connection(connected, detail = '') {
-    connectionStatus.hidden = false;
-    connectionStatus.dataset.state = connected ? 'connected' : 'disconnected';
+    write(connectionStatus, 'hidden', false);
+    attribute(connectionStatus, 'data-state', connected ? 'connected' : 'disconnected');
     const label = connected ? 'Agent connected' : 'Agent disconnected · retained history · draft kept; nothing resubmitted';
-    connectionStatus.setAttribute('aria-label', label);
-    connectionStatus.title = detail || label;
+    attribute(connectionStatus, 'aria-label', label);
+    write(connectionStatus, 'title', detail || label);
   }
   function renderAgentLifecycle(value) {
     const presentation = lifecyclePresentation(value);
     setText(lifecycleLabel, presentation.label);
-    lifecycleLabel.title = presentation.detail;
-    lifecycleLabel.hidden = !presentation.label;
+    write(lifecycleLabel, 'title', presentation.detail ?? '');
+    write(lifecycleLabel, 'hidden', !presentation.label);
   }
   const myMessages = button('My messages', run(() => showMyMessages())); myMessages.classList.add('my-messages-button'); myMessages.hidden = true;
   myMessages.setAttribute('aria-label', 'My messages: jump to a message I sent'); myMessages.title = 'My messages';
@@ -572,7 +585,8 @@ export async function mountWorkspace({ request, notice, markdown, updates, reque
   function showToEnd() {
     toEndFrame = undefined;
     const history = activeHistory();
-    toEnd.hidden = !history || (!remoteSelection?.detached && body.scrollHeight - body.scrollTop - body.clientHeight < 160);
+    const hide = !history || (!remoteSelection?.detached && body.scrollHeight - body.scrollTop - body.clientHeight < 160);
+    if (toEnd.hidden !== hide) toEnd.hidden = hide;
   }
   const queueToEnd = () => { if (toEndFrame === undefined) toEndFrame = requestAnimationFrame(showToEnd); };
   body.addEventListener('scroll', queueToEnd, { passive: true });
@@ -1616,7 +1630,7 @@ export async function mountWorkspace({ request, notice, markdown, updates, reque
       apply: choice => controls.chooseModel('local', stream.id, choice),
       onChanged: result => { if (streamId !== stream.id || !result?.current) return; const usage = { ...(stream.usage ?? {}), model: result.current.model, thinkingLevel: result.current.thinking }; stream.usage = usage; showMeter(renderContextMeter(usage, pickLocal), `local:${stream.id}`); },
     }) : undefined;
-    showMeter(stream.usage || pickLocal ? renderContextMeter(stream.usage, pickLocal) : undefined, `local:${stream.id}`);
+    paintMeter(stream.usage, pickLocal, `local:${stream.id}`);
     const previousScrollTop = body.scrollTop;
     const nearBottom = body.scrollHeight - body.scrollTop - body.clientHeight <= 8;
     const fragment = document.createDocumentFragment();
@@ -1770,7 +1784,11 @@ export async function mountWorkspace({ request, notice, markdown, updates, reque
       const view = selection.stream?.view; if (remoteSelection !== selection || !view || !selection.conversation) return;
       const activity = view.activity.busy || view.activity.text || view.activity.executions.length ? { text: view.activity.text, textAt: view.activity.textAt, thinking: view.activity.thinking, executions: view.activity.executions, tools: {} } : null;
       const waiting = view.activity.waiting ? { text: view.activity.text, textAt: view.activity.textAt, thinking: view.activity.thinking, executions: view.activity.executions, tools: { [`Waiting: ${view.activity.waiting}`]: 1 } } : activity;
-      selection.conversation = { ...selection.conversation, messages: view.messages.slice(-256), usage: view.usage ?? selection.conversation.usage, busy: view.activity.busy, ...(view.controlRef !== undefined ? { controlRef: view.controlRef } : {}), activity: waiting, dialogs: view.dialogs.filter(dialog => !dialog.expiresAt || dialog.expiresAt > Date.now()) };
+      selection.streamFrame = { view, revision: view.historyRevision };   // lets showRemote tell a live-only frame from a history change
+      // Unchanged history (same view, same revision): the same bounded slice as the last frame, not a new copy per delta.
+      const slice = selection.streamSlice?.view === view && selection.streamSlice.revision === view.historyRevision ? selection.streamSlice.messages : view.messages.slice(-256);
+      selection.streamSlice = { view, revision: view.historyRevision, messages: slice };
+      selection.conversation = { ...selection.conversation, messages: slice, usage: view.usage ?? selection.conversation.usage, busy: view.activity.busy, ...(view.controlRef !== undefined ? { controlRef: view.controlRef } : {}), activity: waiting, dialogs: view.dialogs.filter(dialog => !dialog.expiresAt || dialog.expiresAt > Date.now()) };
       void showRemote(selection, true).catch(() => {});
     });
   }
@@ -1902,7 +1920,14 @@ export async function mountWorkspace({ request, notice, markdown, updates, reque
       if (warm) { selection.warm = true; try { await showRemote(selection, true, warm); } finally { selection.warm = false; } if (remoteSelection !== selection) return; selection.signature = undefined; selection.stream?.clear?.(); selection.history = undefined; selection.before = undefined; selection.revision = revision; }
     }
     const modelRevision = selection.modelRevision ?? 0;
-    const conversation = cached && (selection.conversation || warmPage) ? { ...(warmPage ?? selection.conversation), messages: [...(warmPage ?? selection.conversation).messages] } : await peerRequest(selection.agentId, 'messages', { action: 'read', streamId: selection.streamId });
+    // Energy: a stream frame that changed only LIVE state (verified: the same stream view at the same history revision as the frame painted
+    // last, the same retained window) reuses that history and its display order as they are: no copy, merge, sort or comparison of the history.
+    // Real reads (snapshots), warm pages and every other redraw keep the full path.
+    const frame = cached && !warmPage ? selection.streamFrame : undefined;
+    selection.streamFrame = undefined;
+    const painted = selection.paintedHistory;
+    const pureLive = !!frame && !!painted && painted.view === frame.view && painted.revision === frame.revision && painted.history === selection.history && painted.detached === !!selection.detached;
+    const conversation = pureLive ? { ...selection.conversation } : cached && (selection.conversation || warmPage) ? { ...(warmPage ?? selection.conversation), messages: [...(warmPage ?? selection.conversation).messages] } : await peerRequest(selection.agentId, 'messages', { action: 'read', streamId: selection.streamId });
     if (remoteSelection !== selection || selection.revision !== revision) return;
     if (modelRevision !== (selection.modelRevision ?? 0)) conversation.usage = { ...conversation.usage, ...selection.confirmedModelUsage };
     if (!cached) chatCache.set(cacheKey, conversation);
@@ -1914,7 +1939,7 @@ export async function mountWorkspace({ request, notice, markdown, updates, reque
     }
     const agent = remoteProjects.get(projectId)?.agents.find(agent => agent.agentId === selection.agentId) ?? agentRoster.find(agent => agent.id === selection.agentId);
     const knownTitle = agentSnapshots.get(selection.agentId)?.streams?.find(stream => stream.id === selection.streamId)?.title;
-    headingText.textContent = knownTitle || conversation.title;
+    setText(headingText, knownTitle || conversation.title || '');
     if (/^(Target unavailable;|Agent refresh failed;)/.test(errorBox.textContent)) notice('');
     if (!cached || !selection.connectionInitialized) {
       connection(!conversation.stale && !conversation.readOnly, conversation.readOnly && !conversation.stale ? 'Saved history · no live owner connected' : '');
@@ -1924,12 +1949,12 @@ export async function mountWorkspace({ request, notice, markdown, updates, reque
     selection.stale = conversation.stale === true;
     const isPi = canControlTurn(agent?.features);
     const runControl = agent?.features?.includes('run-control-v1') || agent?.features?.includes('generation-control-v1');
-    piMode.hidden = !isPi; piStop.hidden = !isPi;
+    write(piMode, 'hidden', !isPi); write(piStop, 'hidden', !isPi);
     const deliveryFeatures = agentSnapshots.get(selection.agentId)?.features ?? agent?.features;
     piMode.setOptions(deliveryModeOptions(deliveryFeatures));
-    input.disabled = conversation.readOnly === true; send.disabled = sending || creatingModelChat || !!selection.modelPending || conversation.readOnly === true || (selection.stale && !canQueueOffline(selection));
+    write(input, 'disabled', conversation.readOnly === true); write(send, 'disabled', sending || creatingModelChat || !!selection.modelPending || conversation.readOnly === true || (selection.stale && !canQueueOffline(selection)));
     resumeBar.show(conversation.readOnly === true && !conversation.stale && (agentSnapshots.get(selection.agentId)?.features ?? agentRoster.find(item => item.id === selection.agentId)?.features ?? []).includes(RESUME_FEATURE) && String(selection.streamId).startsWith('disk_'), { agentId: selection.agentId, streamId: selection.streamId });
-    chatContext.hidden = false;
+    write(chatContext, 'hidden', false);
     const canPick = !conversation.readOnly && controls.canPickModel(selection.agentId);
     const pickModel = canPick ? button => openModelPicker(button, {
       load: () => controls.models(selection.agentId, selection.streamId),
@@ -1954,9 +1979,8 @@ export async function mountWorkspace({ request, notice, markdown, updates, reque
         }
       },
     }) : undefined;
-    const nextMeter = conversation.usage || pickModel ? renderContextMeter(conversation.usage, pickModel) : undefined;
-    // Keep the actual anchor connected while streaming updates repaint the header.
-    showMeter(nextMeter, cacheKey);
+    // Keep the actual anchor connected while streaming updates repaint the header (and build nothing when the meter is unchanged).
+    paintMeter(conversation.usage, pickModel, cacheKey);
     // Agent identity stays fixed; work/busy state belongs to the composer and work view.
     // Never overwrite it from polling or stream renders.
 
@@ -1966,6 +1990,9 @@ export async function mountWorkspace({ request, notice, markdown, updates, reque
     const expanded = new Set([...body.querySelectorAll('details[open][data-disclosure-id]')].map(item => item.dataset.disclosureId));
     // Retained history is bounded (history-window.js). While the user browses
     // an older detached window, live pages are not merged across the gap.
+    if (pureLive) {
+      conversation.messages = painted.shown; conversation.before = selection.before;
+    } else {
     if (selection.history && selection.detached) {
       conversation.messages = selection.history; conversation.before = selection.before;
     } else if (selection.history) {
@@ -1977,6 +2004,7 @@ export async function mountWorkspace({ request, notice, markdown, updates, reque
     // fetches it: messages sent meanwhile are merged into the rail from what is loaded (mergeOutline).
     if (!cached && !warmPage && (!selection.outlineAt || Date.now() - selection.outlineAt > 60000)) loadOutline(selection);
     conversation.messages = chronological(conversation.messages); // display order
+    }
     selection.before = conversation.before;
     const receiptKey = JSON.stringify(['remote', selection.agentId, selection.streamId]);
     let accepted = acceptedMessages.get(receiptKey);
@@ -2008,7 +2036,8 @@ export async function mountWorkspace({ request, notice, markdown, updates, reque
       acceptedMessages.set(receiptKey, pendingAccepted);
       if (storedReceipts.has(receiptKey) || pendingAccepted.some(row => row.retainStatus)) cacheStatusReceipts(receiptKey, pendingAccepted);
     }
-    const signature = JSON.stringify([conversation, pendingAccepted]);
+    // (A live-only frame names its unchanged history by the revision it was painted with instead of serialising it again.)
+    const signature = JSON.stringify([pureLive ? { ...conversation, messages: `history:${painted.revision}` } : conversation, pendingAccepted]);
     if (selection.signature !== signature) {
       selection.signature = signature;
       const fragment = document.createDocumentFragment();
@@ -2043,21 +2072,24 @@ export async function mountWorkspace({ request, notice, markdown, updates, reque
         finally { selection.loadingEarlier = false; }
       };
       selection.loadEarlier = loadEarlier;
-      const earlier = conversation.before ? button('Load earlier messages', loadEarlier) : null;
-      selection.earlier = earlier;
+      // The same button across refreshes of this chat (a stream frame must not replace a button under the pointer or in focus).
+      const earlier = conversation.before ? (selection.earlier ??= button('Load earlier messages', () => selection.loadEarlier())) : null;
+      if (earlier && earlier.hidden) earlier.hidden = false;
       if (!selection.viewport) selection.viewport = createHistoryViewport({ render: renderMessage, scroller: body, onEarlier: loadEarlier, guard: { holds, defer } });
       if (earlier) fragment.append(earlier);
       // Do not detach the history while streaming: a hovered/focused message
       // toolbar must stay attached until the operator finishes using it.
       const viewportSlot = document.createComment('history');
       fragment.append(viewportSlot);
-      if (selection.detached) fragment.append(button('Jump to latest messages', () => jumpToLatest(selection)));
+      if (selection.detached) fragment.append(selection.jumpLatest ??= button('Jump to latest messages', () => jumpToLatest(selection)));
       // Chronology: a message sent while the agent works is queued behind the live
       // thinking/tool/text already on screen (steer lands after the running tool).
       // Live rows are replaced on every delta; a row the reader is selecting (to copy it) stays and is repainted once the selection ends.
-      const liveRow = (key, make) => { const current = [...body.children].find(child => child.dataset?.live === key); if (current && holds(current)) { held = true; const keep = document.createComment('live'); keep.keep = current; return keep; } const row = make(); row.dataset.live = key; return row; };
+      // A live row whose content did not change (thinking while the answer grows, an earlier part of the answer) is kept as it is: no new markdown, no new nodes.
+      const keepRow = current => { const keep = document.createComment('live'); keep.keep = current; return keep; };
+      const liveRow = (key, make, content) => { const current = [...body.children].find(child => child.dataset?.live === key); if (current && holds(current)) { held = true; return keepRow(current); } if (current && content !== undefined && current.liveContent === content) return keepRow(current); const row = make(); row.dataset.live = key; row.liveContent = content; return row; };
       let held = false;
-      if (conversation.activity?.thinking) fragment.append(liveRow('thinking', () => renderLiveThinking(conversation.activity.thinking, expanded)));
+      if (conversation.activity?.thinking) fragment.append(liveRow('thinking', () => renderLiveThinking(conversation.activity.thinking, expanded), conversation.activity.thinking));
       // Running tool calls are NOT drawn in the chat: they belong to the Agents panel (the chat holds what a person reads).
       const liveText = conversation.activity ? visibleLiveText(conversation.activity.text) ?? '' : '';
       selection.liveActivity = conversation.activity;
@@ -2065,13 +2097,17 @@ export async function mountWorkspace({ request, notice, markdown, updates, reque
       let liveIndex = 0;
       if (!selection.detached && !conversation.activity?.textAt) for (const part of liveRows(liveText, splitReceipts(pendingAccepted ?? acceptedMessages.get(JSON.stringify(['remote', selection.agentId, selection.streamId])) ?? [], liveText.length).afterLive)) {
         if (part.receipt) { fragment.append(pendingRow(pendingMessages([part.receipt])[0], selection)); continue; }
-        fragment.append(liveRow(`text:${liveIndex++}`, () => { const row = node('article', undefined, 'message assistant ui-chat-message bubble'); row.append(chatMarkdown(part.text)); return row; }));
+        fragment.append(liveRow(`text:${liveIndex++}`, () => { const row = node('article', undefined, 'message assistant ui-chat-message bubble'); row.append(chatMarkdown(part.text)); return row; }, part.text));
       }
       // A live row that is gone from the new state (the answer moved into the history, the turn ended) but is still being selected stays until the selection ends.
       const keptLive = new Set([...fragment.childNodes].map(child => child.keep ?? child));
       for (const child of [...body.children]) if (child.dataset?.live && !keptLive.has(child) && holds(child)) { held = true; const keep = document.createComment('live'); keep.keep = child; fragment.append(keep); }
       if (held) defer(`live:${selection.agentId}:${selection.streamId}`, () => [...body.children].some(child => child.dataset?.live && holds(child)), () => { if (remoteSelection === selection) { selection.signature = undefined; void showRemote(selection, true).catch(() => {}); } });
-      if (conversation.activity) fragment.append(node('p', Object.entries(conversation.activity.tools ?? {}).filter(([, count]) => count).map(([name, count]) => `${name} ×${count}`).join(' · ') || 'Target is working…', 'workspace-context tui-working'));
+      if (conversation.activity) {
+        const line = node('p', Object.entries(conversation.activity.tools ?? {}).filter(([, count]) => count).map(([name, count]) => `${name} ×${count}`).join(' · ') || 'Target is working…', 'workspace-context tui-working');
+        const working = [...body.children].find(child => child.classList?.contains('tui-working'));   // the same line stays (no new node per frame)
+        fragment.append(working?.textContent === line.textContent ? keepRow(working) : line);
+      }
       // Stale nodes go first: a kept (selected) row must never be moved past them, because moving a node in the DOM drops the selection in it.
       const wanted = new Set([...fragment.childNodes].map(child => child === viewportSlot ? selection.viewport.element : child.keep ?? child));
       for (const child of [...body.childNodes]) if (!wanted.has(child)) child.remove();
@@ -2084,10 +2120,20 @@ export async function mountWorkspace({ request, notice, markdown, updates, reque
       while (nextChild) { const stale = nextChild; nextChild = nextChild.nextSibling; stale.remove(); }
       // New history can change scrollTop; restore position only after the
       // rows were measured, otherwise estimates land the view in the middle.
-      selection.viewport.update(shownMessages(selection, conversation.messages, pendingAccepted)); rail.refresh(), pinned.refresh();
+      // A stream frame usually changes only the live rows below the history: then the history rows are neither measured nor moved again
+      // (update() reports that nothing changed), and a reader at the end just stays at the end.
+      // A live-only frame without receipts in flight and with the same live shape (live answer in the list or not, at the same time) skips the
+      // history: only the live answer row is redrawn (updateLive), or nothing when the live text is drawn below the history. Otherwise: full update.
+      const listed = !selection.detached && selection.liveActivity?.textAt ? liveMessage(selection.liveActivity) : null;
+      const liveKey = `${selection.liveActivity?.textAt ?? ''}:${!!listed}:${pendingAccepted.length}`;
+      const liveOnly = pureLive && !pendingAccepted.length && painted.liveKey === liveKey;
+      let moved = liveOnly ? listed ? selection.viewport.updateLive(listed) : false : undefined;
+      if (moved === undefined) moved = selection.viewport.update(shownMessages(selection, conversation.messages, pendingAccepted)) !== false;
+      selection.paintedHistory = frame ? { view: frame.view, revision: frame.revision, history: selection.history, shown: conversation.messages, detached: !!selection.detached, liveKey } : undefined;
+      if (moved) rail.refresh(), pinned.refresh();
       if (!selection.detached) stage.update(withLive(conversation.messages, selection.liveActivity), stageChat(selection));
-      if (nearBottom) selection.viewport.scrollToEnd();
-      else { body.scrollTop = oldScrollTop; selection.viewport.refresh(); }
+      if (nearBottom) moved ? selection.viewport.scrollToEnd() : selection.viewport.followEnd();
+      else { if (body.scrollTop !== oldScrollTop) body.scrollTop = oldScrollTop; if (moved) selection.viewport.refresh(); }
     }
     if (conversation.unread && agent?.features?.includes('read-markers')) await peerRequest(selection.agentId, 'messages', { action: 'mark-read', streamId: selection.streamId });
   }
@@ -2420,7 +2466,8 @@ export async function mountWorkspace({ request, notice, markdown, updates, reque
       const painted = selection.history ?? displayed;
       const changed = swap(painted);
       if (displayed !== painted) swap(displayed);
-      swap(selection.stream?.view?.messages);
+      if (swap(selection.stream?.view?.messages)) selection.stream.view.historyRevision++;   // a changed history is never a live-only frame
+      selection.paintedHistory = undefined; selection.streamSlice = undefined;   // the next stream frame takes the full path
       if (changed) selection.viewport?.update(shownMessages(selection, chronological(painted)));
     } else if (local && swap(local.messages)) local.viewport.update(withLive(local.messages, local.activity));
     if (result?.deliveryUnknown) notice('Reaction saved, but agent delivery could not be confirmed. It will not be sent again automatically.');

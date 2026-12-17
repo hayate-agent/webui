@@ -48,6 +48,8 @@ const dashboard = await createDashboard({ origin, upstream: `http://127.0.0.1:${
 const browser = await chromium.launch({ headless: true });
 try {
  const page = await browser.newPage({ viewport: { width: 1180, height: 820 } }); const errors = []; page.on('pageerror', error => errors.push(error.message));
+ // Circles removed from the rail (by message id). With an unchanged chat, none may go: a circle under the pointer must stay.
+ await page.addInitScript(() => { window.__railDropped = []; new MutationObserver(list => { for (const record of list) for (const node of record.removedNodes) if (node.classList?.contains('timeline-rail-dot')) window.__railDropped.push(node.dataset.messageId); }).observe(document, { childList: true, subtree: true }); });
  await page.goto(origin);
  await page.getByRole('button', { name: 'Long chat', exact: true }).first().click();
  const rail = page.getByRole('navigation', { name: 'Messages I sent' });
@@ -84,6 +86,9 @@ try {
  // Hover on an UNLOADED message shows its text and time.
  const id = await dots.nth(Math.floor(count / 3)).getAttribute('data-message-id'); const far = page.locator(`.timeline-rail-dot[data-message-id="${id}"]`); const n = Number(id.slice(1));
  assert.ok(!(await page.locator(`[data-history-id="${id}"]`).count()), 'that message is not loaded');
+ // Before the outline arrives the rail shows the loaded page; those circles may merge into the outline's. A circle of the OUTLINE is never dropped.
+ const dropped = (await page.evaluate(() => window.__railDropped)).filter(gone => Number(gone.slice(1)) < total - PAGE);
+ assert.deepEqual(dropped, [], 'the rail is placed for its real height at once: no circle of the outline is drawn and dropped again');
  await far.hover(); const tip = rail.locator('.timeline-rail-tip'); await tip.waitFor();
  assert.match(await tip.textContent(), new RegExp(`Question number ${n}`));
  assert.match(await tip.textContent(), /\(\+\d+ more here, click again for the next\)/, 'a circle that stands for several messages says so');

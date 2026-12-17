@@ -5,7 +5,7 @@ import { createDashboard } from '../server/server.mjs';
 
 let current = { model: 'a/one', thinking: 'low' }, created = false, failCreate = 2;
 const calls = [];
-let holdRead = false, releaseRead, releaseModel, holdNextModel = false;
+let reads = 0, holdRead = false, releaseRead, releaseModel, holdNextModel = false;
 let readStarted, modelStarted, readFinished, nextModelStarted;
 const readCompleted = new Promise(resolve => { readFinished = resolve; });
 const readWaiting = new Promise(resolve => { readStarted = resolve; });
@@ -33,7 +33,7 @@ const backend = createServer(async (req, res) => {
     if (capability === 'streams') return out({ streams: created ? [{ id: 's1', title: 'New chat', projectId: null }] : [], features: ['session-model-v1', 'idempotent-stream-create', 'standalone-chats', 'working-directory-v1'] });
     if (input.action === 'models') return out({ models: [{ ref: 'a/one', reasoning: ['low', 'high'] }, { ref: 'b/two', reasoning: ['low', 'high'] }], current });
     if (input.action === 'model') { if (input.model === 'b/two' || holdNextModel) { holdNextModel = false; if (input.model === 'b/two') modelStarted(); else nextModelStarted(); await new Promise(resolve => { releaseModel = resolve; }); } current = { model: input.model ?? current.model, thinking: input.thinking ?? current.thinking }; return out({ current }); }
-    if (input.action === 'read') { const usage = { model: current.model, thinkingLevel: current.thinking }; if (holdRead) { holdRead = false; readStarted(); await new Promise(resolve => { releaseRead = resolve; }); res.once('finish', readFinished); } return out({ id: 's1', title: 'New chat', busy: false, usage, messages: [], before: null }); }
+    if (input.action === 'read') { reads++; const usage = { model: current.model, thinkingLevel: current.thinking }; if (holdRead) { holdRead = false; readStarted(); await new Promise(resolve => { releaseRead = resolve; }); res.once('finish', readFinished); } return out({ id: 's1', title: 'New chat', busy: false, usage, messages: [], before: null }); }
     if (input.action === 'send') return out({ accepted: true });
     return out({});
   }
@@ -127,6 +127,21 @@ try {
   await composer.press('Enter');
   await page.waitForFunction(() => document.querySelector('.ui-composer-host textarea')?.value === '');
   assert.equal(calls.filter(c => c.action === 'send').length, 2);
+  // Energy: a read that brings the same model and usage keeps the meter as it is (no new markup per refresh); its picker still
+  // acts on the chat as it is now, and a real change still repaints it.
+  const meterBefore = await page.locator('[data-context-meter]').evaluate(node => { window.keptMeter = node; return node.textContent; });
+  const readsBefore = reads;
+  for (let deadline = Date.now() + 15000; reads < readsBefore + 1 && Date.now() < deadline;) await page.waitForTimeout(100);
+  assert.ok(reads > readsBefore, 'the chat was read again');
+  await page.waitForTimeout(300);
+  assert.equal(await page.evaluate(() => window.keptMeter.isConnected), true, 'an unchanged meter is not rebuilt');
+  assert.equal(await page.locator('[data-context-meter]').textContent(), meterBefore);
+  await page.locator('[data-model-picker]').click();
+  await page.getByRole('radio', { name: 'high', exact: true }).click();
+  await page.waitForFunction(() => document.querySelector('[data-model-picker]')?.textContent.includes('high'));
+  assert.deepEqual(current, { model: 'b/two', thinking: 'high' }, 'the kept meter\'s picker changes the current chat');
+  assert.equal(calls.filter(c => c.action === 'model').at(-1)?.streamId, 's1');
+  await page.keyboard.press('Escape');
   assert.deepEqual(errors, []);
   console.log('new-chat model and effort selected before first message');
 } catch (error) { console.error(error); process.exitCode = 1; }

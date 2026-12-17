@@ -44,10 +44,16 @@ await build({ entryPoints: ['dashboard/client.js'], bundle: true, format: 'esm',
 const workspaceSdk = { name: 'workspace-sdk', setup(build) {
   build.onResolve({ filter: /^@hayate-agent\/sdk$/ }, () => ({ path: '/workspace-sdk.js', external: true }));
 } };
+// The app only renders static markup (renderToStaticMarkup); `react-dom/server` would also bundle the streaming renderer (~100 KiB) it never calls.
+const staticMarkupOnly = { name: 'static-markup-only', setup(build) {
+  build.onResolve({ filter: /^react-dom\/server$/ }, () => ({ path: 'react-dom-static-markup', namespace: 'static-markup' }));
+  build.onLoad({ filter: /.*/, namespace: 'static-markup' }, () => ({ resolveDir: resolve('node_modules/react-dom'), loader: 'js',
+    contents: "export { renderToStaticMarkup } from './cjs/react-dom-server-legacy.browser.production.js';" }));
+} };
 // Keep the infrequently opened speech settings out of the startup bundle.
 await build({ entryPoints: ['dashboard/public/speech-settings.js'], bundle: true, jsx: 'automatic', format: 'esm', minify: true, external: ['/speech-request.js'], outfile: 'dist/public/speech-settings.js' });
 await build({ entryPoints: ['dashboard/public/work-items-due-settings.js'], bundle: true, format: 'esm', minify: true, outfile: 'dist/public/work-items-due-settings.js' });
-await build({ entryPoints: ['dashboard/public/app.js'], bundle: true, jsx: 'automatic', format: 'esm', minify: true, legalComments: 'external', outfile: 'dist/public/app.js', external: ['/project-board.js', '/devices.js', '/dashboard.js', '/speech-request.js', '/speech-settings.js', '/work-items-due-settings.js', '/startup-request.js', '/agent-administration.js', '/update-center.js'], define: { __WEBUI_BUILD_INFO__: JSON.stringify(info) }, plugins: [markdownVendor, workspaceSdk] });
+await build({ entryPoints: ['dashboard/public/app.js'], bundle: true, jsx: 'automatic', format: 'esm', minify: true, legalComments: 'external', outfile: 'dist/public/app.js', external: ['/project-board.js', '/devices.js', '/dashboard.js', '/speech-request.js', '/speech-settings.js', '/work-items-due-settings.js', '/startup-request.js', '/agent-administration.js', '/update-center.js'], define: { __WEBUI_BUILD_INFO__: JSON.stringify(info) }, plugins: [markdownVendor, workspaceSdk, staticMarkupOnly] });
 await build({ entryPoints: ['dashboard/public/project-board.js'], bundle: true, format: 'esm', minify: true, outfile: 'dist/public/project-board.js', external: ['/project-automation.js'] });
 await copyFile('dashboard/public/project-automation.js','dist/public/project-automation.js');
 await build({ entryPoints: ['dashboard/public/devices.js'], bundle: true, format: 'esm', minify: true, outfile: 'dist/public/devices.js' });

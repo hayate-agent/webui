@@ -18,7 +18,7 @@ export function createTimelineRail({ source, jump, scroller }) {
     tipTime.textContent = when ? clock(when) : ''; tipTime.hidden = !when; tipText.textContent = preview(mark.message.text) + (mark.members.length > 1 ? `  (+${mark.members.length - 1} more here, click again for the next)` : '');
     tip.hidden = false; tip.style.top = `${mark.top}px`;
   };
-  const hideTip = () => { tip.hidden = true; };
+  const hideTip = () => { if (!tip.hidden) tip.hidden = true; };
   function active() {
     const current = source(); if (!current) return;
     // Where the reader is, by the place in the WHOLE chat (the outline), never by what happens to be loaded: a tool-heavy chat loads
@@ -26,14 +26,17 @@ export function createTimelineRail({ source, jump, scroller }) {
     const first = current.viewport.firstVisibleId?.(); const loaded = current.loaded ?? [];
     const atEnd = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 8;
     const chosen = currentMark({ marks, outline: current.marks ?? [], total: current.total, loaded, firstId: first, atEnd, tail: current.tail !== false });
-    for (const [id, dot] of dots) { const on = chosen?.id === id; dot.classList.toggle('is-current', on); if (on) dot.setAttribute('aria-current', 'true'); else dot.removeAttribute('aria-current'); }
+    for (const [id, dot] of dots) { const on = chosen?.id === id; dot.classList.toggle('is-current', on); if (on !== dot.hasAttribute('aria-current')) { if (on) dot.setAttribute('aria-current', 'true'); else dot.removeAttribute('aria-current'); } }
   }
   function refresh() {
     const current = source();
-    if (!current || !element.isConnected) { element.hidden = true; lastKey = ''; return; }
+    if (!current || !element.isConnected) { if (!element.hidden) element.hidden = true; lastKey = ''; return; }
+    // A hidden rail has no height: show it BEFORE measuring when there is something to show. (Measuring the scroller instead placed every circle
+    // for a wrong height, and the resize that followed placed them all again and dropped circles - one under the pointer, too.)
+    if (element.hidden && current.marks?.length) element.hidden = false;
     const height = element.clientHeight || scroller.clientHeight;
     const next = outlineMarks(current.marks, current.total, height);
-    element.hidden = next.length === 0;
+    if (element.hidden !== (next.length === 0)) element.hidden = next.length === 0;
     const key = `${height}|${next.map(mark => `${mark.id}:${mark.top}`).join(',')}`;
     if (key !== lastKey) {
       lastKey = key; marks = next; hideTip();
@@ -48,8 +51,9 @@ export function createTimelineRail({ source, jump, scroller }) {
           // Crowded messages share one circle: each click goes to the next one of the group.
           dot.addEventListener('click', () => { const members = dot._mark.members; dot._cursor = ((dot._cursor ?? -1) + 1) % members.length; jump(members[dot._cursor].id); });
         }
-        dot._mark = mark; dot.style.top = `${mark.top}px`;
-        dot.setAttribute('aria-label', `Message sent ${clock(messageTime(mark.message)) || ''}: ${preview(mark.message.text)}`.replace(' : ', ': '));
+        dot._mark = mark; if (dot.style.top !== `${mark.top}px`) dot.style.top = `${mark.top}px`;
+        const label = `Message sent ${clock(messageTime(mark.message)) || ''}: ${preview(mark.message.text)}`.replace(' : ', ': ');
+        if (dot.getAttribute('aria-label') !== label) dot.setAttribute('aria-label', label);
         keep.set(mark.id, dot);
       }
       for (const [id, dot] of dots) if (!keep.has(id)) dot.remove();

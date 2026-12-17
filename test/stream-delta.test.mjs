@@ -17,6 +17,30 @@ test('status delta updates only the user row with the exact ID', () => {
  assert.deepEqual(state.view.messages[1].images, [{ index: 0 }]);
 });
 
+test('history revision changes with every history change and never with live text, thinking, tools or turn status', () => {
+ // The chat skips its history on a frame whose stream view kept the same historyRevision: that must be exact in both directions.
+ const log = createEventLog();
+ const state = createStreamState({ fetchChanges: async () => ({ events: [] }), reload: async () => {}, timers: { setTimeout: () => 0, clearTimeout: () => {} } });
+ state.reset('s', { stream: log.head('s'), messages: [{ id: 'u1', role: 'user', text: 'hello' }] });
+ const revision = () => state.view.historyRevision;
+ assert.equal(revision(), 0);
+ for (const [kind, data] of [['turn.status', { busy: true }], ['thinking.delta', { delta: 'hm' }], ['text.delta', { delta: 'Hel', at: 5 }], ['text.delta', { delta: 'lo' }],
+  ['tool.status', { id: 't', status: 'running' }], ['usage.update', { usage: { model: 'm' } }], ['message.status', { messageId: 'missing', status: 'completed' }], ['message.end', { role: 'assistant' }]]) {
+  state.receive(log.append('s', kind, data));
+  assert.equal(revision(), 0, `${kind} leaves the history revision`);
+ }
+ const before = state.view.messages;
+ state.receive(log.append('s', 'entry.appended', { message: { id: 'a1', role: 'assistant', text: 'Hello' } }));
+ assert.equal(revision(), 1, 'a new entry is a history change');
+ state.receive(log.append('s', 'entry.appended', { message: { id: 'a1', role: 'assistant', text: 'Hello!' } }));
+ assert.equal(revision(), 2, 'a replaced entry is a history change');
+ state.receive(log.append('s', 'message.status', { messageId: 'u1', status: 'completed' }));
+ assert.equal(revision(), 3, 'a delivery status on a shown user row is a history change');
+ assert.equal(state.view.messages, before, 'the view keeps its array (the revision, not the identity, marks the change)');
+ state.reset('s', { stream: log.head('s'), messages: [] });
+ assert.equal(revision(), 0, 'a new page starts a new view with its own count');
+});
+
 test('maintenance status reaches the browser once without a fake chat message or mutation', () => {
  const seen = []; const log = createEventLog();
  const state = createStreamState({ fetchChanges: async () => ({ events: [] }), reload: async () => {}, onMaintenance: data => seen.push(data) });

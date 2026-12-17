@@ -160,8 +160,7 @@
   .work-card:hover { border-color: color-mix(in srgb, var(--fg) 30%, var(--line)); }
   .work-card-head { display: flex; align-items: flex-start; gap: 6px; width: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
   .work-card-head:focus-visible { outline: 2px solid var(--accent, var(--fg)); outline-offset: 3px; border-radius: 6px; }
-  .work-detail[data-state="active"] > .work-detail-head > .work-icon, .work-detail-step[data-state="running"] > .work-icon { color: var(--accent, var(--fg)); animation: work-spin 1s linear infinite; }
-  @media (prefers-reduced-motion: reduce) { .work-detail[data-state="active"] > .work-detail-head > .work-icon, .work-detail-step[data-state="running"] > .work-icon { animation: none; } }
+  .work-detail[data-state="active"] > .work-detail-head > .work-icon, .work-detail-step[data-state="running"] > .work-icon { color: var(--accent, var(--fg)); stroke-width: 2; }
   .work-detail[data-state="returned"] > .work-detail-head > .work-icon, .work-detail-step[data-state="completed"] > .work-icon { color: var(--ok, #2e7d32); }
   .work-detail[data-state="interrupted"] > .work-detail-head > .work-icon, .work-detail-step[data-state="failed"] > .work-icon, .work-detail-step[data-state="blocked"] > .work-icon { color: var(--danger, #b3261e); }
   .work-detail { display: flex; flex-direction: column; gap: 10px; min-width: min(560px, 80vw); max-height: min(70dvh, 640px); overflow: auto; }
@@ -215,13 +214,13 @@
   .orders-note { font-size: 11.5px; opacity: .75; }
   .work-icon { flex: none; width: 14px; height: 14px; margin-top: 2px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; color: var(--muted); }
   [data-state="running"] > .work-icon, [data-state="active"] > .work-card-head > .work-icon { color: var(--accent, var(--fg)); }
-  [data-state="running"] > .work-icon, [data-state="active"] > .work-card-head > .work-icon { animation: work-spin 1s linear infinite; }
-  @keyframes work-spin { to { transform: rotate(360deg); } }
+  /* Energy: running work is shown by a STILL symbol (the open ring, in the accent colour and drawn bolder) plus its state word, never by an
+     endless rotation: every turning symbol costs a style + paint pass per frame in Firefox for as long as the panel or the detail is open. */
+  [data-state="running"] > .work-icon, [data-state="active"] > .work-card-head > .work-icon { stroke-width: 2; }
   .work-panel-stale { margin: 0 0 6px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; font-size: 12px; line-height: 1.35; color: var(--text); background: var(--bg); }
   .work-panel[data-stale="true"] .work-panel-count { color: var(--danger); }
   .work-card[data-stale="true"] { opacity: .6; }
-  .work-card[data-stale="true"] > .work-card-head > .work-icon { animation: none; color: var(--muted); }
-  @media (prefers-reduced-motion: reduce) { [data-state="running"] > .work-icon, [data-state="active"] > .work-card-head > .work-icon { animation: none; } }
+  .work-card[data-stale="true"] > .work-card-head > .work-icon { color: var(--muted); stroke-width: 1.5; }
   [data-state="completed"] > .work-icon, [data-state="returned"] > .work-card-head > .work-icon { color: var(--ok, #2e7d32); }
   [data-state="failed"] > .work-icon, [data-state="blocked"] > .work-icon, [data-state="interrupted"] > .work-card-head > .work-icon { color: var(--danger, #b3261e); }
   .work-card-tasks { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }

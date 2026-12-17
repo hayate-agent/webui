@@ -106,10 +106,35 @@ export function createWorkPanel({ fetchWork, supported, showDetail, controlOrder
   let key, timer, ager, collapsed = narrow(), token = 0, last = [], okAt = 0, failures = 0;
   let tab = 'agents', schedules = [], cronError = false, cron = undefined, cronNotice = '';
   const expanded = new Set();
+  // Cards and other pieces of the body are KEPT across draws when what they are drawn from did not change: one changed record redraws one
+  // card, a day boundary redraws only the cards whose time text changes. `pieces` = what the last draw used, keyed by role and id.
+  let pieces = new Map(), used, wanted;
+  const finishedText = record => ['active', 'open', 'queued', 'pending'].includes(cardState(record)) ? '' : whenText(record.updatedAt);
+  const put = (parent, node) => { if (!wanted) { parent.append(node); return; } let list = wanted.get(parent); if (!list) wanted.set(parent, list = []); list.push(node); };
+  const keep = (id, signature, build) => {
+    if (!used || used.has(id)) return build();   // crons view, or the same id twice: built anew, never shared
+    const old = pieces.get(id), piece = old && old.signature === signature ? old : { node: build(), signature };
+    used.set(id, piece); return piece.node;
+  };
+  const text = (className, value) => keep(`text\u0000${className}\u0000${value}`, '', () => el('div', className, value));
+  // Only nodes that are not where they belong are moved; nodes no longer wanted are removed. Unchanged nodes are never touched.
+  // Nodes no longer wanted are removed FIRST: else every later sibling would be moved in front of the stale one (a moved node loses focus).
+  const place = (parent, list) => {
+    const keepSet = new Set(list);
+    for (const child of [...parent.childNodes]) if (!keepSet.has(child)) child.remove();
+    let next = parent.firstChild;
+    for (const node of list) { if (node === next) next = node.nextSibling; else parent.insertBefore(node, next); }
+    while (next) { const stale = next; next = next.nextSibling; stale.remove(); }
+  };
   function accordion(label, count) {
-    const group = el('details', 'work-panel-accordion'); group.open = expanded.has(label);
-    group.ontoggle = () => { if (group.isConnected) group.open ? expanded.add(label) : expanded.delete(label); };
-    group.append(el('summary', 'work-panel-heading', `${label} (${count})`)); body.append(group);
+    const group = keep(`accordion\u0000${label}`, '', () => {
+      const node = el('details', 'work-panel-accordion'); node.open = expanded.has(label);
+      node.ontoggle = () => { if (node.isConnected) node.open ? expanded.add(label) : expanded.delete(label); };
+      node.append(el('summary', 'work-panel-heading')); return node;
+    });
+    const summary = group.firstChild; write(summary, 'textContent', `${label} (${count})`); write(group, 'open', expanded.has(label));   // "older runs" opens it
+    if (wanted) wanted.set(group, [summary]);
+    put(body, group);
     return group;
   }
   const views = () => ['agents', ...(key !== undefined && (jobs?.supported(key) || last.some(record => record.backgroundJob === true)) ? ['jobs'] : []), ...(key !== undefined && crons?.supported(key) ? ['crons'] : [])];
@@ -120,26 +145,51 @@ export function createWorkPanel({ fetchWork, supported, showDetail, controlOrder
     catch { if (key !== owner) return; cronError = true; }
     render();
   }
+  // What the body was last drawn from. The panel is re-drawn by every poll (4 s) and every aging tick (3 s); with the same records, the same
+  // stale state and the same view the cards would come out identical, so they are kept as they are (no DOM work, focus and hover stay).
+  let drawnSignature, detailSignature, answers = 0;
+  const write = (node, name, value) => { if (node[name] !== value) node[name] = value; };
   const draw = () => {
     const { active } = visibleWork(last);
     const jobCards = last.filter(record => record.backgroundJob === true);
     const openJobs = jobCards.filter(record => ['open', 'active'].includes(record.state) && !['ended', 'finished', 'stopped'].includes(record.jobState));
     const live = last.filter(record => !record.backgroundJob && ['active', 'queued', 'pending'].includes(record.state));
     const past = last.filter(record => !record.backgroundJob && !live.includes(record));
-    if (detailId !== undefined) detail?.update?.(last.find(record => record.id === detailId));
-    create.hidden = key === undefined || !jobs?.supported(key);
-    element.hidden = key === undefined;
-    const seen = observation({ now: Date.now(), okAt, failures }), stale = seen.stale && last.length > 0;
-    element.dataset.stale = stale ? 'true' : 'false';
-    element.classList.toggle('is-collapsed', collapsed); toggle.textContent = collapsed ? 'Show' : 'Hide';
-    count.textContent = stale ? 'no answer' : headerCount(last, views().includes(tab) ? tab : 'agents'); count.title = stale ? staleNotice(seen.since) : count.textContent;
-    body.replaceChildren();
+    if (detailId !== undefined) {
+      // A running run's opened step output is read again with every answer of the agent (it grows without the record changing);
+      // a finished run with the same record is not redrawn, and the aging tick never redraws the detail.
+      const record = last.find(item => item.id === detailId), running = ['active', 'running', 'open', 'queued', 'pending'].includes(record?.state);
+      const signature = JSON.stringify([detailId, record ?? null, running ? answers : 0]);
+      if (signature !== detailSignature) { detailSignature = signature; detail?.update?.(record); }
+    } else detailSignature = undefined;
+    write(create, 'hidden', key === undefined || !jobs?.supported(key));
+    write(element, 'hidden', key === undefined);
+    const now = Date.now(), seen = observation({ now, okAt, failures }), stale = seen.stale && last.length > 0;
+    if (element.dataset.stale !== (stale ? 'true' : 'false')) element.dataset.stale = stale ? 'true' : 'false';
+    element.classList.toggle('is-collapsed', collapsed); write(toggle, 'textContent', collapsed ? 'Show' : 'Hide');
+    const countText = stale ? 'no answer' : headerCount(last, views().includes(tab) ? tab : 'agents');
+    write(count, 'textContent', countText); write(count, 'title', stale ? staleNotice(seen.since) : countText);
     detailRoot.classList.toggle('is-collapsed', collapsed);
     // The views (Agents, Jobs, Crons) are switched in the dock, not in a bar of the panel; a view that is not offered any more falls back to Agents.
     if (!views().includes(tab)) tab = 'agents';
-    element.dataset.view = tab;
-    if (collapsed) return;
-    if (stale) { const note = el('div', 'work-panel-stale', staleNotice(seen.since)); note.setAttribute('role', 'status'); body.append(note); }
+    if (element.dataset.view !== tab) element.dataset.view = tab;
+    // Everything the cards below are made of. A note of an order button disappears after its time: only notes still shown count.
+    const notes = [...orderNotes].filter(([, note]) => note.pending || note.until >= now).map(([id, note]) => [id, note.pending, note.note]);
+    const signature = JSON.stringify([key, collapsed, tab, stale, stale ? seen.since : 0, detailId ?? null, notes, last,
+      views(), key !== undefined && jobs?.supported(key) === true, key !== undefined && !!controlOrder && canControlOrders(key) === true, key !== undefined && canStopTurn(key) === true,
+      tab === 'crons' ? [schedules, cronError, cronNotice, cron ?? null, token] : 0, new Date(now).toDateString()]);
+    if (signature === drawnSignature) return false;
+    drawnSignature = signature;
+    if (collapsed) { body.replaceChildren(); return true; }
+    // The crons view hands the body to the cron detail (it appends itself): that view is drawn whole, as before.
+    if (tab === 'crons') { body.replaceChildren(); pieces = new Map(); used = wanted = undefined; }
+    else { used = new Map(); wanted = new Map([[body, []]]); }
+    if (stale) put(body, keep('stale', staleNotice(seen.since), () => { const note = el('div', 'work-panel-stale', staleNotice(seen.since)); note.setAttribute('role', 'status'); return note; }));
+    // What a card shows besides its record: the chat, the stale mark, the open detail, its order notes, what the agent allows, the order it
+    // belongs to and its time text (which changes at midnight).
+    const shownNote = noteKey => { const note = orderNotes.get(noteKey); return note && (note.pending || note.until >= now) ? [note.pending, note.note] : 0; };
+    const cardInputs = record => JSON.stringify([key, record, stale, detailId === record.id, shownNote(`${key}\u0000${record.orderId}`), canStopCard(record, canStopTurn(key)) ? [shownNote(`${key}\u0000turn`)] : false,
+      key !== undefined && jobs?.supported(key) === true, !!controlOrder && canControlOrders(key) === true, record.kind === 'run' ? orderOfRun(record, last)?.goal ?? null : null, finishedText(record)]);
     const appendCalls = (list, record, steps) => {
         for (const task of steps) {
           const row = el('li', 'work-task'), taskState = stepState(record, task); row.dataset.state = taskState;
@@ -152,8 +202,8 @@ export function createWorkPanel({ fetchWork, supported, showDetail, controlOrder
     };
     const section = (heading, records, parent = body) => {
       if (!records.length) return;
-      if (heading) parent.append(el('div', 'work-panel-heading', heading));
-      for (const record of records) {
+      if (heading) put(parent, text('work-panel-heading', heading));
+      for (const record of records) put(parent, keep(`card\u0000${record.id}`, cardInputs(record), () => {
         const card = el('section', 'work-card'); card.dataset.state = cardState(record); card.dataset.workId = record.id; if (stale) card.dataset.stale = 'true';
         const job = record.backgroundJob === true;
         const main = !job && isMainThread(record); if (main) { card.classList.add('work-card-main'); card.dataset.role = 'main'; }
@@ -169,7 +219,7 @@ export function createWorkPanel({ fetchWork, supported, showDetail, controlOrder
         modelLabel.title = record.model ? `${source} · ${record.model}${record.reasoning ? ` · ${record.reasoning}` : ''}` : source;
         meta.append(modelLabel, el('span', 'work-card-state', shownState));
         // A finished run says WHEN it ended (the time of its last update).
-        const finishedAt = ['active', 'open', 'queued', 'pending'].includes(look) ? '' : whenText(record.updatedAt);
+        const finishedAt = finishedText(record);
         if (finishedAt) { const when = el('time', 'work-card-time', finishedAt); when.dateTime = new Date(record.updatedAt).toISOString(); when.title = new Date(record.updatedAt).toLocaleString(); meta.append(when); }
         const goalText = delegated ? [source, record.goal, record.dispatchId && `Dispatch ${record.dispatchId.slice(0, 8)}`].filter(Boolean).join(' · ') : record.goal || 'No task summary';
         const goal = el('span', 'work-card-goal', goalText); if (record.goal) goal.title = goalText;
@@ -235,12 +285,13 @@ export function createWorkPanel({ fetchWork, supported, showDetail, controlOrder
         const steps = shownSteps(record.tasks), more = record.tasks.length - steps.length + (record.hiddenTasks || 0);
         appendCalls(list, record, steps);
         if (more > 0) { const rest = el('li', 'work-task-more'); const open = el('button', 'work-task-more-button', `+${more} more · show all`); open.type = 'button'; rest.append(open); list.append(rest); }
-        card.append(list); parent.append(card);
-      }
+        card.append(list);
+        return card;
+      }));
     };
     // One dispatch = one checklist of its sub-tasks (step · role · model), instead of one card per worker run.
     const attention = new Set(['checking','held','waiting','retry','paused','blocked','unresolved']);
-    const checklist = ({ dispatchId, steps, plan }, parent = body) => {
+    const checklist = ({ dispatchId, steps, plan }, parent = body) => put(parent, keep(`dispatch\u0000${dispatchId}`, JSON.stringify([key, steps, plan ?? null, stale]), () => {
       const status = steps.find(step => step.record?.dispatchStatus)?.record.dispatchStatus;
       const labels = new Map([['checking','Report received · checking'], ['held','Assessment stalled · needs clarification'],
         ['waiting','Waiting for evidence'], ['retry','Recheck pending'], ['paused','Paused'], ['blocked','Blocked'],
@@ -301,8 +352,9 @@ export function createWorkPanel({ fetchWork, supported, showDetail, controlOrder
         if (more > 0) calls.append(el('li', 'work-task-more', '+' + more + ' more' + (liveCalls.length > 3 ? ' · ' + (liveCalls.length - 3) + ' running' : '')));
         row.append(calls);
       }
-      card.append(list); parent.append(card);
-    };
+      card.append(list);
+      return card;
+    }));
     if (tab === 'agents') {
       const main = live.filter(isMainThread);
       const dispatches = dispatchChecklists(last.filter(record => !record.backgroundJob));
@@ -314,24 +366,25 @@ export function createWorkPanel({ fetchWork, supported, showDetail, controlOrder
       const pastRuns = past.filter(record => record.source !== 'job-run' && !grouped.has(record));
       const pastDispatches = dispatches.filter(group => !liveDispatches.includes(group));
       // Main is always the first thing: an idle chat that only has open jobs still shows an idle Main, so the jobs never pass for current work.
-      if (main.length) { body.append(el('div', 'work-panel-heading', 'Main thread')); section('', main); }
-      else { body.append(el('div', 'work-panel-heading', 'Main thread')); body.append(el('div', 'work-panel-idle', 'No active chat turn')); }
+      put(body, text('work-panel-heading', 'Main thread'));
+      if (main.length) section('', main);
+      else put(body, text('work-panel-idle', 'No active chat turn'));
       const parallel = parallelActivity(live);
-      if (parallel && !stale) body.append(el('div', 'work-panel-heading', parallel));
+      if (parallel && !stale) put(body, text('work-panel-heading', parallel));
       for (const group of liveDispatches) checklist(group);
-      if (workers.length) { body.append(el('div', 'work-panel-heading', 'Dispatcher & worker runs')); section('', workers.sort((a, b) => Number(b.source === 'router') - Number(a.source === 'router'))); }
+      if (workers.length) { put(body, text('work-panel-heading', 'Dispatcher & worker runs')); section('', workers.sort((a, b) => Number(b.source === 'router') - Number(a.source === 'router'))); }
       if (pastDispatches.length) { const group = accordion('Past dispatches', pastDispatches.length); for (const item of pastDispatches) checklist(item, group); }
       if (pastRuns.length) section('', pastRuns, accordion('Past runs', pastRuns.length));
       if (openJobs.length) section('', openJobs, accordion('Open jobs', openJobs.length));
     } else if (tab === 'jobs') {
-      if (!create.hidden) body.append(create);
+      if (!create.hidden) put(body, create);
       const current = openJobs.filter(record => ['running', 'queued'].includes(record.jobState));
       const planned = openJobs.filter(record => record.jobState === 'scheduled');
       let shown = false;
       for (const [heading, records] of [['Current', [...current, ...live.filter(record => record.source === 'job-run')]], ['Open', openJobs.filter(record => !current.includes(record) && !planned.includes(record))], ['Planned', planned], ['History', [...jobCards.filter(record => !openJobs.includes(record)), ...past.filter(record => record.source === 'job-run')]]]) {
         if (records.length) { shown = true; section(heading, records); }
       }
-      if (!shown) body.append(el('div', 'work-panel-idle', 'No jobs'));
+      if (!shown) put(body, text('work-panel-idle', 'No jobs'));
     } else {
       if (cronError) body.append(el('div', 'work-panel-stale', 'Could not load schedules.'));
       if (cronNotice) { const status = el('div', 'work-panel-idle', cronNotice); status.setAttribute('role', 'status'); body.append(status); }
@@ -356,8 +409,11 @@ export function createWorkPanel({ fetchWork, supported, showDetail, controlOrder
       for (const item of history) body.append(el('div', 'work-panel-idle', `${item.name} · ${item.state} · ${new Date(item.at).toLocaleString()}`));
       if (!schedules.length && !history.length && !cronError && !cronNotice) body.append(el('div', 'work-panel-idle', 'No schedules'));
     }
+    if (wanted) { for (const [parent, list] of wanted) place(parent, list); pieces = used; used = wanted = undefined; }
+    return true;
   };
-  const render = () => { draw(); onChange?.(); };
+  // `onChange` (the dock) only hears of a change: the dock reads the same state as the cards.
+  const render = (force = false) => { if (force) drawnSignature = undefined; if (draw()) onChange?.(); };
   const setCollapsed = flag => { collapsed = flag; if (key !== undefined) layout?.set(layoutKey(key), flag); render(); };
   toggle.onclick = () => setCollapsed(!collapsed);
   const poll = async () => {
@@ -365,7 +421,7 @@ export function createWorkPanel({ fetchWork, supported, showDetail, controlOrder
     try {
       const result = await fetchWork(current);
       if (mine !== token || key !== current) return; // another chat was opened meanwhile
-      last = Array.isArray(result?.records) ? result.records.filter(record => !isLegacyChatOrder(record)) : []; okAt = Date.now(); failures = 0;
+      last = Array.isArray(result?.records) ? result.records.filter(record => !isLegacyChatOrder(record)) : []; okAt = Date.now(); failures = 0; answers++;
     } catch { if (mine !== token || key !== current) return; failures++; /* keep the list, but it is marked as out of date once the agent stays silent */ }
     render();
     if (observePhase && !failures && !document.hidden && !collapsed && tab === 'agents') {
@@ -406,6 +462,6 @@ export function createWorkPanel({ fetchWork, supported, showDetail, controlOrder
     /** Folded as the DEFAULT of a chat without a choice of its own (nothing is stored: the operator's later choice wins). */
     foldByDefault() { if (key !== undefined && !collapsed && layout?.get(layoutKey(key)) === undefined) { collapsed = true; render(); return true; } return false; },
     /** The list of every finished run (the dock's "older runs" symbol). */
-    showFinished() { closeDetail(); tab = 'agents'; expanded.add('Past runs'); expanded.add('Past dispatches'); setCollapsed(false); body.querySelector('details[open]')?.scrollIntoView({ block: 'nearest' }); },
+    showFinished() { closeDetail(); tab = 'agents'; expanded.add('Past runs'); expanded.add('Past dispatches'); if (collapsed) setCollapsed(false); else render(true); body.querySelector('details[open]')?.scrollIntoView({ block: 'nearest' }); },
   };
 }
