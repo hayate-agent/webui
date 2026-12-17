@@ -41,11 +41,12 @@ test('Pi links long write IDs across follow-up answers only for quoted documents
   { role: 'user', content: 'Where?' },
   { role: 'assistant', content: 'See `vanillalearn/' + path + '`' },
   { role: 'assistant', content: 'Other: `.plans/private.md`' },
-  { role: 'assistant', content: '`/project/vanillalearn/' + path + '`' }
+  { role: 'assistant', content: '`/project/vanillalearn/' + path + '`' },
+  { role: 'assistant', content: '[Editorial plan](' + path + ')' }
  ];
  const entries = messages.map((message, id) => ({ id: String(id), parentId: String(id - 1), type: 'message', message }));
- const page = historyPage(entries, '6').messages;
- for (const id of ['2', '4', '6']) assert.deepEqual(page.find(m => m.id === id).documents, [{ path, callId }]);
+ const page = historyPage(entries, '7').messages;
+ for (const id of ['2', '4', '6', '7']) assert.deepEqual(page.find(m => m.id === id).documents, [{ path, callId }]);
  assert.equal(page.find(m => m.id === '5').documents, undefined);
  entries[4].parentId = '-1';
  assert.equal(historyPage(entries, '6').messages.at(-1).documents, undefined);

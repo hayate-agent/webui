@@ -6,6 +6,25 @@ messages, steer or stop a running turn, inspect tool activity and continue saved
 history from the dashboard. A terminal session appears once its PI connector is
 loaded.
 
+## Attach a finished document to a chat link
+
+A local path in Markdown never grants access to the host filesystem. For PDF
+exports and edited Markdown, explicitly attach a copy on the PI host. Use the
+native session ID (not the disk alias), assistant message ID, exact link target
+and the actual source file. For example, for `[Plan](.plans/plan.md)`:
+
+```sh
+node scripts/pi-attach-document.mjs SESSION MESSAGE .plans/plan.md /project/.plans/plan.md
+node scripts/pi-attach-document.mjs SESSION MESSAGE file:///exports/guide.pdf /exports/guide.pdf
+```
+
+Use simple inline links without whitespace or parentheses in the target.
+Reopen the chat to see the attachments. Only import files intended for readers
+of that session. Files are limited to 5 MiB each. The command prints the ID of
+the private copy under `<bridgeDir>/chat-documents/<SESSION>/`; reimport to
+replace it or remove that copy to revoke future reads. The original conversation
+and source file are unchanged. No source path is accepted over AgentLink.
+
 ## Choose how to connect
 
 | Connection | Intended use | Access boundary | Live updates |

@@ -16,6 +16,7 @@ import { choices as modelChoices, currentChoice, checkChoice } from './model-cho
 import { commandStatus } from './command-status.mjs';
 import { commandReceipt, historyPage, historyOutline, historyAround, jsonPrefix, textChunk, imageChunk, imageSummaries, quiet } from './history-page.mjs';
 import { createEventLog, createPiEventNormalizer } from './event-log.mjs';
+import { documentChunk, withDocuments } from './chat-documents.mjs';
 import { createPiReactions } from './reactions.mjs';
 import { createModelPreviews } from './model-preview.mjs';
 
@@ -273,6 +274,11 @@ export async function createPiService({ directory, roots, port = 0, executable =
     const owner = owners.list().find(item => item.id === id);
     return owners.command(id, owner?.features?.includes('history-page-v1') ? 'snapshot-page' : 'snapshot', {});
   }
+  function nativeSession(id) {
+    if (id.startsWith('disk_')) return catalog.list().find(item => item.id === id)?.nativeId;
+    if (workers.has(id) || owners.list().some(item => item.id === id) || (previousBoot.has(id) && catalog.diskIdFor(id))) return id;
+  }
+  const chatMessages = (id, messages) => withDocuments(directory, nativeSession(id), quiet(messages).map(message => reactions.overlay(id, message)));
   async function remotePage(id, before, { fromDiskOnFailure = false } = {}) {
     const worker = workers.get(id), nativeOwner = owners.list().find(owner => owner.id === id);
     normalizer.flush(id);
@@ -305,7 +311,7 @@ export async function createPiService({ directory, roots, port = 0, executable =
       page.usage = { ...page.usage, provider: model?.provider, model: model?.id, thinkingLevel };
     }
     const liveFields = page.readOnly || before ? { liveText: '', liveThinking: '', liveTools: [] } : live;
-    const response = { ...page, ...commands.page(id), ...(Array.isArray(page.messages) ? { messages: quiet(page.messages).map(message => reactions.overlay(id, message)) } : {}), ...(await withContext(id, nativeOwner, page, before)), ...liveFields, stream };
+    const response = { ...page, ...commands.page(id), ...(Array.isArray(page.messages) ? { messages: await chatMessages(id, page.messages) } : {}), ...(await withContext(id, nativeOwner, page, before)), ...liveFields, stream };
     // Reserve room for the relay envelope. Page older rows out before shortening a live preview.
     if (response.liveText && Buffer.byteLength(JSON.stringify(response)) > 225000) {
       let available = 225000 - Buffer.byteLength(JSON.stringify({ ...response, liveText: '' }));
@@ -574,7 +580,7 @@ export async function createPiService({ directory, roots, port = 0, executable =
         if (job.status === 'failed') startupJobs.delete(key);
         return json(job.status === 'starting' ? 202 : 200, { status: job.status, ...(job.id ? { id: job.id } : {}), ...(job.code ? { code: job.code } : {}), ...(job.status === 'starting' ? { retryAfterMs: 500 } : {}) });
       }
-      const match = /^\/api\/pi\/sessions\/([a-zA-Z0-9_-]{1,128})(?:\/(prompt|idle-submission|abort|snapshot|dialog|release|close|rename|fork|media|changes|image|outline|around|work|step|resume|models|model|react|slash-commands))?$/.exec(url.pathname);
+      const match = /^\/api\/pi\/sessions\/([a-zA-Z0-9_-]{1,128})(?:\/(prompt|idle-submission|abort|snapshot|dialog|release|close|rename|fork|media|changes|image|document|outline|around|work|step|resume|models|model|react|slash-commands))?$/.exec(url.pathname);
       if (!match) return json(404, { error: 'Unknown PI route' });
       const [, id, action = 'snapshot'] = match, worker = workers.get(id);
       if (req.method === 'GET' && action === 'idle-submission') {
@@ -595,6 +601,12 @@ export async function createPiService({ directory, roots, port = 0, executable =
           catch { media.remove(id, result.id); return json(400, { error: 'Image is corrupt, animated or exceeds the 16 megapixel limit' }); }
         }
         return json(200, result);
+      }
+      if (req.method === 'GET' && action === 'document') {
+        res.setHeader('Cache-Control', 'private, no-store');
+        try {
+          return json(200, await documentChunk(directory, nativeSession(id), url.searchParams.get('id'), Number(url.searchParams.get('offset'))));
+        } catch { return json(404, { error: 'Document unavailable' }); }
       }
       if (req.method === 'GET' && (action === 'image' || action === 'around' && url.searchParams.has('textOffset'))) {
         // Bounded lazy read of one image or message continuation. Source of truth stays the session entries.
@@ -628,7 +640,7 @@ export async function createPiService({ directory, roots, port = 0, executable =
           });
           const result = source.entries ? ask.pure(source.entries, source.leafId) : source;
           res.setHeader('Cache-Control', 'private, no-store');
-          return json(200, Array.isArray(result?.messages) ? { ...result, messages: quiet(result.messages).map(message => reactions.overlay(id, message)) } : result);
+          return json(200, Array.isArray(result?.messages) ? { ...result, messages: await chatMessages(id, result.messages) } : result);
         } catch (error) { return json(error.status ?? 500, { error: error.status ? error.message : 'History unavailable' }); }
       }
       if (req.method === 'GET' && action === 'work') {
@@ -742,7 +754,7 @@ export async function createPiService({ directory, roots, port = 0, executable =
         }
         const owner = worker ?? owners.list().find(item => item.id === id);
         const snapshot = await readHistory(id, owner, () => worker ? workerSnapshot(id, worker) : owners.command(id, 'snapshot', {}, readTimeoutMs));
-        const messages = projectEntries(snapshot.entries, snapshot.leafId);
+        const messages = await withDocuments(directory, nativeSession(id), projectEntries(snapshot.entries, snapshot.leafId));
         return json(200, { ...snapshot, liveText: snapshot.readOnly ? '' : liveTexts.get(id) ?? '', messages });
         } catch (error) {
           if (error?.code === 'history-identity-changed') {
