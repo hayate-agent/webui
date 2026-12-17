@@ -92,13 +92,25 @@ export function createWorkPanel({ fetchWork, supported, showDetail, controlOrder
   let detail, detailId;   // the open detail view of one run (kept up to date by every poll)
   // Order commands per chat+order: pending while sent (buttons stay disabled across re-renders), then a short note for some seconds.
   const orderNotes = new Map();   // `${key}\u0000${orderId}` -> { pending: boolean, note: string, until: number }
-  const closeDetail = () => { const open = detail; detail = detailId = undefined; open?.close?.(); detailRoot.replaceChildren(); detailRoot.hidden = true; };
+  // Observe only the running rings. No frame loop, geometry reads or work on unchanged polls.
+  const rings = new IntersectionObserver(entries => {
+    for (const { target, isIntersecting } of entries) target.classList.toggle('in-view', isIntersecting && !document.hidden);
+  });
+  const watchRings = () => {
+    rings.disconnect();
+    for (const icon of element.querySelectorAll('.work-icon[data-icon="spinner"]')) {
+      if (document.hidden) icon.classList.remove('in-view');
+      else rings.observe(icon);
+    }
+  };
+  const closeDetail = () => { const open = detail; detail = detailId = undefined; open?.close?.(); detailRoot.replaceChildren(); detailRoot.hidden = true; watchRings(); };
   const select = record => {
     closeDetail();
     if (record.backgroundJob) { tab = 'jobs'; render(); }
     detailId = record.id; detailRoot.hidden = false;
     detail = showDetail?.(record, closeDetail, detailRoot);
     detailRoot.scrollIntoView({ block: 'nearest' });
+    watchRings();
   };
   // The default: shown on wide screens, folded on narrow ones. The operator's own choice for THIS chat wins and is remembered.
   const narrow = () => typeof matchMedia === 'function' && matchMedia('(max-width: 999px)').matches;
@@ -160,7 +172,7 @@ export function createWorkPanel({ fetchWork, supported, showDetail, controlOrder
       // a finished run with the same record is not redrawn, and the aging tick never redraws the detail.
       const record = last.find(item => item.id === detailId), running = ['active', 'running', 'open', 'queued', 'pending'].includes(record?.state);
       const signature = JSON.stringify([detailId, record ?? null, running ? answers : 0]);
-      if (signature !== detailSignature) { detailSignature = signature; detail?.update?.(record); }
+      if (signature !== detailSignature) { detailSignature = signature; detail?.update?.(record); watchRings(); }
     } else detailSignature = undefined;
     write(create, 'hidden', key === undefined || !jobs?.supported(key));
     write(element, 'hidden', key === undefined);
@@ -413,7 +425,7 @@ export function createWorkPanel({ fetchWork, supported, showDetail, controlOrder
     return true;
   };
   // `onChange` (the dock) only hears of a change: the dock reads the same state as the cards.
-  const render = (force = false) => { if (force) drawnSignature = undefined; if (draw()) onChange?.(); };
+  const render = (force = false) => { if (force) drawnSignature = undefined; if (draw()) { watchRings(); onChange?.(); } };
   const setCollapsed = flag => { collapsed = flag; if (key !== undefined) layout?.set(layoutKey(key), flag); render(); };
   toggle.onclick = () => setCollapsed(!collapsed);
   const poll = async () => {
@@ -442,7 +454,13 @@ export function createWorkPanel({ fetchWork, supported, showDetail, controlOrder
     open(next) {
       if (next === key) return;
       token++; stop(); closeDetail(); tab = 'agents'; cron = undefined; schedules = []; cronError = false; cronNotice = ''; expanded.clear(); key = supported(next) ? next : undefined; last = []; okAt = 0; failures = 0; collapsed = initial(key); render();
-      if (key !== undefined) { void poll(); loop(); }
+      if (key !== undefined) {
+        document.addEventListener('visibilitychange', watchRings);
+        void poll(); loop();
+      } else {
+        document.removeEventListener('visibilitychange', watchRings);
+        rings.disconnect();
+      }
     },
     refresh() { if (key !== undefined && !document.hidden) void poll(); },
     get state() {
