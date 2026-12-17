@@ -184,9 +184,12 @@ try {
   assert.notEqual(widePinned, 'none', 'wide: the pinned message stays');
   assert.deepEqual(errors, []);
   await page.route('**/api/work-items/v1/status',route=>route.fulfill({json:{machineSync:true,connection:'test',alerts:[{id:'legacy',title:'Private',reason:'Legacy diagnostics'}],decisions:[{id:'ask',question:'Test decision'}]}}));
+  const status = page.waitForResponse(response => response.url().endsWith('/api/work-items/v1/status'));
   await page.reload();
   await open('Chat drei');
-  await page.locator('[data-dock="project-board"] .panel-dock-dot').filter({hasText:'1'}).waitFor({timeout:15000});
+  await (await status).finished();
+  await page.locator('[data-dock="due-tasks"]').waitFor();
+  assert.equal(await page.locator('[data-dock="project-board"]').count(), 0);
   assert.equal(await page.getByText(/Legacy diagnostics|Test decision/).count(),0);
   console.log('Dock: symbols only, no room for what is off, per chat, finished runs and orders reachable, left list folds.');
 } catch (error) { console.error(error); process.exitCode = 1; } finally { await browser.close(); backend.closeAllConnections?.(); backend.close(); process.exit(process.exitCode ?? 0); }
