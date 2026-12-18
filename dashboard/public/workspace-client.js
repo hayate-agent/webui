@@ -130,7 +130,6 @@ export async function mountWorkspace({ request, notice, markdown, updates, reque
     if (!Array.isArray(rows)) return;
     const valid = rows.slice(-12).filter(commandLabel);
     for (const row of valid) {
-      if (row !== valid.at(-1) && !['running','waiting','input','accepted'].includes(row.state)) continue;
       const uncertain = stale && ['accepted','running','waiting','input'].includes(row.state);
       const details = [commandLabel(uncertain ? {...row,state:'unknown'} : row)];
       if (typeof row.phase === 'string' && row.phase) details.push(row.phase.slice(0,120));
@@ -155,6 +154,18 @@ export async function mountWorkspace({ request, notice, markdown, updates, reque
       };
       fragment.append(item);
     }
+  }
+  // Status runs are independent of user-message receipts. Put each run at its
+  // start time in the same virtualized history, not in the live footer.
+  const withCommands = (messages, commands, stale = false) => chronological([
+    ...messages,
+    ...(Array.isArray(commands) ? commands : []).slice(-12).filter(row => commandLabel(row) && typeof row.runId === 'string')
+      .map(row => ({ id: `command-status:${row.runId}`, order: row.started ?? row.at, commandStatus: row, commandStale: stale })),
+  ]);
+  function renderCommand(message) {
+    const fragment = document.createDocumentFragment();
+    commandRows(fragment, [message.commandStatus], message.commandStale);
+    return fragment.firstChild;
   }
   const liveMessage = activity => {
     const text = visibleLiveText(activity?.text);
@@ -1670,6 +1681,7 @@ export async function mountWorkspace({ request, notice, markdown, updates, reque
     if (localHistory?.id !== stream.id) {
       clearLocalHistory();
       localHistory = { id: stream.id, viewport: createHistoryViewport({ scroller: body, render: message => {
+        if (message.commandStatus) return renderCommand(message);
         const row = renderChatMessage(message, new Set(), chatMarkdown, message.live ? ['reply', 'copy'] : actionsFor([...(capabilities['local-message-actions-v1'] === 1 ? ['fork-at-message-v1', 'rewind-from-message-v1'] : []), ...(capabilities['local-reactions-v1'] === 1 ? ['reactions-v1'] : [])]));
         hydrateImages(row, imageLoader, { agentId: '', streamId: stream.id });
         if (message.role === 'user' && message.accepted === false && !stream.readOnly) {
@@ -1695,13 +1707,12 @@ export async function mountWorkspace({ request, notice, markdown, updates, reque
       }, guard: { holds, defer } }) };
     }
     fragment.append(localHistory.viewport.element);
-    commandRows(fragment,stream.commands);
     if (stream.activity) {
       fragment.append(node('p', Object.entries(stream.activity.tools).filter(([, n]) => n).map(([name, n]) => `${name} ×${n}`).join(' · ') || 'Waiting for agent output…', 'workspace-context'));
     }
     body.replaceChildren(fragment);
     localHistory.activity = stream.activity;
-    localHistory.messages = chronological(stream.messages); localHistory.viewport.update(withLive(localHistory.messages, localHistory.activity)); rail.refresh(), pinned.refresh();
+    localHistory.messages = chronological(stream.messages); localHistory.viewport.update(withCommands(withLive(localHistory.messages, localHistory.activity), stream.commands)); rail.refresh(), pinned.refresh();
     stage.update(withLive(localHistory.messages, stream.activity), { key: `local:${stream.id}`, context: { agentId: 'local', streamId: stream.id, request: localToolRequest, startChat: task => startLocalTaskChat(stream, task), sendMessage: text => sendLocalChatMessage(stream, text) } });
     body.scrollTop = nearBottom ? body.scrollHeight : previousScrollTop;
     localHistory.viewport.refresh();
@@ -1831,9 +1842,10 @@ export async function mountWorkspace({ request, notice, markdown, updates, reque
     const receipts = pending ?? acceptedMessages.get(JSON.stringify(['remote', selection.agentId, selection.streamId])) ?? [];
     const staged = new Set(receipts.map(receipt => receipt.messageId ?? receipt.id));
     messages = messages.filter(message => message.role !== 'user' || !staged.has(message.id));
-    if (!selection.detached && selection.liveActivity?.textAt) return withLive(chronological([...messages, ...pendingMessages(receipts)]), selection.liveActivity);
+    const commands = selection.detached ? [] : selection.conversation?.commands;
+    if (!selection.detached && selection.liveActivity?.textAt) return withCommands(withLive(chronological([...messages, ...pendingMessages(receipts)]), selection.liveActivity), commands, selection.conversation?.stale || selection.warm);
     const { sorted } = splitReceipts(receipts, selection.detached ? 0 : visibleLiveText(selection.liveText)?.length ?? 0);
-    return sorted.length ? chronological([...messages, ...pendingMessages(sorted)]) : messages;
+    return withCommands(sorted.length ? [...messages, ...pendingMessages(sorted)] : messages, commands, selection.conversation?.stale || selection.warm);
   };
   const submissionLookup = (agentId, streamId, id, mode) => peerRequest(agentId, 'messages', { action: 'submission-status', streamId, id, ...(mode === 'idle' ? { mode } : {}) });
   function updateIdleReceipt(receipt, status) {
@@ -2089,7 +2101,7 @@ export async function mountWorkspace({ request, notice, markdown, updates, reque
         field.append(button('Cancel question', () => answer({ cancelled: true }))); fragment.append(field);
       }
       // openui blocks in this conversation talk to THIS agent only (read at mount, synchronously inside markdown()).
-      const renderMessage = message => { if (message.pendingReceipt) return pendingRow(message, selection); const row = withDashboardContext({ agentId: selection.agentId, streamId: selection.streamId, request: (capability, input) => peerRequest(selection.agentId, capability, input), startChat: task => startTaskChat(selection, task), sendMessage: text => sendChatMessage(selection, text) }, () => renderChatMessage(message, expanded, chatMarkdown, message.live ? ['reply', 'copy'] : actionsFor(agentSnapshots.get(selection.agentId)?.features ?? agentRoster.find(item => item.id === selection.agentId)?.features))); hydrateImages(row, imageLoader, { agentId: selection.agentId, streamId: selection.streamId }); return row; };
+      const renderMessage = message => { if (message.commandStatus) return renderCommand(message); if (message.pendingReceipt) return pendingRow(message, selection); const row = withDashboardContext({ agentId: selection.agentId, streamId: selection.streamId, request: (capability, input) => peerRequest(selection.agentId, capability, input), startChat: task => startTaskChat(selection, task), sendMessage: text => sendChatMessage(selection, text) }, () => renderChatMessage(message, expanded, chatMarkdown, message.live ? ['reply', 'copy'] : actionsFor(agentSnapshots.get(selection.agentId)?.features ?? agentRoster.find(item => item.id === selection.agentId)?.features))); hydrateImages(row, imageLoader, { agentId: selection.agentId, streamId: selection.streamId }); return row; };
       const loadEarlier = async () => {
         if (!selection.before || selection.loadingEarlier) return;
         selection.loadingEarlier = true;
@@ -2137,7 +2149,6 @@ export async function mountWorkspace({ request, notice, markdown, updates, reque
       const keptLive = new Set([...fragment.childNodes].map(child => child.keep ?? child));
       for (const child of [...body.children]) if (child.dataset?.live && !keptLive.has(child) && holds(child)) { held = true; const keep = document.createComment('live'); keep.keep = child; fragment.append(keep); }
       if (held) defer(`live:${selection.agentId}:${selection.streamId}`, () => [...body.children].some(child => child.dataset?.live && holds(child)), () => { if (remoteSelection === selection) { selection.signature = undefined; void showRemote(selection, true).catch(() => {}); } });
-      if (!selection.detached) commandRows(fragment,conversation.commands,conversation.stale || selection.warm);
       if (conversation.activity) {
         const line = node('p', Object.entries(conversation.activity.tools ?? {}).filter(([, count]) => count).map(([name, count]) => `${name} ×${count}`).join(' · ') || 'Target is working…', 'workspace-context tui-working');
         const working = [...body.children].find(child => child.classList?.contains('tui-working'));   // the same line stays (no new node per frame)
@@ -2160,7 +2171,7 @@ export async function mountWorkspace({ request, notice, markdown, updates, reque
       // A live-only frame without receipts in flight and with the same live shape (live answer in the list or not, at the same time) skips the
       // history: only the live answer row is redrawn (updateLive), or nothing when the live text is drawn below the history. Otherwise: full update.
       const listed = !selection.detached && selection.liveActivity?.textAt ? liveMessage(selection.liveActivity) : null;
-      const liveKey = `${selection.liveActivity?.textAt ?? ''}:${!!listed}:${pendingAccepted.length}`;
+      const liveKey = `${selection.liveActivity?.textAt ?? ''}:${!!listed}:${pendingAccepted.length}:${JSON.stringify(conversation.commands ?? [])}:${!!conversation.stale}:${!!selection.warm}`;
       const liveOnly = pureLive && !pendingAccepted.length && painted.liveKey === liveKey;
       let moved = liveOnly ? listed ? selection.viewport.updateLive(listed) : false : undefined;
       if (moved === undefined) moved = selection.viewport.update(shownMessages(selection, conversation.messages, pendingAccepted)) !== false;
