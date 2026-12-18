@@ -90,7 +90,9 @@ try {
  assert.equal(await question.locator('input').inputValue(), 'Draft survives refresh');
  await question.getByRole('button', { name: 'Answer PI', exact: true }).click();
  assert.deepEqual(submitted, { type: 'dialog', id: 'question', answer: { value: 'Draft survives refresh' } });
+ const declined = page.waitForResponse(response => response.request().method() === 'POST' && response.url().includes('/dialog'));
  await modal.getByRole('group', { name: 'Allow operation?' }).getByRole('button', { name: 'Decline', exact: true }).click();
+ await declined;
  assert.deepEqual(submitted, { type: 'dialog', id: 'confirm', answer: { confirmed: false } });
  await modal.getByRole('button', { name: 'Close', exact: true }).click();
  assert.equal(await page.getByRole('combobox', { name: 'Active agent', exact: true }).isVisible(), true);

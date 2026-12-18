@@ -1,5 +1,5 @@
 {
-  "contentDigest": "8763918b4503761b1144214ce7c059cb5015ffc10e3630341f8f3ea1b81e9cd8",
+  "contentDigest": "f9d145580ae35a9fcac87b80c46224bd30efc5edc0b889120a381c41721f13f2",
   "files": [
     {
       "mode": "100644",
@@ -44,7 +44,7 @@
     {
       "mode": "100644",
       "path": "PUBLIC-SOURCE.json",
-      "sha256": "09a61e2f3205872912329b71714426646bfc44a074825464fa2147eb4804ab43"
+      "sha256": "3e6c93d67257b39cd93224eb82c3c71ba77e47ba1a0b30da6684cc6d5dda8ba5"
     },
     {
       "mode": "100644",
@@ -804,7 +804,7 @@
     {
       "mode": "100644",
       "path": "dashboard/public/workspace-client.js",
-      "sha256": "e2dc3da458578db70fae6a5461e9ab750d914b9e1225575b1f806f1b1ffe1801"
+      "sha256": "6a9db90840dcf3ec97016cb4b0b42406dee1a90d63e90bd10112c8f43c235457"
     },
     {
       "mode": "100644",
@@ -1094,7 +1094,7 @@
     {
       "mode": "100644",
       "path": "package.json",
-      "sha256": "775185173579c9268c8613d975e17f0c6b4cc3f0c265ff546fa4f2ee782cb692"
+      "sha256": "3d698b424fb042554a904c6a48699e040b0fd48e5648b67921cdc78b4ddb3196"
     },
     {
       "mode": "100644",
@@ -1705,6 +1705,11 @@
       "mode": "100644",
       "path": "test/command-notice.browser.mjs",
       "sha256": "3d3e73ebcd98527eb05e6d664b2cc71d00ad20112070626753ddef419cc31878"
+    },
+    {
+      "mode": "100644",
+      "path": "test/command-scroll.browser.mjs",
+      "sha256": "755b241231425e00f422298cb3cff69044e980d13c6e67576db7636773970602"
     },
     {
       "mode": "100644",
@@ -2504,7 +2509,7 @@
     {
       "mode": "100644",
       "path": "test/pi.browser.mjs",
-      "sha256": "d74153336fceb7373bf2861297134a6d1a932ff093c4ed17126ce86cc0bfab4c"
+      "sha256": "7a254c35e999c6e0302d75dc049e6470cefb578d7125f0da76f16d7a11054aff"
     },
     {
       "mode": "100644",
@@ -2879,5 +2884,5 @@
   ],
   "historyPolicy": "fresh public snapshot; no private ancestry or source author metadata",
   "schema": 1,
-  "sourceSHA": "73a73cc8cc4127ee6b08f8970839eea6d9f3d97d"
+  "sourceSHA": "fb70fbef42ac30856945c39dbf2805f6c482a335"
 }
