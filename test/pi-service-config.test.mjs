@@ -10,6 +10,12 @@ test('service config is strict, absolute and maps to stable local ports', async 
  const valid = { version: 1, hayateUrl: 'http://127.0.0.1:9999', roots: [dir], defaultCwd: dir, piExecutable: '/opt/homebrew/bin/pi' };
  try {
   await writeFile(file, JSON.stringify(valid)); const config = await loadConfig(file);
+  assert.equal(config.localBrowser, true);
+  const paired = { ...valid, port: 3210, relay: { endpoint: 'https://central.example', stateFile: path.join(dir, 'relay.json') } };
+  await writeFile(file, JSON.stringify(paired));
+  assert.equal((await loadConfig(file)).localBrowser, true);
+  await writeFile(file, JSON.stringify({ ...paired, localBrowser: false }));
+  assert.equal((await loadConfig(file)).localBrowser, false);
   assert.equal(config.port, 3210); assert.equal(config.adapterPort, 3211);
   assert.equal(configEnvironment(config).PI_WEBUI_PORT, '3211');
   assert.equal(configEnvironment(config).PI_WEBUI_DEFAULT_CWD, dir);
@@ -17,7 +23,7 @@ test('service config is strict, absolute and maps to stable local ports', async 
   const speechEnv = configEnvironment(await loadConfig(file));
   assert.equal(speechEnv.HAYATE_SPEECH_LOCAL, '1'); assert.equal(speechEnv.HAYATE_SPEECH_PYTHON, '/opt/speech/bin/python');
   assert.equal(speechEnv.HAYATE_SPEECH_DIR, '/tmp/speech'); assert.equal(speechEnv.HAYATE_SPEECH_ALLOWED_ORIGINS, 'http://127.0.0.1:8000');
-  for (const patch of [{ speech: { local: 'yes' } }, { speech: { python: 'python3' } }, { speech: { directory: 'relative' } }, { speech: { allowedOrigins: ['http://127.0.0.1:8000/path'] } }, { speech: { secret: 'not-allowed' } }, { roots: [] }, { roots: ['relative'] }, { port: 0 }, { unknown: true }, { piExecutable: 'pi' }, { defaultCwd: 'relative' }, { hayateUrl: Object.assign(new URL('https://localhost'), { username: 'fixture-user' }).href }]) {
+  for (const patch of [{ localBrowser: 'false' }, { localBrowser: false }, { speech: { local: 'yes' } }, { speech: { python: 'python3' } }, { speech: { directory: 'relative' } }, { speech: { allowedOrigins: ['http://127.0.0.1:8000/path'] } }, { speech: { secret: 'not-allowed' } }, { roots: [] }, { roots: ['relative'] }, { port: 0 }, { unknown: true }, { piExecutable: 'pi' }, { defaultCwd: 'relative' }, { hayateUrl: Object.assign(new URL('https://localhost'), { username: 'fixture-user' }).href }]) {
    await writeFile(file, JSON.stringify({ ...valid, ...patch })); await assert.rejects(loadConfig(file));
   }
  } finally { await rm(dir, { recursive: true, force: true }); }

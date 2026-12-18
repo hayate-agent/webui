@@ -164,7 +164,7 @@ try {
   await until(() => count('send') === 1, 'explicit send after reload');
   await settled(page, 'Hallo E');
   const createsE = calls.filter(c => c.action === 'create');
-  assert.equal(createsE.length, 2); assert.equal(createsE[1].idempotencyKey, createsE[0].idempotencyKey, 'same creation after reload');
+  assert.equal(createsE.length, 1, 'reload uses the recorded stream, without another create');
   assert.equal(count('model'), 1, 'no second apply after reload'); assert.equal(byKey.size, 5, 'one chat per submission');
   assert.equal(calls.find(c => c.action === 'send').streamId, byKey.get(createsE[0].idempotencyKey));
 

@@ -1,5 +1,5 @@
 {
-  "contentDigest": "f9d145580ae35a9fcac87b80c46224bd30efc5edc0b889120a381c41721f13f2",
+  "contentDigest": "c558b84b1b6d604340349ef052d72cb41af668f9f5ee85ccac5412d81eb1dbaf",
   "files": [
     {
       "mode": "100644",
@@ -44,7 +44,7 @@
     {
       "mode": "100644",
       "path": "PUBLIC-SOURCE.json",
-      "sha256": "3e6c93d67257b39cd93224eb82c3c71ba77e47ba1a0b30da6684cc6d5dda8ba5"
+      "sha256": "9bc21a200e4994c611b8a829021d49a2bb358c39fd6bd78682c70cdbfa29a749"
     },
     {
       "mode": "100644",
@@ -534,7 +534,7 @@
     {
       "mode": "100644",
       "path": "dashboard/public/submission-retry.js",
-      "sha256": "11469dc80b27133d353da2d1616a29483e9f840858b7dc31d13281966236d08b"
+      "sha256": "38a5c029338c5eab4a36473a3da41ecaecf510ee34d3b603c27ca932d87bdbd2"
     },
     {
       "mode": "100644",
@@ -804,7 +804,7 @@
     {
       "mode": "100644",
       "path": "dashboard/public/workspace-client.js",
-      "sha256": "6a9db90840dcf3ec97016cb4b0b42406dee1a90d63e90bd10112c8f43c235457"
+      "sha256": "2a7bd86740678326bf6678eb540b0134696226f9fcfc026ff460d32cabe52af5"
     },
     {
       "mode": "100644",
@@ -924,7 +924,7 @@
     {
       "mode": "100644",
       "path": "docs/SERVICE.md",
-      "sha256": "b8a26d6055e9ceef05e0163487de80f7dd85b32ee03fa5b29d28c7d129c06ba3"
+      "sha256": "ded1b006dd65fa12900983a542c07cd907364db8b3d918be3e684c2e634e12ee"
     },
     {
       "mode": "100644",
@@ -1094,7 +1094,7 @@
     {
       "mode": "100644",
       "path": "package.json",
-      "sha256": "3d698b424fb042554a904c6a48699e040b0fd48e5648b67921cdc78b4ddb3196"
+      "sha256": "adddf7dd39e716e6bbf0d051bba5e0519e3d6141655f057622e6dfde947bb2ba"
     },
     {
       "mode": "100644",
@@ -1119,7 +1119,7 @@
     {
       "mode": "100644",
       "path": "pi-adapter/config.mjs",
-      "sha256": "9cd9d43c60a7bfac154069670980c5bb9437ded4d6172935ad22fe1719feb9fa"
+      "sha256": "039f36aef0acaa7cd725fc6eb40a18c40094096795333127f93a15f4cfb9f1de"
     },
     {
       "mode": "100644",
@@ -1379,7 +1379,7 @@
     {
       "mode": "100644",
       "path": "scripts/start-local.mjs",
-      "sha256": "210e98f6afb8031eac06c093455199d5555d25e6fe20a9314f7de3be5d585d09"
+      "sha256": "d49f980f9ce07bf9f48421b21c16788ec359e280aec58e669e8283e262456106"
     },
     {
       "mode": "100644",
@@ -1394,7 +1394,7 @@
     {
       "mode": "100644",
       "path": "scripts/webui-service.mjs",
-      "sha256": "887941a591f1fdf1e7ea3b2d017ba0c1061b53a8c7958844e4ff986dbe97c6e4"
+      "sha256": "1eaa59a895d1cbb765125ff4fc8e72650366b98a170b285e60b86dddbbea6186"
     },
     {
       "mode": "100644",
@@ -1633,6 +1633,11 @@
     },
     {
       "mode": "100644",
+      "path": "test/central-delivery.browser.mjs",
+      "sha256": "1efd762e22aa0f3ac66ec7e888c90750dfa4f196e79ff1720191e650aa91a979"
+    },
+    {
+      "mode": "100644",
       "path": "test/chat-artifacts.browser.mjs",
       "sha256": "e44abca2b2da3b5fa835d54fcb2b5e94d61c5ad9f35c120b66395215ded8e032"
     },
@@ -1814,7 +1819,7 @@
     {
       "mode": "100644",
       "path": "test/hayate-agent-new-chat.browser.mjs",
-      "sha256": "4269c26b8e7ce126a1721a09515050c3bb8e18e81cb7508a406bd6be321063c0"
+      "sha256": "1047670455b0714cefa898708d2da1a179836b1f5859982e95000bf00ffaa2f5"
     },
     {
       "mode": "100644",
@@ -2179,7 +2184,7 @@
     {
       "mode": "100644",
       "path": "test/new-chat-model-outcome.browser.mjs",
-      "sha256": "86e1b48135315995f2913006587c4d7969e5ce825b7902ee540cc8a2576c7c83"
+      "sha256": "5042abb4bf86f5f8cd929e2671ee3984bbcd179cc0ea83274ff59def53f50257"
     },
     {
       "mode": "100644",
@@ -2334,7 +2339,7 @@
     {
       "mode": "100644",
       "path": "test/pi-launcher.test.mjs",
-      "sha256": "be728ef6b9dc010d9913fa9e24c0bd532a4b0c43fb7f624656666d6e1754dab8"
+      "sha256": "b12fae3efd2fe6247e2900337da4120ea3008349b12264c4b3b82633ba39d62f"
     },
     {
       "mode": "100644",
@@ -2454,7 +2459,7 @@
     {
       "mode": "100644",
       "path": "test/pi-service-config.test.mjs",
-      "sha256": "874a96733cb9da6804d377ebef6ca7f80177a59870057b2c8f2ca698c238e697"
+      "sha256": "945f4eb8581acdd1950886764f080bc3ab56b94b03eec5a242630f98f2807731"
     },
     {
       "mode": "100644",
@@ -2884,5 +2889,5 @@
   ],
   "historyPolicy": "fresh public snapshot; no private ancestry or source author metadata",
   "schema": 1,
-  "sourceSHA": "fb70fbef42ac30856945c39dbf2805f6c482a335"
+  "sourceSHA": "579b7cf1c3668a8e8e9f59a88061b5e1467fbc66"
 }

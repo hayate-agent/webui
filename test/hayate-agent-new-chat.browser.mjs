@@ -47,9 +47,10 @@ const backend = createServer(async (req, res) => {
   if (capability === 'messages' && input.action === 'models') return out({ models: [], current: choices.get(`${agent}:${input.streamId}`) ?? { model: 'a/one', thinking: 'low' } });
   if (capability === 'streams' && input.action === 'create') { if (failCreates > 0) { failCreates--; res.writeHead(502); return res.end('{"error":"transient"}'); } return out({ id: 'r1', title: input.title, projectId: null }); }
   if (capability === 'streams') return out({ streams: calls.some(c => c.agent === agent && c.action === 'create') ? [{ id: 'r1', title: 'Hallo', projectId: null }] : [], features });
+  if (input.action === 'submission-status') return out({ status: idleResponse.error ? 'unknown' : 'rejected' });
   if (input.action === 'send' && input.text === 'Queued by Hayate') return out({ accepted: true, deliveryStatus: 'idle-queued' });
   if (input.action === 'send' && input.text.startsWith('Pending idle')) { const response = idleResponse; await new Promise(resolve => { releaseIdle = resolve; }); if (response.error) { res.writeHead(502); return out(response); } return out(response); }
-  if (input.action === 'send' && failSends > 0) { failSends--; res.writeHead(502); return res.end('{"error":"transient"}'); }
+  if (input.action === 'send' && failSends > 0) { failSends--; return out({ refused: 'busy' }); }
   if (input.action === 'send' || input.action === 'stop') return out({ accepted: true, stopped: true });
   if (input.action === 'read') return out({ id: 'r1', title: 'Hallo', busy: true, messages: [{ id: 'm1', role: 'user', text: 'Hallo', at: 1 }] });
   return out({});
@@ -250,6 +251,9 @@ try {
  await page.getByRole('combobox', { name: 'PI delivery mode' }).click();
  await page.getByRole('option', { name: 'Send when idle' }).click();
  await page.getByLabel('Next project step').fill('Pending idle unknown');
+ await page.getByRole('button', { name: 'Send ↑', exact: true }).click();
+ await page.getByRole('alert').filter({ hasText: 'Delivery is still unconfirmed' }).waitFor();
+ assert.equal(calls.filter(c => c.text === 'Pending idle unknown').length, 1);
  idleResponse = { accepted: true }; releaseIdle = undefined;
  await page.getByRole('button', { name: 'Send ↑', exact: true }).click();
  for (let i = 0; i < 80 && !releaseIdle; i++) await new Promise(resolve => setTimeout(resolve, 100));
@@ -342,6 +346,7 @@ try {
  await page.getByRole('button', { name: 'Send ↑', exact: true }).click();
  for (let i = 0; i < 40 && calls.filter(c => c.agent === 'akira' && c.action === 'send').length < 2; i++) await new Promise(resolve => setTimeout(resolve, 100));
  const creates = calls.filter(c => c.agent === 'akira' && c.action === 'create');
+ assert.equal(creates.length, 1, 'a refused prompt never starts a second chat');
  assert.ok(creates.every(c => c.cwd === '/work/sub' && c.idempotencyKey === creates[0].idempotencyKey), 'every create of this submission is the same idempotent creation in the chosen folder');
  const sends = calls.filter(c => c.agent === 'akira' && c.action === 'send');
  assert.equal(sends.length, 2); assert.equal(sends[1].id, sends[0].id, 'the retry is the same message, not a new one');
