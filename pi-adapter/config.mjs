@@ -4,7 +4,7 @@ import path from 'node:path';
 export const defaultConfigPath = () => path.join(homedir(), '.pi', 'webui.json');
 export async function loadConfig(file = defaultConfigPath()) {
  const config = JSON.parse(await readFile(file, 'utf8'));
- const allowed = ['version', 'hayateUrl', 'port', 'adapterPort', 'roots', 'sessionRoots', 'defaultCwd', 'bridgeDir', 'piExecutable', 'hayateOrigin', 'tlsName', 'caFile', 'relay', 'speech'];
+ const allowed = ['version', 'hayateUrl', 'localBrowser', 'port', 'adapterPort', 'roots', 'sessionRoots', 'defaultCwd', 'bridgeDir', 'piExecutable', 'hayateOrigin', 'tlsName', 'caFile', 'relay', 'speech'];
  if (!config || config.version !== 1) throw Error('webui.json requires version: 1');
  for (const key of Object.keys(config)) if (!allowed.includes(key)) throw Error(`Unknown webui.json setting: ${key}`);
  const url = new URL(config.hayateUrl);
@@ -15,6 +15,8 @@ export async function loadConfig(file = defaultConfigPath()) {
  }
  for (const key of ['port', 'adapterPort']) if (config[key] !== undefined && (!Number.isInteger(config[key]) || config[key] < 1 || config[key] > 65535)) throw Error(`Invalid ${key}`);
  for (const key of ['defaultCwd', 'bridgeDir', 'piExecutable', 'caFile']) if (config[key] !== undefined && (typeof config[key] !== 'string' || !path.isAbsolute(config[key]))) throw Error(`${key} must be absolute`);
+ if (config.localBrowser !== undefined && typeof config.localBrowser !== 'boolean') throw Error('Invalid localBrowser');
+ if (config.localBrowser === false && !config.relay) throw Error('Disabling the local browser requires a central relay');
  if (config.relay !== undefined) {
   if (!config.relay || typeof config.relay !== 'object' || Array.isArray(config.relay) || Object.keys(config.relay).some(key => !['endpoint', 'stateFile'].includes(key))) throw Error('Invalid relay config');
   const relayURL = new URL(config.relay.endpoint);
@@ -29,7 +31,7 @@ export async function loadConfig(file = defaultConfigPath()) {
    try { const url = new URL(value); return !['http:', 'https:'].includes(url.protocol) || url.origin !== value; } catch { return true; }
   }))) throw Error('speech.allowedOrigins requires canonical HTTP(S) origins');
  }
- return { ...config, port: config.port ?? 3210, adapterPort: config.adapterPort ?? 3211, bridgeDir: config.bridgeDir ?? path.join(homedir(), '.pi', 'webui-runtime') };
+ return { ...config, localBrowser: config.localBrowser ?? true, port: config.port ?? 3210, adapterPort: config.adapterPort ?? 3211, bridgeDir: config.bridgeDir ?? path.join(homedir(), '.pi', 'webui-runtime') };
 }
 export function configEnvironment(c) {
  return { HAYATE_AGENT_URL: c.hayateUrl, HAYATE_DASHBOARD_PORT: String(c.port), PI_WEBUI_PORT: String(c.adapterPort), PI_WEBUI_ROOTS: c.roots.join('\n'), PI_WEBUI_DEFAULT_CWD: c.defaultCwd, PI_WEBUI_SESSION_ROOTS: c.sessionRoots?.join('\n'), PI_WEBUI_BRIDGE_DIR: c.bridgeDir, PI_WEBUI_EXECUTABLE: c.piExecutable, HAYATE_AGENT_ORIGIN: c.hayateOrigin, HAYATE_AGENT_TLS_NAME: c.tlsName, HAYATE_AGENT_CA_FILE: c.caFile,

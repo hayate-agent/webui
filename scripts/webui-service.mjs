@@ -45,13 +45,13 @@ export async function main(action = 'status', file = defaultConfigPath()) {
  const logs = path.join(homedir(), '.pi/webui-logs');
  if (action === 'run') {
   const config = await loadConfig(file);
-  const local = await startLocal(configEnvironment(config));
+  const local = await startLocal(configEnvironment(config), { browser: config.localBrowser });
   let relay;
   try { if (config.relay) relay = await startRelayClient({ ...config.relay, adapterOrigin: local.adapterOrigin }); }
   catch (error) { await local.stop(); throw error; }
   // Tell the native update owner which release this live gateway still runs.
   const releaseLease = await holdReleaseLease().catch(error => { console.error(`Release lease unavailable: ${error.message}`); return async () => {}; });
-  console.log(`PI WebUI listening at ${local.origin}; adapter ${local.adapterOrigin}; central relay ${relay ? 'configured' : 'not configured'}`);
+  console.log(`PI ${local.origin ? `WebUI listening at ${local.origin}` : 'local browser disabled'}; adapter ${local.adapterOrigin}; central relay ${relay ? 'configured' : 'not configured'}`);
   let stopping;
   const stop = () => { stopping ??= (async () => { await relay?.stop(); await local.stop(); await releaseLease(); })().catch(error => { console.error(error.message); process.exitCode = 1; }); };
   process.once('SIGINT', stop); process.once('SIGTERM', stop); return;
