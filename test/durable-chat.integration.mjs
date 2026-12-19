@@ -81,7 +81,12 @@ try {
   await mode.waitFor();
   const followUp = async () => { await mode.click(); await page.getByRole('option', { name: 'Follow up', exact: true }).click(); };
   const sendButton = page.getByRole('button', { name: 'Send ↑', exact: true });
-  const status = page.locator('.workspace-chat-outbox-status');
+  const receipt = text => page.locator('article.user').filter({ hasText: text });
+  const accepted = async text => {
+    await receipt(text).locator('[data-message-status="accepted"]').waitFor();
+    assert.equal(await receipt(text).count(), 1, 'no duplicate pending and history bubbles');
+    assert.equal(await page.locator('.workspace-chat-outbox-status:visible').count(), 0);
+  };
 
   // 2. Online durable send: REST POST, stable id, agent admits once, WSS chat-status.
   await followUp(); await draft.fill('Durable online');
@@ -91,7 +96,7 @@ try {
   const onlinePost = outboxPosts().at(-1).body;
   assert.equal(onlinePost.agentId, agentId); assert.equal(onlinePost.streamId, stream.id); assert.match(onlinePost.id, /^[0-9a-f-]{36}$/);
   await wait(() => stored(onlinePost.id).length === 1, 'online message admitted');
-  await status.filter({ hasText: 'Message accepted by the agent.' }).waitFor();
+  await accepted('Durable online');
   assert.equal((await (await api2('GET', '/chat-outbox/' + onlinePost.id)).json()).state, 'delivered');
   assert.equal(liveSends().length, 0, 'durable agent: no live send');
   step('online: POST /chat-outbox 202 -> delivered once, chat-status rendered, no live path');
@@ -152,11 +157,11 @@ try {
   assert.equal(queued.status(), 202);
   const queuedRow = (await queued.json()).message; assert.ok(['queued', 'sending'].includes(queuedRow.state), queuedRow.state);
   await page.waitForFunction(() => !document.querySelector('[aria-label="Next project step"]').value);
-  await status.filter({ hasText: 'saved by WebUI; awaiting agent admission.' }).waitFor();
+  await receipt('While offline').locator('[data-message-status="follow-up-queued"]').waitFor();
   assert.equal(stored(queuedRow.id).length, 0, 'not delivered while offline');
   client = makeClient(); await client.open(); await wait(connectedLive, 'agent reconnected');
   await wait(() => stored(queuedRow.id).length === 1, 'queued message delivered after reconnect');
-  await status.filter({ hasText: 'Message accepted by the agent.' }).waitFor();
+  await accepted('While offline');
   await page.getByRole('button', { name: 'Send ↑', exact: true }).waitFor();
   assert.equal(liveSends().length, 0);
   step('offline: WSS roster shows Offline, queued 202, delivered once after reconnect, chat-status rendered');

@@ -1,5 +1,5 @@
 {
-  "contentDigest": "c558b84b1b6d604340349ef052d72cb41af668f9f5ee85ccac5412d81eb1dbaf",
+  "contentDigest": "3d14a0ee1446e1d9480e736037926c4f5b709ce30ea0cdfffcef0948006f8877",
   "files": [
     {
       "mode": "100644",
@@ -44,7 +44,7 @@
     {
       "mode": "100644",
       "path": "PUBLIC-SOURCE.json",
-      "sha256": "9bc21a200e4994c611b8a829021d49a2bb358c39fd6bd78682c70cdbfa29a749"
+      "sha256": "b1f9c9672895fa9e17f4f8c4dbb1faf63cbad10743809b1dfc0aa31b167d51d2"
     },
     {
       "mode": "100644",
@@ -184,7 +184,7 @@
     {
       "mode": "100644",
       "path": "dashboard/public/chat-outbox-client.js",
-      "sha256": "dc123649d42e3eccb73c36c6a7d189facfe29d52eaf04c1c89342c69b9d5d1e3"
+      "sha256": "d8ff541452dbce230af9958082ea2a82b1b17c73461fb2f8bea8cd90ccc36ca4"
     },
     {
       "mode": "100644",
@@ -429,7 +429,7 @@
     {
       "mode": "100644",
       "path": "dashboard/public/pending-order.js",
-      "sha256": "09bc94289217e69b1e32b069f4683471248eb3bf20113b1740c138a35454cc0f"
+      "sha256": "39355e5413bfce5bfc24a251561a0650dd50a462ee668f401ae30d4629409d06"
     },
     {
       "mode": "100644",
@@ -804,7 +804,7 @@
     {
       "mode": "100644",
       "path": "dashboard/public/workspace-client.js",
-      "sha256": "2a7bd86740678326bf6678eb540b0134696226f9fcfc026ff460d32cabe52af5"
+      "sha256": "8bf251c2f1f2bd6b9b07a5b6e329c09d0a1476364a88c824ba826c191965c92f"
     },
     {
       "mode": "100644",
@@ -1659,7 +1659,7 @@
     {
       "mode": "100644",
       "path": "test/chat-outbox-client.test.mjs",
-      "sha256": "40aef505966f6c564ccabcd1b3f86675472d2cbe4ee0d50d45bce6557a105d3c"
+      "sha256": "a9dd2a25582ed66adfbcdaf8c96db8440dc6751883b7310e228bbb6293572c3e"
     },
     {
       "mode": "100644",
@@ -1699,7 +1699,7 @@
     {
       "mode": "100644",
       "path": "test/command-browser.mjs",
-      "sha256": "a795b0cfe629b2c58fcbd62521731727d420894a4be84cab0f0a0cd27efd396b"
+      "sha256": "9981749fc5da642bb13d4b2f39a60ea1397e365db4ec2df2ca79250967b7b3c5"
     },
     {
       "mode": "100644",
@@ -1784,7 +1784,7 @@
     {
       "mode": "100644",
       "path": "test/durable-chat.integration.mjs",
-      "sha256": "7acb537a6585a0a8a041dc723da7c47ae2ec3b46790944996a1d4275250ef20d"
+      "sha256": "bfc1c069bb9d53679902ac387521681a33f3f2a9f7802d37b9daec27db938ef8"
     },
     {
       "mode": "100644",
@@ -1999,7 +1999,7 @@
     {
       "mode": "100644",
       "path": "test/inline-retry.browser.mjs",
-      "sha256": "74a94c63e38884908882a8172579c8f39b152f0a2d3745438fef51fbf1718024"
+      "sha256": "4096a2ee97879d207180fb776c8913408c2f7f429fa2ba6b405645da8840837e"
     },
     {
       "mode": "100644",
@@ -2889,5 +2889,5 @@
   ],
   "historyPolicy": "fresh public snapshot; no private ancestry or source author metadata",
   "schema": 1,
-  "sourceSHA": "579b7cf1c3668a8e8e9f59a88061b5e1467fbc66"
+  "sourceSHA": "12abcf54e504ac5c1cc3c5ddf3c137e1c68cbdcc"
 }
