@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { WebSocketServer } from 'ws';
-import { chromium } from 'playwright';
+import { chromium, firefox } from 'playwright';
 import { createDashboard } from '../server/server.mjs';
 // Chat sends use REST even with a healthy WebSocket. Stop still uses a
 // command frame, with same-opId POST fallback if its acknowledgement is lost.
@@ -9,6 +9,7 @@ const posts = [], frames = [], clients = new Set(), queued = []; let dropNextAck
 const sleeping = { id: 'sleeping', name: 'Second agent', connected: false };
 const agents = [{ id: 'peer', name: 'Remote PI', features: ['pi-host-v1', 'pi-live-v1', 'durable-chat-v1'], connected: true }, sleeping];
 let sleepingReads = 0;
+const history = [{ id: 'hello', role: 'assistant', text: 'History' }];
 const backend = createServer(async (req, res) => {
  const url = new URL(req.url, 'http://fixture');
  const json = value => { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(value)); };
@@ -24,7 +25,7 @@ const backend = createServer(async (req, res) => {
   if (url.searchParams.get('capability') === 'projects') return json({ projects: [] });
   if (input.action === 'list') return json({ streams: [{ id: 'chat', title: 'Live chat', projectId: null }], features: ['pi-host-v1', 'pi-live-v1'] });
   if (input.action === 'submission-status') return json({ status: 'unknown' });
-  return json({ id: 'chat', title: 'Live chat', busy: true, messages: [{ id: 'hello', role: 'assistant', text: 'History' }] });
+  return json({ id: 'chat', title: 'Live chat', busy: true, messages: history });
  }
  if (url.pathname === '/api/workspace/chat-outbox' && req.method === 'GET') return json({ messages: queued });
  if (req.method === 'POST') {
@@ -57,7 +58,7 @@ backend.on('upgrade', (req, socket, head) => wss.handleUpgrade(req, socket, head
 await new Promise(resolve => backend.listen(0, '127.0.0.1', resolve));
 const reserve = createServer(); await new Promise(resolve => reserve.listen(0, '127.0.0.1', resolve)); const port = reserve.address().port; await new Promise(resolve => reserve.close(resolve));
 const origin = `http://127.0.0.1:${port}`, dashboard = await createDashboard({ origin, upstream: `http://127.0.0.1:${backend.address().port}` });
-const browser = await chromium.launch({ headless: true });
+const browser = await (process.argv.includes('--firefox') ? firefox : chromium).launch({ headless: true });
 try {
  const page = await browser.newPage(); await page.goto(origin);
  await page.getByRole('button', { name: 'Live chat', exact: true }).click(); await page.getByText('History', { exact: true }).waitFor();
@@ -155,7 +156,9 @@ try {
  await queue.click(); assert.equal((await first).status(), 502);
  assert.equal(await draft.inputValue(), 'While offline');
  await queue.click();
- await offlinePage.getByRole('status').filter({ hasText: 'saved by WebUI; awaiting agent admission' }).waitFor();
+ const bubble = offlinePage.locator('article.user').filter({ hasText: 'While offline' });
+ await bubble.locator('[data-message-status="follow-up-queued"]').waitFor();
+ assert.equal(await offlinePage.locator('.workspace-chat-outbox-status:visible').count(), 0);
  const attempts = posts.filter(post => post.path === '/api/workspace/chat-outbox' && post.body.text === 'While offline');
  assert.equal(attempts.length, 2);
  assert.deepEqual(attempts[1].body, attempts[0].body, 'same ID and payload after uncertain HTTP acceptance');
@@ -163,6 +166,30 @@ try {
  assert.equal(frames.some(frame => frame.type === 'chat-send'), false);
  assert.equal(await draft.inputValue(), '');
  for (const client of clients) client.send(JSON.stringify({ type: 'chat-status', message: { ...queued[0], state: 'delivered', updatedAt: 2 } }));
- await offlinePage.getByRole('status').filter({ hasText: 'Message accepted by the agent' }).waitFor();
+ await bubble.getByRole('img', { name: 'Vom Agenten angenommen' }).waitFor();
+ assert.equal(await bubble.count(), 1);
+ assert.equal(await offlinePage.getByText('Message accepted by the agent.').count(), 0);
+ assert.equal(await offlinePage.locator('.workspace-chat-outbox-status:visible').count(), 0);
+ if (process.env.SHOT) await bubble.screenshot({ path: process.env.SHOT });
+ // The durable receipt stays on the submitted ID, even when another user
+ // message has identical text and newer output has already arrived.
+ const id = queued[0].id;
+ history.push({ id: 'old', role: 'user', text: 'While offline' },
+  { id, role: 'user', text: 'While offline' }, { id: 'after', role: 'assistant', text: 'Later output' });
+ agents[0].connected = true; rosterChanged();
+ for (const client of clients) client.send(JSON.stringify({ type: 'changed', revision: 'history' }));
+ const exact = offlinePage.locator('article.user[data-message-id="' + id + '"]');
+ await exact.locator('[data-message-status="accepted"]').waitFor({ timeout: 8000 });
+ assert.equal(await bubble.count(), 2, 'history replaces the provisional row');
+ assert.equal(await offlinePage.locator('article[data-message-id="old"] .message-status').count(), 0);
+ assert.equal(await exact.evaluate(row => !!(row.compareDocumentPosition(document.querySelector('article[data-message-id="after"]')) & Node.DOCUMENT_POSITION_FOLLOWING)), true);
+ history[2].deliveryStatus = 'completed';
+ for (const client of clients) client.send(JSON.stringify({ type: 'changed', revision: 'completed' }));
+ await exact.locator('[data-message-status="completed"]').waitFor({ timeout: 8000 });
+ for (const client of clients) client.send(JSON.stringify({ type: 'chat-status', message: { ...queued[0], state: 'delivered', updatedAt: 3 } }));
+ queued[0] = { ...queued[0], state: 'delivered', updatedAt: 3 };
+ await offlinePage.reload();
+ await exact.locator('[data-message-status="completed"]').waitFor({ timeout: 8000 });
+ assert.equal(await offlinePage.getByText('Message accepted by the agent.').count(), 0);
  console.log('Browser: REST chat, offline roster, distinct backend/agent receipts, same-ID retry, and WebSocket stop fallback.');
 } finally { await browser.close(); await dashboard.stop(); for (const c of wss.clients) c.terminate(); wss.close(); backend.closeAllConnections(); await new Promise(resolve => backend.close(resolve)); }

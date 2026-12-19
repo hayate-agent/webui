@@ -9,7 +9,7 @@ export const receiptOrder = receipt => Math.max(Number.isFinite(receipt?.sentAt)
 
 /** The receipts as list entries (never persisted, never sent anywhere): they carry `pendingReceipt` so the row renderer draws them. */
 export const pendingMessages = receipts => (Array.isArray(receipts) ? receipts : []).map(receipt => ({
-  id: `pending:${receipt.id}`, role: 'user', text: receipt.text ?? '', order: receiptOrder(receipt), pendingReceipt: { id: receipt.id, status: pendingMessageStatus(receipt), previews: receipt.previews ?? [], retryable: !!receipt.retryable && (receipt.unconfirmed || receipt.refused), retrying: !!receipt.retrying },
+  id: `pending:${receipt.id}`, role: 'user', text: receipt.text ?? '', order: receiptOrder(receipt), pendingReceipt: { id: receipt.id, status: pendingMessageStatus(receipt), ...(receipt.outbox ? { outbox: true } : {}), previews: receipt.previews ?? [], retryable: !!receipt.retryable && (receipt.unconfirmed || receipt.refused), retrying: !!receipt.retrying },
 }));
 
 /** The newest time among the messages the chat has now (what a receipt sent now must not precede). */

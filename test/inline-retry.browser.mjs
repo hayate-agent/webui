@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { createDashboard } from '../server/server.mjs';
 
 const posts = [], lookups = [];
-let uploads = 0;
+let uploads = 0, releaseFirst;
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGNgAAIAAAUAAen63NgAAAAASUVORK5CYII=', 'base64');
 let condition = 'refused';
 const stream = { id: 's', title: 'Retry fixture', projectId: null };
@@ -21,11 +21,12 @@ const backend = createServer(async (req, res) => {
   const { capability, input } = JSON.parse(raw);
   if (capability === 'projects') return out({ projects: [] });
   if (capability === 'activity') return out({ streams: [] });
-  if (capability === 'streams') return out({ streams: [stream], features: ['turn-control-v1', 'idle-submission-v1'] });
-  if (input.action === 'read') return out({ ...stream, messages: [] });
+  if (capability === 'streams') return out({ streams: [stream, { ...stream, id: 'b', title: 'Second chat' }], features: ['turn-control-v1', 'idle-submission-v1'] });
+  if (input.action === 'read') return out({ ...stream, id: input.streamId, messages: [] });
   if (input.action === 'media-chunk') { uploads++; return out({ id: 'image-token', sha256: 'hash', size: png.length }); }
   if (input.action === 'submission-status') { lookups.push(input.id); return out({ status: condition === 'accepted' ? 'accepted' : condition === 'waiting' ? 'queued' : condition === 'idle-rejected' ? 'rejected' : 'unknown' }); }
   if (input.action === 'send') {
+    if (input.text === 'Delayed A') await new Promise(resolve => { releaseFirst = resolve; });
     posts.push(input);
     if (condition === 'refused') return out({ error: 'Input was not delivered. Wait for the external order to settle, or stop it, before sending an operator follow-up.', reason: 'mcp-active-order' }, 409);
     if (condition === 'unknown') return out({ error: 'Gateway disconnected' }, 502);
@@ -113,6 +114,21 @@ try {
   await send('Lost idle acknowledgement');
   await page.locator('.workspace-error:visible').getByText('Delivery is still unconfirmed. The message was not resent.', { exact: true }).waitFor();
   assert.equal(posts.length, sentBeforeReload, 'lost idle acknowledgement after a reload cannot replay into a restarted gateway');
+  // Return to A before its ACK. Sending in B does not edit A.
+  condition = 'retry';
+  await page.reload();
+  await page.getByLabel('PI delivery mode').click();
+  await page.getByRole('option', { name: 'Steer current work' }).click();
+  const delayed = page.waitForRequest(req => req.postData()?.includes('Delayed A'));
+  await send('Delayed A'); await delayed;
+  await page.getByRole('button', { name: 'Second chat', exact: true }).first().click();
+  await send('Immediate B');
+  await page.waitForFunction(() => document.querySelector('.bui-composer textarea').value === '');
+  await page.getByRole('button', { name: 'Retry fixture', exact: true }).first().click();
+  assert.equal(await draft.inputValue(), 'Delayed A');
+  releaseFirst();
+  await page.waitForFunction(() => document.querySelector('.bui-composer textarea').value === '', null, { timeout: 5000 });
+  assert.deepEqual(posts.slice(-2).map(p => p.streamId), ['b', 's']);
   console.log('inline retry: keyboard, same request, unknown held, accepted reconciled, idle queue survives reload');
 } finally { await browser.close(); backend.closeAllConnections(); await dashboard.close?.(); backend.close(); }
 // The dashboard's reconnect timer remains live after fixture shutdown.

@@ -37,6 +37,36 @@ test('a status update from the agent wins over a delayed backend admission respo
  assert.deepEqual(change, [['a', 'existing']]);
 });
 
+test('outbox badges stay with their exact submission across late replies and transcript handoff', async () => {
+ const outbox = createChatOutboxClient({ request: async () => ({ message: row }) });
+ outbox.receive({ ...row, state: 'delivered', updatedAt: 2 });
+ await outbox.submit(sent, { sentAt: 10, floor: 9, liveAtSend: 4 });
+ const pending = messages => outbox.pending('a', 'existing', messages);
+ const other = { role: 'user', text: sent.text, id: 'other' };
+ assert.equal(pending([other])[0].deliveryStatus, 'accepted');
+ assert.equal(pending([other])[0].liveAtSend, 4);
+ assert.deepEqual(outbox.pending('a', 'different', []), []);
+ assert.deepEqual(outbox.pending('different', 'existing', []), []);
+ const exact = { ...other, id: sent.id };
+ const assistant = { ...exact, role: 'assistant' };
+ assert.equal(pending([assistant]).length, 1);
+ assert.deepEqual(pending([exact]), []);
+ assert.deepEqual(pending([]), [], 'paging does not resurrect a settled preview');
+ const decorated = outbox.decorate('a', 'existing', [other, assistant, exact, { ...exact, deliveryStatus: 'completed' }]);
+ assert.deepEqual(decorated.map(m => m.deliveryStatus), [undefined, undefined, 'accepted', 'completed']);
+ assert.equal(exact.deliveryStatus, undefined, 'the display overlay does not change the authoritative history');
+});
+
+test('follow-up transitions never turn a failed or uncertain send into acceptance', async () => {
+ const outbox = createChatOutboxClient({ request: async () => ({ message: row }) });
+ await outbox.submit(sent, { sentAt: 10 });
+ const status = () => outbox.pending('a', 'existing', [])[0].deliveryStatus;
+ assert.equal(status(), 'follow-up-queued');
+ outbox.receive({ ...row, state: 'sending', updatedAt: 2 }); assert.equal(status(), 'sending');
+ outbox.receive({ ...row, state: 'failed', updatedAt: 3, outcome: 'unknown' }); assert.equal(status(), 'unknown');
+ outbox.receive({ ...row, state: 'failed', updatedAt: 4, outcome: 'not-delivered' }); assert.equal(status(), 'rejected');
+});
+
 test('uncertain acceptance is not replayed automatically; resync is a scoped read', async () => {
  const calls = [];
  const outbox = createChatOutboxClient({ async request(...args) {
