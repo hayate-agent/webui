@@ -6,7 +6,7 @@ import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
-export const CI_EXTRAS = ['node test/background-job-controls.browser.mjs', 'node test/inline-retry.browser.mjs'];
+export const CI_EXTRAS = ['node test/background-job-controls.browser.mjs', 'node test/inline-retry.browser.mjs', 'node test/voice.browser.mjs'];
 
 export function browserCommands(pkg, extras = CI_EXTRAS) {
   const script = pkg?.scripts?.['test:browser'];

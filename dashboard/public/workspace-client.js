@@ -61,6 +61,7 @@ import { openAppearance } from './appearance.js';
 import { SORT_MODES, sortOf, customOrderOf, sortChats, dormantHours, hasOwnDormant, splitDormant, nextDormantAt, reorder, parseHours, chatKey, DEFAULT_DORMANT_HOURS } from './chat-order.js';
 import { createAgentManagement } from './agent-management.js';
 import { installSpeechInput } from './speech-input.js';
+import { installVoiceConversation } from './voice-conversation.js';
 import { sendsOnEnter, labelEnterKey } from './enter-to-send.js';
 import { mountSlashCompletion } from './slash-completion.js';
 import { installTouchGestures } from './touch-gestures.js';
@@ -374,7 +375,7 @@ export async function mountWorkspace({ request, notice, markdown, updates, reque
   errorBox.addEventListener('pointerenter', () => transient.hold()); errorBox.addEventListener('pointerleave', () => transient.release());
   errorBox.addEventListener('focusin', () => transient.hold()); errorBox.addEventListener('focusout', () => transient.release());
   const body = node('section', undefined, 'workspace-content');
-  const { host: composerHost, composer, input, send, piMode, piStop, attach, files, attachments, replyBar, replyLabel, replyText, replyCancel, speech, speechStatus, slashList } = createComposer();
+  const { host: composerHost, composer, input, send, piMode, piStop, attach, files, attachments, replyBar, replyLabel, replyText, replyCancel, speech, speechStatus, voice, voicePanel, voiceIdentity, voiceStatus, voiceFinish, slashList } = createComposer();
   const slashCompletion = mountSlashCompletion({ input, list: slashList, load: ({ agentId, ...target }) => agentId
     ? peerRequest(agentId, 'streams', { action: 'slash-commands', ...target })
     : request(`/api/workspace/slash-commands?${new URLSearchParams(target)}`) });
@@ -567,11 +568,26 @@ export async function mountWorkspace({ request, notice, markdown, updates, reque
   const storeDraft = () => { if (activeDraftKey) drafts.set(activeDraftKey, { text: input.value, mode: piMode.value, ...(reply ? { reply } : {}) }); };
   const syncDraft = () => {
     const key = draftKey(); if (key === activeDraftKey) { renderAttachments(); return; }
-    speechInput.cancel(); storeDraft(); activeDraftKey = key;
+    voiceConversation.stop(); speechInput.cancel(); storeDraft(); activeDraftKey = key; voiceConversation.refresh();
     const draft = drafts.get(key); input.value = draft?.text ?? ''; piMode.value = draft?.mode ?? 'steer'; reply = draft?.reply; renderReply(); input.disabled = false; renderAttachments();
   };
+  let voiceConversation;
   const speechInput = installSpeechInput({ composer, input, send, button: speech, status: speechStatus,
-    key: () => activeDraftKey, notice: message => notice(message), canStart: () => !sending() });
+    key: () => activeDraftKey, notice: message => notice(message), canStart: () => !sending() && !voiceConversation?.active });
+  voiceConversation = installVoiceConversation({ composer, button: voice, panel: voicePanel, identity: voiceIdentity, status: voiceStatus, finish: voiceFinish,
+    selection: () => {
+      const s = remoteSelection;
+      if (!s || s.warm || s.detached || s.conversation?.voiceAvailable !== true || s.conversation.readOnly || s.conversation.stale || s.conversation.busyUnknown) return;
+      const agent = agentRoster.find(agent => agent.id === s.agentId);
+      if (!(agentSnapshots.get(s.agentId)?.features ?? agent?.features)?.includes('voice-turn-v1')) return;
+      return { key: s, agentId: s.agentId, streamId: s.streamId, label: [agent?.name, s.conversation.title].filter(Boolean).join(' · ') || 'Sprachgespräch im aktuellen Chat' };
+    },
+    canStart: () => !sending() && !input.disabled && !speechInput.busy && !remoteSelection?.conversation?.busy && !remoteSelection?.conversation?.dialogs?.length,
+    notice, onStop: () => speechInput.repaint(), onStart: () => speechInput.repaint(),
+  });
+  const voiceControls = new MutationObserver(() => voiceConversation.refresh());
+  voiceControls.observe(composer, { attributes: true, attributeFilter: ['data-speech-busy', 'hidden'] });
+  voiceControls.observe(input, { attributes: true, attributeFilter: ['disabled'] });
   // Only edits and sends in THIS draft supersede its in-flight receipt.
   const draftVersions = new Map();
   function versionOf(key) {
@@ -2069,6 +2085,7 @@ export async function mountWorkspace({ request, notice, markdown, updates, reque
     if (!cached) chatCache.set(cacheKey, conversation);
     if (!cached) startStreaming(selection, conversation);
     selection.conversation = conversation;
+    voiceConversation.refresh();
     if (!cached && conversation.lifecycle) {
       const previous = agentSnapshots.get(selection.agentId);
       if (previous) agentSnapshots.set(selection.agentId, { ...previous, lifecycle: conversation.lifecycle });

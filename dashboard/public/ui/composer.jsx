@@ -12,6 +12,10 @@ export function createComposer() {
   flushSync(() => createRoot(host).render(<>
     <form className="workspace-composer ui-composer bui-composer" ref={element => { refs.composer = element; }}>
       <div className="bui-composer-caption"><span>Nachricht verfassen</span><span>PI · Hayate</span><span className="speech-recording-status" hidden ref={element => { refs.speechStatus = element; }} aria-live="off" /></div>
+      <section className="voice-conversation" aria-label="Sprachgespräch" hidden ref={element => { refs.voicePanel = element; }}>
+        <div><strong ref={element => { refs.voiceIdentity = element; }} /><div role="status" ref={element => { refs.voiceStatus = element; }} /></div>
+        <Button type="button" variant="outline" ref={element => { refs.voiceFinish = element; }}>Beenden</Button>
+      </section>
       <div className="ui-reply-bar" hidden ref={element => { refs.replyBar = element; }}>
         <div className="ui-reply-bar-body"><span className="ui-reply-bar-label" ref={element => { refs.replyLabel = element; }} /><span className="ui-reply-bar-text" ref={element => { refs.replyText = element; }} /></div>
         <Button variant="ghost" size="icon" type="button" ref={element => { refs.replyCancel = element; }} aria-label="Cancel reply" title="Reply verwerfen"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg></Button>
@@ -32,6 +36,7 @@ export function createComposer() {
         <div className="ui-composer-actions">
         <Button variant="outline" size="icon" type="button" ref={element => { refs.piStop = element; }} aria-label="Stop PI" title="PI stoppen"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2" /></svg></Button>
         <Button variant="outline" size="icon" type="button" hidden ref={element => { refs.speech = element; }} aria-label="Record speech" title="Sprache aufnehmen"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M8 22h8"/></svg></Button>
+        <Button variant="outline" size="icon" type="button" hidden ref={element => { refs.voice = element; }} aria-label="Sprachgespräch" title="Sprachgespräch"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M3 10v4m4-8v12m5-16v20m5-16v12m4-8v4" /></svg></Button>
         <Button type="submit" ref={element => { refs.send = element; }} aria-label="Send ↑" title="Senden (Enter)"><span className="ui-send-label">Senden</span><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7" /></svg></Button>
         </div>
       </div>

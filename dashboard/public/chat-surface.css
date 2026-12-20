@@ -71,6 +71,12 @@ body [data-speech-state=recording] button[aria-pressed=true]{background:var(--da
 body [data-speech-state=transcribing]{border-color:var(--accent)!important}
 @keyframes speech-recording-pulse{50%{opacity:.3}}
 @media(prefers-reduced-motion:reduce){[data-speech-state=recording] .speech-recording-status::before{animation:none}}
+.voice-conversation:not([hidden]){display:flex;align-items:center;justify-content:space-between;gap:.75rem;padding:.5rem .75rem;margin:.5rem 0;border:1px solid var(--accent);border-radius:.5rem;line-height:1.35}
+.voice-conversation>div{min-width:0;overflow-wrap:anywhere}
+.voice-conversation [role=status]{font-size:.875rem}
+.voice-conversation button{flex:none;min-height:44px}
+.ui-composer-actions button[aria-label="Sprachgespräch"][aria-pressed=true]{border-color:var(--accent);color:var(--accent)}
+@media (pointer:coarse){.ui-composer-actions button[aria-label="Sprachgespräch"]{min-width:44px;min-height:44px}}
 @media(max-width:760px){
   body .bui-composer .ui-composer-toolbar{flex-wrap:nowrap}
   body .bui-composer .ui-delivery-label{flex:1 1 0;overflow:hidden}

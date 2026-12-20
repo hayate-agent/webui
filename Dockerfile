@@ -24,10 +24,14 @@ CMD ["node", "server/frontend-main.mjs"]
 
 FROM runtime AS gateway
 ENV HAYATE_WEBUI_MODE=api-only
+# Voice sockets are imported at startup, even when voice is disabled.
+COPY --from=build --chown=node:node /build/node_modules/ws ./node_modules/ws
 COPY --chown=node:node server ./server
 # Backend data directory (Work Items SQLite, instance ID); compose.yaml mounts a volume here.
 RUN mkdir -p /home/node/.local/state/hayate-webui && chown -R node:node /home/node/.local
 USER node
+# Check the actual runtime dependency graph before publishing gateway or combined.
+RUN node --input-type=module -e "await import('./server/server.mjs')"
 CMD ["node", "server/main.mjs"]
 
 # Keep the existing default image and invocation compatible.

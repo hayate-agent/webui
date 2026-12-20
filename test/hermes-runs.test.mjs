@@ -30,6 +30,38 @@ class API {
  async stop(){}
 }
 async function setup(t){const directory=await mkdtemp(path.join(os.tmpdir(),'native-runs-'));const api=new API();const config={api,directory,nativeUrl:'http://127.0.0.1:8642/p/test'};let service=await createRunsService(config);t.after(async()=>{await service.stop();await rm(directory,{recursive:true,force:true});});return {api,config,get service(){return service},async restart(){await service.stop();service=await createRunsService(config);}};}
+test('voice speaks only an unambiguous exact completed run output with a visible row', async t => {
+ const s = await setup(t), call = (cap, input) => s.service.dispatch(cap, input, randomUUID());
+ const { id } = await call('streams', { action: 'create', idempotencyKey: randomUUID() });
+ const finalText = 'Das ist die richtige Antwort.';
+ s.api.messages = [{ id: 1, role: 'assistant', content: 'Alte Antwort' }];
+ s.api.eventsFixture = [{ seq: 0, run_id: native.run_id, event: 'run.completed', output: finalText, completed: true, partial: false, interrupted: false }];
+ const input = { action: 'send', streamId: id, id: randomUUID(), text: 'Welche Antwort?', responseStyle: 'voice-brief' };
+ assert.equal((await call('messages', { action: 'read', streamId: id })).voiceAvailable, true);
+ await assert.rejects(call('messages', { ...input, text: '/reload' }));
+ assert.equal((await call('messages', input)).admissionId, native.run_id);
+ await assert.rejects(call('messages', { ...input, id: randomUUID() }));
+ await assert.rejects(call('messages', { ...input, responseStyle: undefined }));
+ const run = s.api.calls.find(c => c.route === '/v1/runs');
+ assert.equal(run.body.input, input.text);
+ assert.match(run.body.instructions, /35 words/);
+ const status = (patch = {}) => call('messages', { action: 'submission-status', streamId: id, id: input.id, runId: native.run_id, voice: true, ...patch });
+ assert.deepEqual(await status(), { status: 'pending' });
+ s.api.state = 'completed';
+ const user = { id: 2, role: 'user', content: input.text };
+ const assistant = { id: 3, role: 'assistant', content: finalText };
+ s.api.outcome = { user_row_id: 2 };
+ s.api.messages.push(user, assistant);
+ assert.deepEqual(await status(), { status: 'completed', messageId: '3', text: finalText });
+ assert.deepEqual(await status({ id: randomUUID() }), { status: 'unavailable' });
+ assert.deepEqual(await status({ runId: `run_${'f'.repeat(32)}` }), { status: 'unavailable' });
+ s.api.messages.push({ id: 4, role: 'user', content: 'Competing turn' });
+ assert.deepEqual(await status(), { status: 'unavailable' });
+ s.api.messages.pop();
+ s.api.messages.push({ ...assistant, id: 5 });
+ assert.deepEqual(await status(), { status: 'unavailable' });
+ assert.equal(s.api.calls.filter(c => c.route === '/v1/runs').length, 1);
+});
 test('native-runs reactions persist, remove, wake once, and fence uncertain admission', async t => {
  const s=await setup(t);const call=(cap,input,key=randomUUID())=>s.service.dispatch(cap,input,key);
  const {id}=await call('streams',{action:'create',idempotencyKey:randomUUID()});

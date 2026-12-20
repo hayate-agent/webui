@@ -32,7 +32,8 @@ export function installSpeechInput({ composer, input, send, button, status, key,
       announcement.textContent = state === 'recording' ? 'Aufnahme läuft' : message || 'Spracheingabe bereit';
       lastState = state;
     }
-    composer.dataset.speechBusy = String(state !== 'idle');
+    const busy = String(state !== 'idle');
+    if (composer.dataset.speechBusy !== busy) composer.dataset.speechBusy = busy;
   };
   const reset = () => { clearInterval(timer); timer = undefined; tracksOff(); recorder = undefined; state = 'idle'; paint(''); };
   const abort = () => {
@@ -138,7 +139,7 @@ export function installSpeechInput({ composer, input, send, button, status, key,
   });
   layoutObserver.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden'] });
   void refresh();
-  return { cancel: abort, refresh, get busy() { return state !== 'idle'; }, destroy() {
+  return { cancel: abort, refresh, repaint: () => paint(status.textContent), get busy() { return state !== 'idle'; }, destroy() {
     refreshId++; window.removeEventListener('storage', storage);
     abort(); announcement.remove(); observer.disconnect(); layoutObserver.disconnect(); document.removeEventListener('visibilitychange', hidden); document.removeEventListener('speech-settings-changed', changed);
     window.removeEventListener('pagehide', abort); composer.removeEventListener('submit', blockSend, true); composer.removeEventListener('keydown', escape); input.removeEventListener('keydown', blockEnter, true);
