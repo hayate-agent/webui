@@ -8,6 +8,7 @@ export function createRunEventProjection({ projection, sessionId, runId, title =
  projection.snapshot(sessionId, { session_id: sessionId, running: false, replay_epoch: runId, last_sequence: 0, info: { title, model } });
  projection.get(sessionId).children.clear();
  projection.get(sessionId).observationOnly = true;
+ projection.get(sessionId).voiceFinal = undefined;
  const publish = (event, type, payload) => projection.event({ session_id: sessionId, replay_epoch: runId, seq: event.seq + 1, type, payload });
  return {
   ingest(event) {
@@ -57,6 +58,8 @@ export function createRunEventProjection({ projection, sessionId, runId, title =
      // Keep the native final answer for the isolated replay view, without
      // conflating it with a persisted transcript or declaring the plan done.
      value.finalOutput = typeof event.output === 'string' ? event.output.slice(0, 12000) : '';
+     value.voiceFinal = event.event === 'run.completed' && event.completed === true && event.partial === false && event.interrupted === false
+       && typeof event.output === 'string' && event.output.trim() && event.output.length <= 12000 ? event.output.trim() : undefined;
      return result;
     }
     default:

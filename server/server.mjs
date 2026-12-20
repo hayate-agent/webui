@@ -5,6 +5,8 @@ import { createSpeechService, speechFromEnvironment, SPEECH_PREFIX, boundedReque
 import { createWorkItemsHttp, PREFIX as WORK_ITEMS_PREFIX, MACHINE_ROUTES as WORK_ITEMS_MACHINE } from './work-items/http.mjs';
 import { canonical, loopback, requireListenerTLS } from './listener.mjs';
 import { accepted, assetRoot, createWebAssets, isSandboxFetch, responseDefaults } from './web-assets.mjs';
+import { VOICE_PATH, voiceFromEnvironment } from './voice-audio.mjs';
+import { VOICE_PROTOCOL, createVoiceSockets } from './voice-session.mjs';
 
 // Identity checks the exact configured app redirect. The gateway additionally
 // requires a marked callback from that fixed upstream and a safe URI form.
@@ -19,7 +21,7 @@ function isNativeReturn(location) {
 
 /** Standalone presentation process. All projects, work and credentials remain on
  * the configured agent API. No Core imports, secret vault or agent runtime. */
-export async function createDashboard({ origin, upstream, desktop, piUpstream, host = '127.0.0.1', port, tls, upstreamServername, upstreamOrigin, ca, assets = assetRoot, mode = 'combined', speech = speechFromEnvironment(), workItems }) {
+export async function createDashboard({ origin, upstream, desktop, piUpstream, host = '127.0.0.1', port, tls, upstreamServername, upstreamOrigin, ca, assets = assetRoot, mode = 'combined', speech = speechFromEnvironment(), voice = voiceFromEnvironment(), workItems }) {
   if (!['combined', 'api-only'].includes(mode)) throw Error('HAYATE_WEBUI_MODE must be combined or api-only');
   const publicURL = canonical(origin), backend = canonical(upstream);
   if (desktop && (host !== '127.0.0.1' || backend.hostname !== host || publicURL.hostname !== host || piUpstream || !desktop.front || !desktop.back)) throw Error('Private desktop requires loopback');
@@ -69,6 +71,23 @@ export async function createDashboard({ origin, upstream, desktop, piUpstream, h
       return JSON.parse(response.bytes.toString()).headerTitle;
     } catch { return undefined; }
   };
+  const voiceSockets = voice && createVoiceSockets({ worker: voice, authorize: authorizeSpeech,
+    async peer(req, agentId, input, signal) {
+      const target = new URL(`/api/workspace/agents/${encodeURIComponent(agentId)}`, backend);
+      // Do not consume the durable command journal for status observation.
+      const read = input.action !== 'send';
+      const url = new URL(target.pathname + (read ? '/read' : '/request'), backend);
+      const payload = { capability: 'messages', input };
+      if (read) url.search = new URLSearchParams({ capability: payload.capability, input: JSON.stringify(input) });
+      const result = await boundedRequest(url, { signal, ca, servername: upstreamServername ?? apiOrigin.hostname,
+        timeout: read ? 6000 : 22000, max: 256000, method: read ? 'GET' : 'POST',
+        headers: { ...workItemsHeaders(req), origin: apiOrigin.origin, 'x-hayate-webui': '1', 'content-type': 'application/json' },
+        ...(read ? {} : { body: JSON.stringify(payload) }),
+      });
+      if (result.status !== 200) throw Error('Voice target unavailable');
+      return JSON.parse(result.bytes.toString());
+    },
+  });
   const web = mode === 'combined' ? createWebAssets({ assets, appName }) : undefined;
   const sockets = new Set(), requests = new Set(); let closing = false;
   const handle = async (req, res) => {
@@ -115,6 +134,15 @@ export async function createDashboard({ origin, upstream, desktop, piUpstream, h
         && !req.headers.origin && !req.headers.cookie && !req.headers['sec-fetch-site']
         && /^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] ?? '');
       if (!['GET', 'HEAD'].includes(req.method) && !machine && !device && !nativeToken && (req.headers.origin !== publicURL.origin || req.headers['x-hayate-webui'] !== '1')) return refuse(403);
+      if (url.pathname === VOICE_PATH) {
+        if (req.method !== 'GET') return refuse(405);
+        try { await authorizeSpeech(req); } catch { return refuse(401); }
+        if (!voiceSockets) {
+          res.writeHead(200, { 'cache-control': 'no-store', 'content-type': 'application/json' });
+          res.end('{"available":false}'); return;
+        }
+        res.writeHead(204, { 'cache-control': 'no-store' }); res.end(); return;
+      }
       if (url.pathname === SPEECH_PREFIX || url.pathname.startsWith(SPEECH_PREFIX + '/')) {
         await speechService.handle(req, res, url, () => authorizeSpeech(req)); return;
       }
@@ -186,6 +214,11 @@ export async function createDashboard({ origin, upstream, desktop, piUpstream, h
   let upgrades = 0;
   server.on('upgrade', (req, socket, head) => {
     if (desktop && req.headers['x-hayate-desktop'] !== desktop.front) return socket.destroy();
+    if (req.url === VOICE_PATH) {
+      if (closing || !voiceSockets || req.method !== 'GET' || req.headers.host !== publicURL.host || req.headers.origin !== publicURL.origin
+        || req.headers['sec-websocket-protocol'] !== VOICE_PROTOCOL || (req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'same-origin')) return socket.destroy();
+      voiceSockets.upgrade(req, socket, head); return;
+    }
     const device = req.url === '/api/browser/v1/socket';
     if (req.url === '/api/workspace/live' || device) {
       const protocol = device ? 'hayate.browser.v1' : 'hayate.workspace.v1';
@@ -257,5 +290,5 @@ export async function createDashboard({ origin, upstream, desktop, piUpstream, h
   });
   server.on('connection', socket => { sockets.add(socket); socket.once('close', () => sockets.delete(socket)); });
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(port ?? Number(publicURL.port || (tls ? 443 : 80)), host, resolve); });
-  return { server, reloadTLS(value) { if (closing || !server.setSecureContext) throw Error('TLS listener unavailable'); server.setSecureContext({ ...value, minVersion: 'TLSv1.2' }); }, async stop() { closing = true; speechService.stop(); const closed = new Promise(resolve => server.close(resolve)); for (const request of requests) request.destroy(); for (const socket of sockets) socket.destroy(); await closed; } };
+  return { server, reloadTLS(value) { if (closing || !server.setSecureContext) throw Error('TLS listener unavailable'); server.setSecureContext({ ...value, minVersion: 'TLSv1.2' }); }, async stop() { closing = true; speechService.stop(); voiceSockets?.stop(); const closed = new Promise(resolve => server.close(resolve)); for (const request of requests) request.destroy(); for (const socket of sockets) socket.destroy(); await closed; } };
 }

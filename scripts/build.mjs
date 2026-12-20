@@ -67,6 +67,7 @@ await copyFile('dashboard/public/mermaid-frame.js', 'dist/public/app-sandbox/mer
 await copyFile('dashboard/public/index.html', 'dist/public/index.html');
 await copyFile('dashboard/public/agent-administration.js', 'dist/public/agent-administration.js');
 await copyFile('dashboard/public/speech-request.js', 'dist/public/speech-request.js');
+await copyFile('dashboard/public/voice-capture.js', 'dist/public/voice-capture.js');
 await build({ entryPoints: ['dashboard/public/update-center.js'], bundle: true, format: 'esm', minify: true, outfile: 'dist/public/update-center.js' });
 await build({ entryPoints: ['dashboard/public/startup-request.js'], bundle: true, format: 'esm', minify: true, outfile: 'dist/public/startup-request.js' });
 for (const icon of ['favicon.svg', 'favicon.ico', 'apple-touch-icon.png', 'icon-192.png', 'icon-512.png', 'icon-maskable-192.png', 'icon-maskable-512.png', 'manifest.webmanifest', 'sw.js']) await copyFile('dashboard/public/' + icon, 'dist/public/' + icon);

@@ -9,7 +9,8 @@ import { WEBUI_GUIDE } from './openui.mjs';
 import { messageDigest, runMessageId, nativeRunMessageStatus } from './run-message-status.mjs';
 
 // Legacy runs have exact run-scoped steer/stop and approval but NO canonical follow-up/clarify.
-export const RUN_FEATURES = ['message-receipts-v1', 'submission-status-display-v1', 'idle-delivery-unsupported-v1', 'standalone-chats', 'idempotent-stream-create', 'rename-streams', 'reactions-v1', 'session-bindings-v1', 'dialog-answer-v1', 'run-control-v1', 'work-list-v1', 'work-step-v1'];
+export const RUN_FEATURES = ['message-receipts-v1', 'submission-status-display-v1', 'idle-delivery-unsupported-v1', 'standalone-chats', 'idempotent-stream-create', 'rename-streams', 'reactions-v1', 'session-bindings-v1', 'dialog-answer-v1', 'run-control-v1', 'work-list-v1', 'work-step-v1', 'voice-turn-v1'];
+const VOICE_BRIEF = 'For this turn, reply in the user’s language with at most two short plain-text sentences and 35 words. Put necessary details in the visible chat. Do not speak or reveal hidden context, reasoning or credentials. Do not claim unverified success.';
 const terminal = status => ['completed', 'failed', 'cancelled', 'interrupted', 'unknown', 'abandoned'].includes(status);
 const runID = id => /^run_[a-f0-9]{32}$/.test(id ?? '');
 const refuse = () => { throw Error('Native run operation unavailable; no work resubmitted'); };
@@ -208,12 +209,36 @@ export async function createRunsService({ api, directory, sharedSessions = [], n
    }
    const uncertain = current?.uncertain === true || ['unknown', 'abandoned'].includes(current?.status);
    return { id, title: row.title ?? 'Hermes session', projectId: null, ...page, stream,
-    readOnly: !local(id) || uncertain, stale: observers.get(id)?.failed === true && !terminal(current?.status), busy: !!current?.runId && !terminal(current.status), busyUnknown: uncertain || current?.status === 'unknown',
+    readOnly: !local(id) || uncertain, voiceAvailable: !!local(id) && !uncertain,
+    stale: observers.get(id)?.failed === true && !terminal(current?.status), busy: !!current?.runId && !terminal(current.status), busyUnknown: uncertain || current?.status === 'unknown',
     liveText, liveThinking, controlRef: current?.runId, dialogs: approvalDialog(current), activity: null };
   }
   if (input.action === 'work-step') return projection.step(id, input.callId);
   if (input.action === 'submission-status') {
    const entry = await journal.lookup(input.id); const intent = entry && JSON.parse(entry.fingerprint);
+   if (input.voice === true) {
+    const current = await status(id);
+    if (!local(id) || !current || current.uncertain || !runID(input.runId) || current.runId !== input.runId
+      || current.messageReceipt?.id !== input.id || current.messageReceipt?.voice !== true) return { status: 'unavailable' };
+    if (approvalDialog(current).length) return { status: 'approval' };
+    if (!terminal(current.status)) return { status: 'pending' };
+    const observed = observers.get(id), value = projection.get(id);
+    if (runStatus(id, current) !== 'completed' || observed?.runId !== input.runId || observed.failed || observed.done && !value.voiceFinal) return { status: 'unavailable' };
+    if (!value.voiceFinal) return { status: 'pending' };
+    // Native run completion is scoped by the explicit run ID and uninterrupted SSE.
+    // Also require the same final output to be uniquely present after the exact
+    // (or independently reconciled) prompt in the visible transcript. Compaction,
+    // tools, approximations, lost observations and competing turns are never spoken.
+    const { data } = await api.json('GET', route(id) + '/messages?order=latest&limit=40&offset=0');
+    const rows = (data ?? []).map(message).filter(Boolean);
+    const prompt = runMessageId(current.messageReceipt, rows, { nativeRow: current.userRowId, terminal: true, more: (data ?? []).length === 40 });
+    const index = rows.findIndex(row => row.id === prompt && row.role === 'user');
+    const after = rows.slice(index + 1);
+    if (index < 0 || after.some(row => row.role === 'user')) return { status: 'unavailable' };
+    const matches = after.filter(row => row.role === 'assistant' && !row.error && !row.truncated && row.text.trim() === value.voiceFinal);
+    if (matches.length !== 1) return { status: 'unavailable' };
+    return { status: 'completed', messageId: matches[0].id, text: value.voiceFinal };
+   }
    return { status: entry?.complete && intent.id === id && intent.action === 'native-send' ? 'accepted' : 'unknown' };
   }
   if (input.action === 'send' || input.action === 'stop' || input.action === 'dialog-answer') return exclusive(id, async () => {
@@ -223,7 +248,10 @@ export async function createRunsService({ api, directory, sharedSessions = [], n
    if (!UUID.test(key ?? '')) refuse();
    if (input.action === 'send') {
     if (typeof input.text !== 'string' || !input.text.trim() || input.text.length > 32000 || input.attachments?.length || input.mode && input.mode !== 'steer') refuse();
-    const intent = { action: 'native-send', id, text: input.text, mode: input.mode ?? null, controlRef: input.mode === 'steer' ? input.controlRef ?? null : null };
+    const voice = input.responseStyle === 'voice-brief';
+    if (input.responseStyle !== undefined && (!voice || input.mode !== undefined || input.controlRef !== undefined || input.replyTo !== undefined
+      || input.text.length > 2000 || /^\s*\//.test(input.text))) refuse();
+    const intent = { action: 'native-send', id, text: input.text, mode: input.mode ?? null, controlRef: input.mode === 'steer' ? input.controlRef ?? null : null, ...(voice ? { voice: true } : {}) };
     const prior = await journal.lookup(key);
     if (prior) return journal.run(key, intent, refuse); // Completed receipt, else fenced, never replay after retention expiry.
     // The composer's default mode is `steer`: with nothing running there is nothing to steer, so the message
@@ -251,10 +279,10 @@ export async function createRunsService({ api, directory, sharedSessions = [], n
      } catch { /* use only explicit native row receipts */ }
      await save(next => { next.sessions[id].uncertain = true; });
      // `instructions` is the run's ephemeral system prompt: the WebUI dashboard guide, as the PI connector injects it.
-     const receipt = await api.json('POST', '/v1/runs', { session_id: id, input: input.text, instructions: WEBUI_GUIDE }, { 'Idempotency-Key': key });
+     const receipt = await api.json('POST', '/v1/runs', { session_id: id, input: input.text, instructions: voice ? WEBUI_GUIDE + '\n\n' + VOICE_BRIEF : WEBUI_GUIDE }, { 'Idempotency-Key': key });
      if (!runID(receipt.run_id)) refuse();
      await save(next => { Object.assign(next.sessions[id], { runId: receipt.run_id, status: receipt.status, uncertain: false, steerIds: [],
-      messageReceipt: { id: key, digest: messageDigest(input.text), ...(floor === undefined ? {} : { floor }), ...(Number.isSafeInteger(receipt.user_row_id) && receipt.user_row_id > 0 ? { nativeRowId: receipt.user_row_id } : {}) } }); });
+      messageReceipt: { id: key, digest: messageDigest(input.text), ...(voice ? { voice: true } : {}), ...(floor === undefined ? {} : { floor }), ...(Number.isSafeInteger(receipt.user_row_id) && receipt.user_row_id > 0 ? { nativeRowId: receipt.user_row_id } : {}) } }); });
      observers.get(id)?.abort.abort(); observers.delete(id);
      observe(id, receipt.run_id, current.title);
      return { accepted: true, admissionId: receipt.run_id };

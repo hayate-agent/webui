@@ -18,9 +18,11 @@ ENV NODE_ENV=production HAYATE_SPEECH_LOCAL=1 HAYATE_SPEECH_PYTHON=/opt/speech/b
 WORKDIR /app
 COPY --from=build --chown=node:node /build/dist ./dist
 COPY --chown=node:node server ./server
+COPY --from=build --chown=node:node /build/node_modules/ws ./node_modules/ws
 COPY --chown=node:node package.json LICENSE ./
 RUN mkdir -p /home/node/.local/state/hayate-webui/speech /home/node/.cache/huggingface \
     && chown -R node:node /home/node/.local /home/node/.cache
 USER node
+RUN node --input-type=module -e 'await import("./server/voice-session.mjs")'
 EXPOSE 3210
 CMD ["node", "server/main.mjs"]
