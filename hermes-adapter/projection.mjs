@@ -28,7 +28,7 @@ export function dialogs(snapshot) {
  }));
 }
 /** Per-session bounded display cache. The native gateway remains authoritative. */
-export function createProjection(log, { now = Date.now, onMessageStatus = () => {} } = {}) {
+export function createProjection(log, { now = Date.now, onMessageStatus = () => {}, onVoiceResult = () => {} } = {}) {
  const sessions = new Map();
  const state = id => {
   let value = sessions.get(id);
@@ -104,6 +104,15 @@ export function createProjection(log, { now = Date.now, onMessageStatus = () => 
      if (messageId && status) {
       value.messageStatuses.set(messageId, status); bound(value.messageStatuses, 256);
       onMessageStatus(id, messageId, status);
+     }
+     const receipt = data.persisted_turn;
+     const answerId = hermesRowId(receipt?.final_assistant_row_id);
+     if (typeof receipt?.submission_id === 'string') {
+      const users = receipt.user_row_ids;
+      const exact = status === 'completed' && receipt.complete === true && messageId && answerId &&
+       Array.isArray(users) && users.length === 1 && hermesRowId(users[0]) === messageId;
+      onVoiceResult(id, receipt.submission_id, event.admission_id ?? data.admission_id,
+       exact ? { status: 'completed', messageId: answerId } : { status: 'unavailable' });
      }
      append(id, 'history.reset', {}); break;
     default:
