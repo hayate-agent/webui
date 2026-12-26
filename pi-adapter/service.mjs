@@ -19,6 +19,7 @@ import { createEventLog, createPiEventNormalizer } from './event-log.mjs';
 import { documentChunk, withDocuments } from './chat-documents.mjs';
 import { createPiReactions } from './reactions.mjs';
 import { createModelPreviews } from './model-preview.mjs';
+import { VOICE_FEATURE, VOICE_COMMAND, VOICE_STATUS, voicePrompt } from './voice-turn.mjs';
 
 export function projectEntries(entries, leafId) {
   const byId = new Map(entries.map(entry => [entry.id, entry]));
@@ -59,6 +60,7 @@ export async function createPiService({ directory, roots, port = 0, executable =
   // Retain identities for this adapter lifetime. Evicting a receipt would let
   // a repeated request dispatch the same input again.
   const idleSubmissions = new Map(), pendingIdle = new Map();
+  const voiceTurns = new Map(), voiceSupport = new WeakMap();
   const submissionId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
   // Legacy configurations predate sessionRoots. Both readers must use the same
   // standard history root, otherwise live RPC owners can never find their files.
@@ -85,7 +87,7 @@ export async function createPiService({ directory, roots, port = 0, executable =
     const tried = new Set();
     for (;;) {
       if (!full()) { pendingCreations++; return true; }
-      const worker = [...workers.values()].filter(candidate => !pinned.has(candidate.id) && !tried.has(candidate) && !candidate.releasing && !candidate.closed && !candidate.busy && !commands.active(candidate.id))
+      const worker = [...workers.values()].filter(candidate => !reloading.has(candidate.id) && !pinned.has(candidate.id) && !tried.has(candidate) && !candidate.releasing && !candidate.closed && !candidate.busy && !commands.active(candidate.id))
         .sort((a, b) => usedAt(a) - usedAt(b))[0];
       if (!worker) return false;
       tried.add(worker); worker.releasing = true;
@@ -117,6 +119,21 @@ export async function createPiService({ directory, roots, port = 0, executable =
     try { Promise.resolve(observePhase({ phase:name, ms:performance.now() })).catch(()=>{}); } catch { /* diagnostic only */ }
   };
   const recordEvent = ({ sessionId, event }) => {
+    if (event.type === 'webui_voice_turn' || event.statusKey === VOICE_STATUS) {
+      let receipt = event.receipt;
+      if (event.statusKey === VOICE_STATUS) {
+        try { receipt = JSON.parse(event.statusText); } catch { return; }
+      }
+      const turn = voiceTurns.get(receipt?.id);
+      if (!turn || turn.sessionId !== sessionId || turn.until <= Date.now() || turn.result) return;
+      if (receipt.status === 'admitted') { turn.admitted = true; turn.admit(true); }
+      else if (receipt.status === 'completed' && turn.admitted && typeof receipt.messageId === 'string' && receipt.messageId.length <= 128 && typeof receipt.text === 'string' && receipt.text.length <= 240) {
+        turn.result = { status: 'completed', messageId: receipt.messageId, text: receipt.text };
+      } else if (receipt.status === 'approval' || receipt.status === 'unavailable') {
+        turn.result = { status: receipt.status }; turn.admit(false);
+      }
+      return;
+    }
     if (observePhase) {
       if (event.type==='tool_execution_start') phase('tool-start');
       if (event.type==='tool_execution_end') phase('tool-end');
@@ -169,6 +186,7 @@ export async function createPiService({ directory, roots, port = 0, executable =
     })];
   };
   const broadcast = value => {
+    if (value.event?.type === 'webui_voice_turn' || value.event?.statusKey === VOICE_STATUS) return;
     const bytes = `data: ${JSON.stringify(value)}\n\n`;
     for (const response of streams) { if (response.writableLength > 1024 * 1024) response.destroy(); else response.write(bytes); }
   };
@@ -278,6 +296,21 @@ export async function createPiService({ directory, roots, port = 0, executable =
     if (id.startsWith('disk_')) return catalog.list().find(item => item.id === id)?.nativeId;
     if (workers.has(id) || owners.list().some(item => item.id === id) || (previousBoot.has(id) && catalog.diskIdFor(id))) return id;
   }
+  const canVoice = async (id, worker, nativeOwner) => {
+    if (stopping || reloading.has(id)) return false;
+    if (!worker) return nativeOwner?.features.includes(VOICE_FEATURE) === true;
+    if (worker.closed || worker.releasing) return false;
+    let check = voiceSupport.get(worker);
+    if (!check) {
+      check = worker.command('get_commands', {}, 1500).then(value => {
+        const supported = value?.commands?.some(cmd => cmd.name === VOICE_COMMAND && cmd.source === 'extension') === true;
+        if (!supported) voiceSupport.delete(worker); // A native reload can add support.
+        return supported;
+      }).catch(() => { voiceSupport.delete(worker); return false; });
+      voiceSupport.set(worker, check);
+    }
+    return check;
+  };
   const chatMessages = (id, messages) => withDocuments(directory, nativeSession(id), quiet(messages).map(message => reactions.overlay(id, message)));
   async function remotePage(id, before, { fromDiskOnFailure = false } = {}) {
     const worker = workers.get(id), nativeOwner = owners.list().find(owner => owner.id === id);
@@ -311,7 +344,8 @@ export async function createPiService({ directory, roots, port = 0, executable =
       page.usage = { ...page.usage, provider: model?.provider, model: model?.id, thinkingLevel };
     }
     const liveFields = page.readOnly || before ? { liveText: '', liveThinking: '', liveTools: [] } : live;
-    const response = { ...page, ...commands.page(id), ...(Array.isArray(page.messages) ? { messages: await chatMessages(id, page.messages) } : {}), ...(await withContext(id, nativeOwner, page, before)), ...liveFields, stream };
+    const voiceAvailable = !before && !page.stale && !page.readOnly && await canVoice(id, worker, nativeOwner);
+    const response = { ...page, voiceAvailable, ...commands.page(id), ...(Array.isArray(page.messages) ? { messages: await chatMessages(id, page.messages) } : {}), ...(await withContext(id, nativeOwner, page, before)), ...liveFields, stream };
     // Reserve room for the relay envelope. Page older rows out before shortening a live preview.
     if (response.liveText && Buffer.byteLength(JSON.stringify(response)) > 225000) {
       let available = 225000 - Buffer.byteLength(JSON.stringify({ ...response, liveText: '' }));
@@ -493,7 +527,7 @@ export async function createPiService({ directory, roots, port = 0, executable =
       if (url.pathname === '/api/pi/sessions' && req.method === 'GET') {
         await catalog.refresh(); return json(200, { sessions: list(), roots: allowed });
       }
-      if (url.pathname === '/api/pi/capabilities' && req.method === 'GET') return json(200, { features: ['new-chat-model-v1', 'async-chat-create-v1', 'idle-submission-v1'] });
+      if (url.pathname === '/api/pi/capabilities' && req.method === 'GET') return json(200, { features: ['new-chat-model-v1', 'async-chat-create-v1', 'idle-submission-v1', VOICE_FEATURE] });
       if (url.pathname === '/api/pi/dirs' && req.method === 'GET') {
         // Folder picker: only directories, only inside the configured roots, bounded.
         const inside = target => allowed.some(root => target === root || !path.relative(root, target).startsWith('..') && !path.isAbsolute(path.relative(root, target)));
@@ -580,7 +614,7 @@ export async function createPiService({ directory, roots, port = 0, executable =
         if (job.status === 'failed') startupJobs.delete(key);
         return json(job.status === 'starting' ? 202 : 200, { status: job.status, ...(job.id ? { id: job.id } : {}), ...(job.code ? { code: job.code } : {}), ...(job.status === 'starting' ? { retryAfterMs: 500 } : {}) });
       }
-      const match = /^\/api\/pi\/sessions\/([a-zA-Z0-9_-]{1,128})(?:\/(prompt|idle-submission|abort|snapshot|dialog|release|close|rename|fork|media|changes|image|document|outline|around|work|step|resume|models|model|react|slash-commands))?$/.exec(url.pathname);
+      const match = /^\/api\/pi\/sessions\/([a-zA-Z0-9_-]{1,128})(?:\/(prompt|idle-submission|voice-turn|abort|snapshot|dialog|release|close|rename|fork|media|changes|image|document|outline|around|work|step|resume|models|model|react|slash-commands))?$/.exec(url.pathname);
       if (!match) return json(404, { error: 'Unknown PI route' });
       const [, id, action = 'snapshot'] = match, worker = workers.get(id);
       if (req.method === 'GET' && action === 'idle-submission') {
@@ -590,6 +624,31 @@ export async function createPiService({ directory, roots, port = 0, executable =
         return json(200, { status: receipt?.status ?? 'unknown', ...(receipt?.reason ? { reason: receipt.reason } : {}) });
       }
       lastUse.set(id, Date.now());
+      if (action === 'voice-turn') {
+        const nativeOwner = !worker && owners.list().find(owner => owner.id === id);
+        if (req.method === 'GET') {
+          const turn = voiceTurns.get(url.searchParams.get('id'));
+          return json(200, turn?.sessionId === id && turn.admitted && turn.until > Date.now() && (nativeOwner || worker && !worker.closed)
+            ? turn.result ?? { status: 'pending' } : { status: 'unavailable' });
+        }
+        if (req.method !== 'POST' || !voicePrompt(body?.id, body?.text)) return json(400, { error: 'Invalid Voice turn' });
+        if (!await canVoice(id, worker, nativeOwner) || worker?.busy || worker?.dialogs?.size) return json(409, { error: 'Pi is not ready for Voice' });
+        for (const [key, turn] of voiceTurns) if (turn.until <= Date.now()) voiceTurns.delete(key);
+        if (voiceTurns.has(body.id) || voiceTurns.size >= 256 || [...voiceTurns.values()].some(turn => turn.sessionId === id && !turn.result)) return json(409, { error: 'Voice already submitted or busy' });
+        const input = { id: body.id, text: body.text.trim() };
+        let admit;
+        const admitted = new Promise(resolve => { admit = resolve; });
+        const turn = { sessionId: id, until: Date.now() + 120000, admit };
+        voiceTurns.set(input.id, turn);
+        const deadline = setTimeout(() => admit(false), 8000);
+        try {
+          const dispatch = worker ? worker.command('voice-turn', input, 8000) : owners.command(id, 'voice-turn', input, 8000);
+          void dispatch.catch(() => admit(false));
+          if (await admitted) return json(200, { accepted: true, admissionId: input.id });
+          turn.result ??= { status: 'unavailable' };
+          return json(409, { error: 'Pi Voice admission not confirmed' });
+        } finally { clearTimeout(deadline); }
+      }
       // (Close is not held back by a reload: closing the chat is exactly what ends a stuck one.)
       if (req.method === 'POST' && reloading.has(id) && action !== 'close') return json(409, { error: 'PI reload is in progress', code: 'not-delivered', reason: 'busy' });
       if (req.method === 'POST' && worker?.closed && action !== 'close') return json(503, { error: 'PI owner unavailable', code: 'not-delivered', reason: 'unavailable' });
@@ -966,18 +1025,24 @@ export async function createPiService({ directory, roots, port = 0, executable =
           // or sending an unknown /reload string to the model.
           reloading.add(id);
           try {
-            let commands;
-            try { ({ commands } = await worker.command('get_commands')); } catch { /* Older detached brokers lack discovery, not permission. */ }
-            const command = ['webui-rpc-reload', 'webui-reload-runtime'].find(name => commands?.some(item => item.name === name && item.source === 'extension'));
-            if (command) {
+            let nativeCommands;
+            try { ({ commands: nativeCommands } = await worker.command('get_commands')); } catch { /* Older detached brokers lack discovery, not permission. */ }
+            const hasCommand = name => Array.isArray(nativeCommands) && nativeCommands.some(item => item.name === name && item.source === 'extension');
+            const command = ['webui-rpc-reload', 'webui-reload-runtime'].find(hasCommand);
+            // Reloading a detached owner in place keeps its original --extension path.
+            // A pre-Voice checkout may already have the reload command, but that
+            // command cannot load the current release's RPC extension.
+            const upgrade = worker.persistent && Array.isArray(nativeCommands) && !hasCommand(VOICE_COMMAND);
+            if (command && !upgrade) {
               if (command === 'webui-rpc-reload') await worker.command('reload');
               else await worker.command('prompt', { message: '/' + command });
+              voiceSupport.delete(worker);
               worker.initialSnapshot = undefined;
             } else {
               // Upgrade an old broker only after its verified native exit. Keep
               // every other writer out until the same saved session is attached.
               const state = await worker.command('get_state');
-              if (worker.busy || state.isStreaming || state.isCompacting || state.pendingMessageCount) return json(409, { error: 'PI is working; reload after the current response finishes', code: 'not-delivered', reason: 'busy' });
+              if (worker.busy || state.isStreaming || state.isCompacting || state.pendingMessageCount || pendingIdle.has(id) || pinned.has(id) || commands.active(id) || worker.dialogs?.size) return json(409, { error: 'PI is working; reload after the current response finishes', code: 'not-delivered', reason: 'busy' });
               if (typeof state.sessionFile !== 'string') throw Error('PI has no saved session to reload');
               const saved = await stat(state.sessionFile);
               if (!saved.isFile() || saved.size === 0) throw Error('PI has no saved session to reload');

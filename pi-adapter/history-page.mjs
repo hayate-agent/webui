@@ -1,3 +1,5 @@
+import { VOICE_INPUT } from './voice-turn.mjs';
+
 // A page is projected inside the owning process, before socket serialization.
 // Tool arguments stay structured (clipped strings), so clients render `command`/`path`
 // like the PI TUI instead of a JSON blob.
@@ -69,7 +71,7 @@ export function commandReceipt(entry) {
 export function projectMessage(entry, budget = 100000, byId) {
  const receipt = commandReceipt(entry);
  if (receipt) return receipt;
- const source = entry.message, blocks = Array.isArray(source.content) ? source.content : [];
+ const source = voiceInput(entry) ? { ...entry, role: 'user' } : entry.message, blocks = Array.isArray(source.content) ? source.content : [];
  // `timestamp` is when the entry was appended; `order` is when the message was created (a message typed while
  // the agent works is appended AFTER the running step, but belongs where it was typed).
  const message = { id: entry.id, role: source.role, timestamp: entry.timestamp ?? source.timestamp, ...(Number.isFinite(source.timestamp) ? { order: source.timestamp } : {}),
@@ -98,8 +100,9 @@ export function projectMessage(entry, budget = 100000, byId) {
 /** The main chat holds what a person reads: what the operator wrote and what the agent answered (text, reasoning, an error, images).
  * Tool calls and their outputs are NOT messages of the chat - they live in the Agents panel, like the Hayate agents. An answer that
  * only called tools (no text, no reasoning, no error) is not shown at all. */
+const voiceInput = entry => entry?.type === 'custom_message' && entry.customType === VOICE_INPUT && entry.display === true;
 export function meaningful(entry) {
- if (commandReceipt(entry)) return true;
+ if (voiceInput(entry) || commandReceipt(entry)) return true;
  if (entry?.type !== 'message') return false;
  const source = entry.message, role = source?.role;
  if (role === 'user') return true;
@@ -188,7 +191,7 @@ export function historyPage(entries, leafId, before) {
  while (entry && !seen.has(entry.id)) {
   seen.add(entry.id);
   observeStatus(entry, status);
-  if (entry.message?.role === 'user') status.afterUser = true;
+  if (entry.message?.role === 'user' || voiceInput(entry)) status.afterUser = true;
   if (!cursorFound) { if (entry.id === before) cursorFound = true; entry = byId.get(entry.parentId); continue; }
   if (visible(entry)) {
    const message = projectMessage(entry, 100000, byId);
@@ -244,7 +247,7 @@ export function historyAround(entries, leafId, id, { before = 32, after = 31 } =
  const branch = []; const seen = new Set(); const status = { users: new Map() };
  for (let entry = byId.get(leafId); entry && !seen.has(entry.id); entry = byId.get(entry.parentId)) {
   seen.add(entry.id); observeStatus(entry, status);
-  if (entry.message?.role === 'user') { status.afterUser = true; status.users.set(entry.id, status.next ?? (status.active ? 'processing' : 'accepted')); }
+  if (entry.message?.role === 'user' || voiceInput(entry)) { status.afterUser = true; status.users.set(entry.id, status.next ?? (status.active ? 'processing' : 'accepted')); }
   if (visible(entry)) branch.push(entry);
  }
  branch.reverse();

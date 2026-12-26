@@ -124,9 +124,11 @@ Origin, attachment, size and explicit busy-delivery checks still apply. The exis
 `/compact` and `/reload` maintenance routes retain their native control semantics.
 `/reload` also works for adapter-owned RPC chats: the launched command extension
 calls native `ctx.reload()` and acknowledges only after its receipt. Session ID,
-history and writer PID stay unchanged. Older detached brokers that cannot dispatch
-this command are upgraded at an idle boundary: verify saved history and native
-exit first, then resume exactly that file with one replacement owner. Concurrent
+history and writer PID stay unchanged for current owners. A detached broker from
+before Voice can already advertise reload, but native reload would reuse its
+old extension path. Explicit `/reload` upgrades that broker at an idle boundary:
+verify saved history and native exit first, then resume exactly that file with
+one replacement owner. Concurrent
 writes/resume are fenced during this explicit reload; no prompt is replayed.
 Reload caller timeouts retain native receipt tracking, so a late completion
 releases the reservation rather than permanently wedging the session.

@@ -35,6 +35,7 @@ def adapter_class():
             self.store = None
             self.waiters = {}
             self.inflight = {}
+            self.voice_admissions = {}
             self.state_lock = asyncio.Lock()
 
         def set_session_store(self, store):
@@ -72,7 +73,8 @@ def adapter_class():
             action = payload.get('action')
             if action == 'capabilities':
                 return {'protocol': 'hayate-webui-gateway-v1', 'native_commands': True,
-                        'session_adoption': False}
+                        'session_adoption': False,
+                        'voice_turn': callable(getattr(BasePlatformAdapter, 'send_final_ledgered', None))}
             chats = self.state.get('chats', {})
             if action == 'list':
                 # An interrupted native-session create must not poison unrelated chats.
@@ -124,7 +126,7 @@ def adapter_class():
             if chat not in chats:
                 raise ValueError('Chat not owned by this plugin')
             if action == 'read':
-                return {**chats[chat], 'busy': bool(self.inflight.get(chat)),
+                return {**chats[chat], 'busy': bool(self.inflight.get(chat) or self.voice_admissions.get(chat)),
                         'revision': chats[chat].get('revision', 0),
                         'commands': chats[chat].get('commands', []),
                         'submission_statuses': list(chats[chat].get('submission_statuses', {}).values())}
@@ -137,13 +139,17 @@ def adapter_class():
                 if receipt and receipt['chatId'] == chat:
                     return receipt
                 return {'status': 'unknown'}
+            voice = action == 'voice-send'
+            if voice and (not callable(getattr(BasePlatformAdapter, 'send_final_ledgered', None)) or
+                          not isinstance(payload.get('text'), str) or len(payload['text']) > 2000 or payload['text'].lstrip().startswith('/')):
+                raise ValueError('Voice unavailable')
             fingerprint = hashlib.sha256(repr((action, chat, payload.get('text'))).encode()).hexdigest()
             prior = self.state.get(key)
             if prior:
                 if prior['fingerprint'] != fingerprint:
                     raise ValueError('Operation identity conflict')
                 return prior
-            if action != 'send' or not isinstance(payload.get('text'), str) or not payload['text'].strip() or len(payload['text']) > 32000:
+            if action not in ('send', 'voice-send') or not isinstance(payload.get('text'), str) or not payload['text'].strip() or len(payload['text']) > 32000:
                 raise ValueError('Bounded text required')
             # Durable pending fence before admission. Reconnects never re-execute commands.
             async with self.state_lock:
@@ -152,8 +158,12 @@ def adapter_class():
                     if prior['fingerprint'] != fingerprint:
                         raise ValueError('Operation identity conflict')
                     return prior
+                if voice and (self.inflight.get(chat) or self.voice_admissions.get(chat)):
+                    raise ValueError('Chat already processing a turn')
+                if voice:
+                    self.voice_admissions[chat] = operation
                 receipt = {'fingerprint': fingerprint, 'status': 'pending', 'operationId': operation,
-                           'chatId': chat, 'output': '',
+                           'chatId': chat, 'output': '', **({'voice': True} if voice else {}),
                            'command': payload['text'] if payload['text'].startswith('/') else None}
                 self.state.set(key, receipt)
             waiter = asyncio.get_running_loop().create_future()
@@ -166,6 +176,8 @@ def adapter_class():
                 event.channel_prompt = guide
             try:
                 await self.handle_message(event)
+                if voice:
+                    return self.state.get(key)
                 # Busy bypass commands may reply inline without a processing-complete hook.
                 receipt = self.state.get(key)
                 if receipt['status'] not in ('completed', 'output-ready', 'failed', 'cancelled'):
@@ -176,7 +188,27 @@ def adapter_class():
                 # HTTP waiters are disposable, including timeouts and disconnected requests.
                 # The durable receipt, not this future, owns the replay fence.
                 self.waiters.pop(operation, None)
+                if self.voice_admissions.get(chat) == operation:
+                    self.voice_admissions.pop(chat, None)
             return self.state.get(key)
+
+        async def send_final_ledgered(self, event, session_key, text_content, metadata, *, reply_to, is_ephemeral_response=False):
+            # The native gateway calls this for its final response, not for stream
+            # deltas, tool messages, or generic platform processing notifications.
+            result, adapter = await super().send_final_ledgered(
+                event, session_key, text_content, metadata, reply_to=reply_to,
+                is_ephemeral_response=is_ephemeral_response)
+            if result.success and not is_ephemeral_response and reply_to == event.message_id and valid_uuid(reply_to):
+                async with self.state_lock:
+                    key = 'op:' + reply_to
+                    receipt = self.state.get(key)
+                    if receipt and receipt.get('voice') and receipt['chatId'] == event.source.chat_id:
+                        if 'voice_final' in receipt:
+                            receipt['voice_final'] = None
+                        else:
+                            receipt['voice_final'] = str(text_content) if len(text_content) <= 12000 else None
+                        self.state.set(key, receipt)
+            return result, adapter
 
         async def send(self, chat_id, content, reply_to=None, metadata=None):
             if not valid_uuid(reply_to):
@@ -214,6 +246,8 @@ def adapter_class():
 
         async def on_processing_start(self, event):
             self.inflight.setdefault(event.source.chat_id, set()).add(event.message_id)
+            if self.voice_admissions.get(event.source.chat_id) == event.message_id:
+                self.voice_admissions.pop(event.source.chat_id, None)
             async with self.state_lock:
                 chats = self.state.get('chats', {})
                 row = chats.get(event.source.chat_id)
