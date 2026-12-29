@@ -14,15 +14,16 @@ test('gateway-plugin mode is explicit, never adopts native-runs state or invents
  const config = path.join(directory, 'config.json');
  await writeFile(config, JSON.stringify({ endpoint: 'https://example.test', directory, transport: 'gateway-plugin', nativeUrl: 'http://127.0.0.1:8642/p/test', nativeKeyFile: '/private/key' }));
  assert.equal((await readConfig(config)).transport, 'gateway-plugin');
- const chats = [], calls = [], receipts = new Map(); let fail = false, output = 'Native version', revision = 0, pending = false, submissionStatuses = [];
+ const chats = [], calls = [], receipts = new Map(), transcript = [{ id: 1, role: 'assistant', content: 'Native history' }]; let fail = false, output = 'Native version', revision = 0, pending = false, submissionStatuses = [];
  const api = { async stop() {}, async json(method, route, body) {
   calls.push({ method, route, body });
-  if (method === 'GET') return { data: [{ id: 1, role: 'assistant', content: 'Native history' }] };
-  if (body.action === 'capabilities') return { protocol: 'hayate-webui-gateway-v1', native_commands: true, session_adoption: false };
+  if (method === 'GET') return { data: transcript };
+  if (body.action === 'capabilities') return { protocol: 'hayate-webui-gateway-v1', native_commands: true, session_adoption: false, voice_turn: true };
   if (body.action === 'list') return { chats };
   if (body.action === 'create') { const row = { id: body.chat_id, title: body.title, nativeId: 'native1' }; chats.push(row); return row; }
   if (body.action === 'read') return { busy: pending, revision, submission_statuses: submissionStatuses };
   if (body.action === 'operation-status') return receipts.get(body.operation_id) ?? { status: 'unknown' };
+  if (body.action === 'voice-send') { const result = { status: 'pending', operationId: body.operation_id, chatId: body.chat_id, voice: true }; receipts.set(body.operation_id, result); return result; }
   if (body.action === 'send') { if (fail) throw Error('lost ACK'); const result = { status: pending ? 'pending' : 'completed', operationId: body.operation_id, chatId: body.chat_id, output }; receipts.set(body.operation_id, result); return result; }
   throw Error('unexpected native call');
  } };
@@ -73,6 +74,18 @@ test('gateway-plugin mode is explicit, never adopts native-runs state or invents
  assert.ok(later.events.some(e => e.kind === 'turn.status' && e.data.busy === false));
  assert.deepEqual((await dispatch('messages', { action: 'read', streamId: key })).submissionStatuses, submissionStatuses);
  assert.equal(calls.filter(c => c.body?.action === 'send').length, 3, 'observation never resubmits');
+ for (let i = 0; i < 2; i++) {
+  const turn = { action: 'send', streamId: key, id: randomUUID(), text: 'Voice ' + i, responseStyle: 'voice-brief' };
+  assert.deepEqual(await dispatch('messages', turn), { accepted: true, admissionId: turn.id });
+  assert.match(calls.find(c => c.body?.operation_id === turn.id).body.guide, /two short plain-text sentences/);
+  const status = { action: 'submission-status', streamId: key, id: turn.id, runId: turn.id, voice: true };
+  assert.deepEqual(await dispatch('messages', status), { status: 'pending' });
+  const answer = { id: transcript.length + 2, role: 'assistant', content: 'Antwort ' + i };
+  transcript.push({ id: answer.id - 1, role: 'user', content: turn.text }, answer);
+  Object.assign(receipts.get(turn.id), { status: 'completed', voice_final: answer.content });
+  assert.deepEqual(await dispatch('messages', status), { status: 'completed', messageId: String(answer.id), text: answer.content });
+  assert.equal((await dispatch('messages', { ...status, runId: randomUUID() })).status, 'unavailable');
+ }
  assert.equal(calls.some(c => c.route === '/v1/runs' || c.route.endsWith('/steer')), false, 'slash never becomes model input');
  await assert.rejects(createPlatformService({ api, directory, nativeUrl: 'http://127.0.0.1:8642/p/foreign' }));
 });

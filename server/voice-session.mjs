@@ -4,8 +4,11 @@ import { WebSocketServer } from 'ws';
 import { MAX_PCM } from './voice-audio.mjs';
 
 export const VOICE_PROTOCOL = 'hayate.voice.v1';
-const targetId = value => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(value) && value !== 'local';
-const runId = value => typeof value === 'string' && /^run_[0-9a-f]{32}$/.test(value);
+const targetId = value => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(value);
+// An owner may return its own opaque run identifier or attest the exact
+// submission UUID as its receipt. A generic accepted flag is not enough.
+const ownsAdmission = (receipt, id) => receipt?.accepted === true &&
+  (receipt.admissionId === id || typeof receipt.admissionId === 'string' && /^run_[0-9a-f]{32}$/.test(receipt.admissionId));
 const FALLBACK = 'Die ausführliche Antwort steht im Chat.';
 
 // Refuse ambiguous rich content or truncation, rather than reciting a misleading excerpt.
@@ -74,10 +77,10 @@ export function createVoiceSockets({ worker, authorize, peer, max = 4 }) {
         const id = randomUUID();
         const receipt = await request({ action: 'send', id, text, responseStyle: 'voice-brief' });
         if (!alive() || turn !== state) return;
-        if (receipt?.accepted !== true || !runId(receipt.admissionId)) return fail('not-confirmed');
+        if (!ownsAdmission(receipt, id)) return fail('not-confirmed');
         send({ type: 'accepted', id: state.id });
-        // Bounded observation of the exact admitted native run, never a global
-        // current/latest answer read. Admission is never retried, even on timeout.
+        // Observe only the owner-attested submission, never the latest chat
+        // answer. Admission is never retried, even on timeout.
         const deadline = Date.now() + 85000;
         while (alive() && turn === state && Date.now() < deadline) {
           const result = await request({ action: 'submission-status', id, runId: receipt.admissionId, voice: true });

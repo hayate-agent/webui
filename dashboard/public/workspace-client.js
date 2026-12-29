@@ -577,10 +577,12 @@ export async function mountWorkspace({ request, notice, markdown, updates, reque
   voiceConversation = installVoiceConversation({ composer, button: voice, panel: voicePanel, identity: voiceIdentity, status: voiceStatus, finish: voiceFinish,
     selection: () => {
       const s = remoteSelection;
-      if (!s || s.warm || s.detached || s.conversation?.voiceAvailable !== true || s.conversation.readOnly || s.conversation.stale || s.conversation.busyUnknown) return;
-      const agent = agentRoster.find(agent => agent.id === s.agentId);
-      if (!(agentSnapshots.get(s.agentId)?.features ?? agent?.features)?.includes('voice-turn-v1')) return;
-      return { key: s, agentId: s.agentId, streamId: s.streamId, label: [agent?.name, s.conversation.title].filter(Boolean).join(' · ') || 'Sprachgespräch im aktuellen Chat' };
+      if (!s?.conversation) return;
+      const page = s.conversation, agent = agentRoster.find(agent => agent.id === s.agentId);
+      const reason = s.warm || s.detached || page.stale || page.busyUnknown ? 'Verbindung zum Chat wird geprüft.'
+        : page.readOnly ? 'Setze diesen Chat zuerst fort.'
+        : page.voiceAvailable !== true ? 'Der verbundene Agent-Connector meldet Sprachgespräche noch nicht als verfügbar.' : '';
+      return { key: s, agentId: s.agentId, streamId: s.streamId, reason, label: [agent?.name, page.title].filter(Boolean).join(' · ') || 'Sprachgespräch im aktuellen Chat' };
     },
     canStart: () => !sending() && !input.disabled && !speechInput.busy && !remoteSelection?.conversation?.busy && !remoteSelection?.conversation?.dialogs?.length,
     notice, onStop: () => speechInput.repaint(), onStart: () => speechInput.repaint(),

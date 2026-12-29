@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createPiService, projectEntries } from '../pi-adapter/service.mjs';
 import { configEnvironment, loadConfig } from '../pi-adapter/config.mjs';
+import { VOICE_COMMAND } from '../pi-adapter/voice-turn.mjs';
 
 test('new chat preview uses directory-specific ephemeral RPC and closes it', async () => {
  const directory = await realpath(await mkdtemp(path.join(os.tmpdir(), 'pi-preview-')));
@@ -162,6 +163,48 @@ test('reload upgrades an older RPC owner only after verified exit and resumes th
   assert.equal(response.status, 200); assert.equal((await response.json()).completion, 'completed');
   assert.equal(calls[1], 'verified-exit');
   assert.equal(calls[2].resume, file); assert.equal(calls[2].nativeId, 'same-session');
+ } finally { await service.stop(); await rm(directory, { recursive: true, force: true }); }
+});
+
+test('reload replaces an idle pre-Voice detached owner even if it already advertises native reload', async () => {
+ const directory = await realpath(await mkdtemp(path.join(os.tmpdir(), 'pi-prevoice-reload-')));
+ const file = path.join(directory, 'saved.jsonl'); await writeFile(file, '{"type":"session"}\n');
+ const nativeReload = { name: 'webui-rpc-reload', source: 'extension' };
+ let starts = 0, exits = 0, maintenance = 0, busy = true;
+ class Broker extends EventEmitter {
+  id = 'same'; cwd = directory; persistent = true; dialogs = new Map();
+  constructor(options) {
+   super(); this.upgraded = Boolean(options.resume);
+   if (this.upgraded) { assert.equal(options.resume, file); assert.equal(options.nativeId, this.id); assert.equal(exits, 1); }
+   starts++;
+  }
+  async ready() { return { sessionId: this.id }; }
+  async snapshot() { return { entries: [], leafId: null, busy, sessionFile: file }; }
+  async command(type) {
+   if (type === 'get_commands') return { commands: this.upgraded ? [nativeReload, { name: VOICE_COMMAND, source: 'extension' }] : [nativeReload] };
+   if (type === 'get_state') return { sessionFile: file, pendingMessageCount: busy ? 1 : 0 };
+   if (type === 'reload') { assert.equal(this.upgraded, true, 'do not reload the old extension path'); maintenance++; }
+  }
+  async close() { exits++; this.emit('exit'); }
+  async detach() {}
+ }
+ const service = await createPiService({ directory, roots: [directory], sessionRoots: [directory], makeRpc: options => new Broker(options) });
+ const origin = `http://127.0.0.1:${service.server.address().port}`;
+ const post = (route, body) => fetch(origin + route, { method: 'POST', headers: { origin, 'content-type': 'application/json', 'x-hayate-webui': '1' }, body: JSON.stringify(body) });
+ const reload = () => post('/api/pi/sessions/same/prompt', { text: '/reload' });
+ const voice = async () => (await (await fetch(origin + '/api/pi/sessions/same?view=remote')).json()).voiceAvailable;
+ try {
+  assert.equal((await post('/api/pi/sessions', { cwd: directory })).status, 201);
+  assert.equal(await voice(), false);
+  assert.equal((await reload()).status, 409);
+  assert.equal(exits, 0, 'pending native input is not interrupted');
+  busy = false;
+  assert.equal((await reload()).status, 200);
+  assert.equal(await voice(), true);
+  assert.equal((await reload()).status, 200);
+  assert.equal(starts, 2);
+  assert.equal(exits, 1);
+  assert.equal(maintenance, 1, 'a current owner reloads natively without replacing the process');
  } finally { await service.stop(); await rm(directory, { recursive: true, force: true }); }
 });
 

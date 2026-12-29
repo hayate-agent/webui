@@ -1,5 +1,5 @@
 {
-  "contentDigest": "eff84eeebe1b122d311127556d4fc3141f9fd44ac9b54b9b384952fb2a86b8e4",
+  "contentDigest": "a7caf178d309701a4347b60dba9d49cc901dd6e0bbcf98876cd066d73c98b226",
   "files": [
     {
       "mode": "100644",
@@ -44,12 +44,12 @@
     {
       "mode": "100644",
       "path": "PUBLIC-SOURCE.json",
-      "sha256": "b8ae1594619183e783ba32a70a5a8c85ae495527ab2fc78d86476b6aa4db1cd5"
+      "sha256": "11ab6d1973c868e99fda592aec26e7200a39959b59898c929fee579c41073709"
     },
     {
       "mode": "100644",
       "path": "README.md",
-      "sha256": "0d5a4b7cf1d6594d01f6116057b5dd3ae638ea7f1e6f45bbd2f95c335aec4c28"
+      "sha256": "9148b177097bd81406af45493de803fe8f87cf51d5b4634b0f1c600c082d6ccd"
     },
     {
       "mode": "100644",
@@ -759,7 +759,7 @@
     {
       "mode": "100644",
       "path": "dashboard/public/voice-conversation.js",
-      "sha256": "ed5e08ff92ad08ff024d97825b20cc65e7548dc301c1747e6cddf1dbd7cd75b0"
+      "sha256": "e396ea765660864db1212b09c3f4a368dd27396dc5242293035c2cdecd63e22c"
     },
     {
       "mode": "100644",
@@ -814,7 +814,7 @@
     {
       "mode": "100644",
       "path": "dashboard/public/workspace-client.js",
-      "sha256": "15bd8d24c011b54f4581dc26c3fba9b9206d4dea86df6073f303074c2f085969"
+      "sha256": "baf858d833a73b14195bae7e855490d17fef52482f44a7c736a0662e25089aa3"
     },
     {
       "mode": "100644",
@@ -924,7 +924,7 @@
     {
       "mode": "100644",
       "path": "docs/PORTABLE-GATEWAY.md",
-      "sha256": "619c90a4d1f9192e13e206b3fd6394f065e053f6ccb2c31716a6ec25f1588c74"
+      "sha256": "cc79503fd5aeb400ea31239fb407b5c156f0ce6f74aa12f916f1d76988d7d3d1"
     },
     {
       "mode": "100644",
@@ -984,7 +984,7 @@
     {
       "mode": "100644",
       "path": "hermes-adapter/gateway-plugin/adapter.py",
-      "sha256": "fc1302e85016a987b19f6a295362aed0f50f3eede8df1d6fa6963b999e0d92f4"
+      "sha256": "968a22d34a4a1171759fe96e116f339518c08e409a651f00a30c63248796adf6"
     },
     {
       "mode": "100644",
@@ -1014,17 +1014,17 @@
     {
       "mode": "100644",
       "path": "hermes-adapter/openui.mjs",
-      "sha256": "cc1e26a606abb62880b699fe352b4959be67def336c2d8eecd377cf9bdd1c8aa"
+      "sha256": "386556ce3dfb2735c89f1e2bb42a689f5ba477dfc4b51fed0a1dc0a90212a43b"
     },
     {
       "mode": "100644",
       "path": "hermes-adapter/platform-service.mjs",
-      "sha256": "7292b4f72077f46e5cda9a431d25d8c585c3295ea203e928ab6026e1c5ff02a0"
+      "sha256": "71cf59fd138d1fe1c0d9607555a46316aa63f441e7db57e1221147b25c7cb9dd"
     },
     {
       "mode": "100644",
       "path": "hermes-adapter/projection.mjs",
-      "sha256": "a2d2402d18705f6936be4b96ae457c2cba8be8e6df2f2c534a47bab672165b43"
+      "sha256": "907a29e0a336166f6bebddc5b9cd26ef5f48df2f4e0768ca2fab29e5368e51e8"
     },
     {
       "mode": "100644",
@@ -1054,12 +1054,12 @@
     {
       "mode": "100644",
       "path": "hermes-adapter/runs-service.mjs",
-      "sha256": "010ace1d5dddc223d266b78d6360766b264c10814a8f38094f453bfd94aa7f0e"
+      "sha256": "254641a7ebfe64bcfa0b05428b3e87ed0efeac0183416a5b76ee0d6846fb4dc2"
     },
     {
       "mode": "100644",
       "path": "hermes-adapter/service.mjs",
-      "sha256": "47a2ec98ea6bedb184950db2c92278e53a99967f5917e4b5dad87ce98d8f3d3d"
+      "sha256": "35f97cf45ff06341d9c650a083b94b29598bd5781177eabba78dcfa829bd2953"
     },
     {
       "mode": "100644",
@@ -1149,12 +1149,12 @@
     {
       "mode": "100644",
       "path": "pi-adapter/extension.mjs",
-      "sha256": "501c6f034c95ceab046ac74773644fe9bf352f52537e283d78e8ac34ef9214e7"
+      "sha256": "910a883953318208ae3127f076f3e525d5ccc42a54e860a4d667a2bafa8fb99a"
     },
     {
       "mode": "100644",
       "path": "pi-adapter/history-page.mjs",
-      "sha256": "cb16a4b03d4e013cf95587495ff426edeb53128a692709a8b52e46ec8b1c188b"
+      "sha256": "11084d65b51f37cec182b0ecd482389c360ab3871495d2dcd719f983646d5c55"
     },
     {
       "mode": "100644",
@@ -1209,7 +1209,7 @@
     {
       "mode": "100644",
       "path": "pi-adapter/owner-server.mjs",
-      "sha256": "ad90a194cffd622081fecc6019698532c0821cbfae425b225183b78b4d27a112"
+      "sha256": "12a7f8e583018bb9976a577ddc2975ddc46325744af586486fd834cee9bb79ed"
     },
     {
       "mode": "100644",
@@ -1234,7 +1234,7 @@
     {
       "mode": "100644",
       "path": "pi-adapter/relay-client.mjs",
-      "sha256": "e4bb163e2fc83f64b99b9e8699aa3e799cc35e2f0c0a85ed9e43665799927746"
+      "sha256": "06b6a5975a5d87418e5b59d03e723bc66092c45b9cf81391baa7bdd9af6d3ea7"
     },
     {
       "mode": "100644",
@@ -1244,27 +1244,32 @@
     {
       "mode": "100644",
       "path": "pi-adapter/rpc-broker.mjs",
-      "sha256": "33151c3a59fe5f1d8e2e95b44e29b5daf02c851a744628277b0a0f17d5cc2d65"
+      "sha256": "65891a1e0ed4eb87d8578a639103e40598ad16ddf68da234384081ab8b88c8b0"
     },
     {
       "mode": "100644",
       "path": "pi-adapter/rpc-commands.mjs",
-      "sha256": "fab9346671339573d3bb6714d79bd1165d8ec88ce858608bcbdae1ad46da11bd"
+      "sha256": "928824501c32d9781d51b3ec56d4133e7122faa479c56b7f4875033e4e75c2d5"
     },
     {
       "mode": "100644",
       "path": "pi-adapter/rpc-owner.mjs",
-      "sha256": "2b20f6e5f75ef59264f7d14e4bb354655d2aa420a7d9b94ea10d9f1ea36a9977"
+      "sha256": "57d275aecf5dc6d13975957ade24929cd0d4ff3be811a79489a68c075d316272"
     },
     {
       "mode": "100644",
       "path": "pi-adapter/service.mjs",
-      "sha256": "d742ce137bfbba5f7872aa274f1b458f0d8357673347f4a817ec71614ad1fda0"
+      "sha256": "b0ab8e7305c48110eca73aab207692254f5f36de0c523ab18decb032efa003fd"
     },
     {
       "mode": "100644",
       "path": "pi-adapter/tool-run.mjs",
       "sha256": "52bc047dcd74c6b3645c3e5403a7691c57b7b2dbe4d4dd8b88c618c15be03cb4"
+    },
+    {
+      "mode": "100644",
+      "path": "pi-adapter/voice-turn.mjs",
+      "sha256": "ad8f758fa5f2d6df6c5f9d80e61026604d842557f4569030517823bd5f61027b"
     },
     {
       "mode": "100644",
@@ -1469,7 +1474,7 @@
     {
       "mode": "100644",
       "path": "server/voice-session.mjs",
-      "sha256": "63814c07fc047076454ea45a217bdbbf050782df3a996529a841017fb1d9062c"
+      "sha256": "91372754a3c374c6a63ed57732376efcb32bdf2c5e60f4f10d9ff10acc0db23a"
     },
     {
       "mode": "100644",
@@ -1899,7 +1904,7 @@
     {
       "mode": "100644",
       "path": "test/hermes-platform.test.mjs",
-      "sha256": "0f5a1fc66fb86a2b4c0404a476921860da4127f5254994caa08c6141511c1e12"
+      "sha256": "707c132fc607f4286ff1b09d5c5eb23ab74642965e6056c5a761441a264228d9"
     },
     {
       "mode": "100644",
@@ -1949,7 +1954,7 @@
     {
       "mode": "100644",
       "path": "test/hermes-service.test.mjs",
-      "sha256": "fd8592b76f7a0c6a9f9cd9c7ecd97320c605a0be0f6ce0a4cf5d01419a744fba"
+      "sha256": "a702ac9ed45853592c3f64a9077243757cd56b9b7beb86f8a74a4da2dec50652"
     },
     {
       "mode": "100644",
@@ -2404,7 +2409,7 @@
     {
       "mode": "100644",
       "path": "test/pi-native.test.mjs",
-      "sha256": "dcfe76825fe5d22f1cc5334bcf571b3990322edb642d5f9c0f3f4e08526e3fab"
+      "sha256": "302d55b12df0f99a336dc8de5cbd36fbf109936f055ab817105d58f721822507"
     },
     {
       "mode": "100644",
@@ -2489,7 +2494,7 @@
     {
       "mode": "100644",
       "path": "test/pi-service.test.mjs",
-      "sha256": "1929b0e65bbb3e0d193f879c308bb0d5f714a0e487dba03b19c59e860ba6a1f6"
+      "sha256": "d25d72f9f92c4025fcfa2c83582d64b7498dbc8aecc4bf99bbe2f26f32c961d0"
     },
     {
       "mode": "100644",
@@ -2524,7 +2529,7 @@
     {
       "mode": "100644",
       "path": "test/pi-tui-native.test.mjs",
-      "sha256": "fca6c9cabeba7c2db7f53980b386cc9c299f138dba6b9bf4abda69a98cb71a62"
+      "sha256": "1f76043ba9bc733a1f0419c7479f03d8b0160a84af32475bd135c2d405639276"
     },
     {
       "mode": "100644",
@@ -2924,5 +2929,5 @@
   ],
   "historyPolicy": "fresh public snapshot; no private ancestry or source author metadata",
   "schema": 1,
-  "sourceSHA": "fdd6eafd2730dd300f29a8d700e150a3bf18953d"
+  "sourceSHA": "037ad9479e5c4b23459dac36486a252b704ffc1b"
 }

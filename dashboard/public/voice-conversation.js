@@ -18,18 +18,24 @@ export function voiceActivity() {
 }
 
 export function installVoiceConversation({ composer, button, panel, identity, status, finish, selection, canStart, notice, onStop, onStart }) {
-  let installed = false, checked = false, current;
+  let installed, checking = false, lastCheck = 0, current;
   const supported = () => globalThis.isSecureContext && !!globalThis.AudioContext && !!globalThis.AudioWorkletNode && !!navigator.mediaDevices?.getUserMedia;
-  const eligible = () => installed && supported() && !!selection();
+  const unavailable = target => !supported() ? 'Der Browser unterstützt das benötigte Audio nicht.'
+    : installed === undefined ? 'Sprachdienst wird geprüft.'
+    : !installed ? 'Sprachdienst auf dieser WebUI nicht erreichbar oder nicht eingerichtet.'
+    : target?.reason || (!canStart() ? 'Warte, bis der Chat bereit ist.' : '');
   const paint = () => {
-    const active = !!current, hidden = !active && !eligible(), disabled = !active && !canStart();
+    const target = selection(), active = !!current, hidden = !active && !target;
+    const reason = active || hidden ? '' : unavailable(target);
     if (button.hidden !== hidden) button.hidden = hidden;
-    if (button.disabled !== disabled) button.disabled = disabled;
+    if (button.getAttribute('aria-disabled') !== String(!!reason)) button.setAttribute('aria-disabled', String(!!reason));
+    const title = reason ? 'Sprachgespräch: ' + reason : 'Sprachgespräch';
+    if (button.title !== title) button.title = title;
     if (hidden) button.removeAttribute('aria-pressed');
     else if (button.getAttribute('aria-pressed') !== String(active)) button.setAttribute('aria-pressed', String(active));
     if (panel.hidden === active) panel.hidden = !active;
   };
-  const valid = session => current === session && selection()?.key === session.target.key && !document.hidden && composer.isConnected && !composer.closest('[hidden]');
+  const valid = session => current === session && selection()?.key === session.target.key && !selection()?.reason && !document.hidden && composer.isConnected && !composer.closest('[hidden]');
   function quiet(session) {
     for (const node of session.audio) { try { node.stop(); } catch { /* already stopped */ } node.disconnect(); }
     session.audio.clear(); session.nextAudio = 0; session.playing = undefined;
@@ -92,7 +98,8 @@ export function installVoiceConversation({ composer, button, panel, identity, st
   }
   async function begin() {
     if (current) { stop('', true); return; }
-    const target = selection(); if (!target || !eligible() || !canStart()) return;
+    const target = selection(); if (!target) return;
+    const reason = unavailable(target); if (reason) { notice(reason); return; }
     let ctx; try { ctx = new AudioContext(); } catch { notice('Sprachausgabe wird von diesem Browser nicht unterstützt.'); return; }
     const session = current = { ctx, target, id: 0, audio: new Set(), preroll: [], nextAudio: 0, vad: voiceActivity() };
     paint(); onStart?.(); identity.textContent = target.label; label(session, 'Sprachgespräch wird verbunden …'); finish.focus();
@@ -144,9 +151,10 @@ export function installVoiceConversation({ composer, button, panel, identity, st
   window.addEventListener('pagehide', () => stop());
   function refresh() {
     if (current && !valid(current)) stop();
-    if (!checked && supported() && selection()) {
-      checked = true;
-      void fetch(PATH, { cache: 'no-store', credentials: 'same-origin' }).then(response => { installed = response.status === 204; paint(); }).catch(() => {});
+    if (!checking && installed !== true && Date.now() - lastCheck > 5000 && supported() && selection()) {
+      checking = true; lastCheck = Date.now();
+      void fetch(PATH, { cache: 'no-store', credentials: 'same-origin' }).then(response => { installed = response.status === 204; }, () => { installed = false; })
+        .finally(() => { checking = false; paint(); });
     }
     paint();
   }

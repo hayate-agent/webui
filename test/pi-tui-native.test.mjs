@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { mkdtemp, mkdir, rm, realpath, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
@@ -10,7 +11,7 @@ import { createOwnerServer } from '../pi-adapter/owner-server.mjs';
 import { createPiService } from '../pi-adapter/service.mjs';
 import { createDashboard } from '../server/server.mjs';
 
-test('real PI TUI registers and serves owner commands over private connector', { skip: !process.env.PI_WEBUI_NATIVE_TEST || process.platform !== 'darwin', timeout: 25000 }, async () => {
+test('real PI TUI registers and serves owner commands over private connector', { skip: !process.env.PI_WEBUI_NATIVE_TEST || !['darwin', 'linux'].includes(process.platform), timeout: 25000 }, async () => {
  const temp = await mkdtemp(path.join(os.tmpdir(), 'pi-tui-native-'));
  const home = path.join(temp, 'agent'), directory = path.join(temp, 'bridge'); await mkdir(home);
  let requests = 0;
@@ -84,6 +85,20 @@ test('real PI TUI registers and serves owner commands over private connector', {
   assert.equal(requests, 1); assert.equal(streamed, 'Live native TUI answer');
   const after = await bridge.command(registered.id, 'snapshot');
   assert.ok(after.entries.some(entry => entry.message?.role === 'assistant'));
+  const id = randomUUID();
+  const voice = new Promise((resolve, reject) => {
+   const timer = setTimeout(() => { bridge.events.off('event', observe); reject(Error('Native TUI Voice did not settle')); }, 5000);
+   const observe = ({ event }) => {
+    if (event.type !== 'webui_voice_turn' || event.receipt.id !== id || event.receipt.status === 'admitted') return;
+    clearTimeout(timer); bridge.events.off('event', observe); resolve(event.receipt);
+   };
+   bridge.events.on('event', observe);
+  });
+  assert.equal((await bridge.command(registered.id, 'voice-turn', { id, text: 'Voice test' })).accepted, true);
+  const reply = await voice;
+  assert.equal(reply.status, 'completed', JSON.stringify(reply));
+  assert.equal(reply.text, 'Live native TUI answer');
+  assert.equal(requests, 2);
   await bridge.command(registered.id, 'rename', { name: 'Isolated live TUI' });
   await bridge.command(registered.id, 'abort');
   const admission = await bridge.command(registered.id, 'reload');

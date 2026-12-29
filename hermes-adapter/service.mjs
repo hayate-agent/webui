@@ -7,9 +7,9 @@ import { createProjection, dialogs, message, hermesRowId } from './projection.mj
 import { createReactions } from './reactions.mjs';
 import { executeSlash, isSlashCommand } from './slash-command.mjs';
 import { noMcpTools } from './mcp-config.mjs';
-import { withGuide } from './openui.mjs';
+import { VOICE_BRIEF, withGuide } from './openui.mjs';
 
-export const FEATURES = ['idle-delivery-unsupported-v1', 'working-directory-v1', 'turn-control-v1', 'generation-control-v1', 'standalone-chats', 'reactions-v1', 'idempotent-stream-create', 'session-bindings-v1', 'dialog-answer-v1', 'work-list-v1', 'work-step-v1'];
+export const FEATURES = ['idle-delivery-unsupported-v1', 'working-directory-v1', 'turn-control-v1', 'generation-control-v1', 'standalone-chats', 'reactions-v1', 'idempotent-stream-create', 'session-bindings-v1', 'dialog-answer-v1', 'work-list-v1', 'work-step-v1', 'voice-turn-v1'];
 const deny = () => { throw Error('Hermes request refused'); };
 const bounded = value => { if (Buffer.byteLength(JSON.stringify(value)) > 220000) throw Error('Hermes response exceeds relay budget'); return value; };
 export const contains = (root, candidate) => { const relative = path.relative(root, candidate); return relative === '' || !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep); };
@@ -20,8 +20,13 @@ export async function createHermesService({ gateway, directory, roots, sharedSes
  for (const root of allowedRoots) if (!(await stat(root)).isDirectory()) throw Error('Hermes root must be a directory');
  const bindings = await connectorState(directory), journal = await operationJournal(directory);
  const log = createEventLog(), commands = commandStatus(log), writes = new Set(), attached = new Map(), repairs = new Map();
- const handoffs = new Map();
- const projection = createProjection(log, { onMessageStatus(id, messageId, status) {
+ const handoffs = new Map(), voiceTurns = new Map();
+ const projection = createProjection(log, { onVoiceResult(id, submissionId, admissionId, result) {
+  const turn = voiceTurns.get(submissionId);
+  if (turn?.id !== id || turn.result !== undefined || typeof admissionId !== 'string' || !admissionId) return;
+  if (turn.admissionId === admissionId) turn.result = result;
+  else if (turn.admissionId === undefined && turn.early === undefined) turn.early = { admissionId, result };
+ }, onMessageStatus(id, messageId, status) {
   const key = JSON.stringify([id,messageId]);
   handoffs.get(key)?.(status === 'incomplete' ? 'unknown' : status,'Hermes turn');
   handoffs.delete(key);
@@ -66,9 +71,12 @@ export async function createHermesService({ gateway, directory, roots, sharedSes
  const onEvent = event => {
   if (stopped || !selected(event.session_id) || !attached.has(event.session_id)) return;
   const result = projection.event(event);
-  if (result === 'gap') void repair(event.session_id).catch(() => {});
+  if (result === 'gap') {
+   for (const turn of voiceTurns.values()) if (turn.id === event.session_id && !turn.result) turn.result = { status: 'unavailable' };
+   void repair(event.session_id).catch(() => {});
+  }
  };
- const disconnected = () => { attached.clear(); projection.disconnect(); };
+ const disconnected = () => { attached.clear(); voiceTurns.clear(); projection.disconnect(); };
  const ready = () => { void validateProfile().then(async () => { for (const [id, binding] of Object.entries(bindings.sessions)) if (binding.status === 'active') await attach(id).catch(() => {}); }).catch(() => {}); };
  gateway.on('event', onEvent); gateway.on('disconnected', disconnected); gateway.on('ready', ready);
  if (gateway.ready) await validateProfile();
@@ -166,7 +174,7 @@ export async function createHermesService({ gateway, directory, roots, sharedSes
     const deliveryStatus = row.role === 'user' ? value.messageStatuses.get(row.id) ?? storedStatuses?.[row.id] ?? 'accepted' : undefined;
     return reactions.overlay(id, deliveryStatus ? { ...row, deliveryStatus } : row);
    });
-   return bounded({ id, ...commands.page(id), title: snapshot.info?.title ?? 'Hermes session', projectId: null, ...page, controlRef: snapshot.execution_generation, busy: snapshot.running === true, busyUnknown: snapshot.pending?.some(p => p.status === 'unknown') === true,
+   return bounded({ id, ...commands.page(id), title: snapshot.info?.title ?? 'Hermes session', projectId: null, ...page, voiceAvailable: !value.disconnected, controlRef: snapshot.execution_generation, busy: snapshot.running === true, busyUnknown: snapshot.pending?.some(p => p.status === 'unknown') === true,
     liveText, liveThinking, dialogs: dialogs(snapshot), stream, activity: snapshot.running ? { text: liveText, thinking: liveThinking, executions, tools: {} } : null });
   }
   if (input.action === 'work') {
@@ -187,10 +195,43 @@ export async function createHermesService({ gateway, directory, roots, sharedSes
   if (input.action === 'submission-status') {
    const entry = await journal.lookup(input.id); if (!entry?.complete) return { status: 'unknown' };
    const intent = JSON.parse(entry.fingerprint);
-   return { status: intent.action === 'send' && intent.id === id && entry.result?.accepted ? 'accepted' : 'unknown' };
+   if (input.voice === true) {
+    const turn = voiceTurns.get(input.id);
+    if (intent.action !== 'voice-send' || intent.id !== id || !entry.result?.accepted || input.runId !== input.id || turn?.id !== id) return { status: 'unavailable' };
+    if (!turn.result) return dialogs(projection.get(id).snapshot).length ? { status: 'approval' } : { status: 'pending' };
+    if (turn.result.status !== 'completed') return turn.result;
+    const page = await transcript(id);
+    const row = page.messages.find(row => row.id === turn.result.messageId && row.role === 'assistant' && !row.error && !row.truncated);
+    return row ? { ...turn.result, text: row.text } : { status: 'unavailable' };
+   }
+   return { status: ['send', 'voice-send'].includes(intent.action) && intent.id === id && entry.result?.accepted ? 'accepted' : 'unknown' };
   }
   if (input.action === 'send') return sendExclusive(id, async () => {
    if (!UUID.test(input.id ?? '') || typeof input.text !== 'string' || !input.text.trim() || input.text.length > 32000 || input.attachments?.length || input.mode && !['steer', 'followUp', 'idle'].includes(input.mode)) deny();
+   if (input.responseStyle !== undefined) {
+    if (input.responseStyle !== 'voice-brief' || input.mode !== undefined || input.controlRef !== undefined || input.replyTo !== undefined || input.text.length > 2000 || /^\s*\//.test(input.text)) deny();
+    const intent = { action: 'voice-send', id, text: input.text };
+    return journal.run(input.id, intent, async () => {
+     await attach(id);
+     const snapshot = await request('session.resume', { session_id: id, omit_messages: true });
+     if (snapshot.session_id !== id || snapshot.running !== false || snapshot.pending?.length || dialogs(snapshot).length) deny();
+     for (const [key, turn] of voiceTurns) if (turn.until <= Date.now()) voiceTurns.delete(key);
+     if (voiceTurns.size >= 256 || [...voiceTurns.values()].some(turn => turn.id === id && !turn.result)) deny();
+     const turn = { id, until: Date.now() + 120000 };
+     voiceTurns.set(input.id, turn);
+     try {
+      const ack = await request('prompt.submit', { session_id: id, text: input.text, api_text: withGuide(VOICE_BRIEF + '\n\n' + input.text), submission_id: input.id, queued: false });
+      // The durable owner can ACK a fresh request while it is still queued; this is admission,
+      // not completion. The native terminal event must bind both its admission and our submission.
+      if (!['queued', 'started', 'terminal', 'streaming'].includes(ack.status) || ack.ref?.session_id !== id ||
+          typeof ack.admission_id !== 'string' || !ack.admission_id || voiceTurns.get(input.id) !== turn) deny();
+      turn.admissionId = ack.admission_id;
+      if (turn.result === undefined && turn.early?.admissionId === turn.admissionId) turn.result = turn.early.result;
+      delete turn.early;
+      return { accepted: true, admissionId: input.id };
+     } catch (error) { voiceTurns.delete(input.id); throw error; }
+    });
+   }
    const prior = await journal.lookup(input.id);
    // Hermes prompt.submit has no atomic idle-only admission; a snapshot check would race another turn.
    if (input.mode === 'idle') {

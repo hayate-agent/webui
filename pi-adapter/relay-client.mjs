@@ -160,7 +160,7 @@ export async function startRelayClient({ stateFile, endpoint, adapterOrigin, Web
     let features = NEUTRAL_FEATURES;
     try {
       const advertised = await request('/api/pi/capabilities');
-      if (Array.isArray(advertised?.features)) features = [...features, ...advertised.features.filter(feature => ['new-chat-model-v1', 'async-chat-create-v1', 'idle-submission-v1'].includes(feature))];
+      if (Array.isArray(advertised?.features)) features = [...features, ...advertised.features.filter(feature => ['new-chat-model-v1', 'async-chat-create-v1', 'idle-submission-v1', 'voice-turn-v1'].includes(feature))];
     } catch (error) {
       if (error.status !== 404) throw error;
       // Older adapters retain session-model-v1; do not probe by spawning PI.
@@ -328,6 +328,10 @@ export async function startRelayClient({ stateFile, endpoint, adapterOrigin, Web
     return request(`/api/pi/sessions/${input.streamId}/image?message=${encodeURIComponent(input.messageId)}&index=${input.index}&offset=${input.offset ?? 0}`);
   }
   if (frame.capability === 'messages' && input.action === 'submission-status' && /^[A-Za-z0-9_-]+$/.test(input.streamId) && UUID.test(input.id)) {
+    if (input.voice === true) {
+      if (input.runId !== input.id || (await bindings.list())[input.streamId]?.status !== 'active') return { status: 'unavailable' };
+      return request(`/api/pi/sessions/${input.streamId}/voice-turn?id=${encodeURIComponent(input.id)}`);
+    }
     const submission = submissions.get(input.streamId + ':' + input.id);
     if (submission?.idle || (!submission && input.mode === 'idle')) return idleStatus(input, submission);
     return { status: submission?.status ?? 'unknown' };
@@ -336,6 +340,10 @@ export async function startRelayClient({ stateFile, endpoint, adapterOrigin, Web
     return request(`/api/pi/sessions/${input.streamId}/media`, input.chunk);
   }
   if (frame.capability === 'messages' && input.action === 'send' && /^[A-Za-z0-9_-]+$/.test(input.streamId) && UUID.test(input.id)) {
+    if (input.responseStyle !== undefined) {
+      if (input.responseStyle !== 'voice-brief' || input.mode !== undefined || input.attachments?.length || input.replyTo !== undefined || input.controlRef !== undefined || (await bindings.list())[input.streamId]?.status !== 'active') throw Error('Invalid Voice turn');
+      return request(`/api/pi/sessions/${input.streamId}/voice-turn`, { id: input.id, text: input.text });
+    }
     const key = input.streamId + ':' + input.id;
     const fingerprint = JSON.stringify({ text: input.text, mode: input.mode ?? null, attachments: input.attachments ?? [] });
     const idle = input.mode === 'idle' && !/^\s*\/(?:reload|compact)(?:\s|$)/.test(input.text ?? '');

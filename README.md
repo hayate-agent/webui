@@ -89,6 +89,15 @@ and the [model comparison / optional deployment profiles](docs/SPEECH-MODELS.md)
 (Whisper, Parakeet v3, Qwen3-ASR and smaller alternatives; availability and
 mixed-language limitations are explicit). TTS is not enabled by this feature.
 
+## Voice conversations
+
+Open an existing chat and select **Sprachgespräch** (the waveform next to
+Send, not the dictation microphone). Allow microphone access and speak; the
+selected chat receives the contribution and the dashboard reads back its brief
+answer. Speak over playback to interrupt it. Select **Beenden** or press Escape
+to close the microphone and speaker; already submitted work stays in the chat.
+The waveform explains when the chat or its speech service is not ready.
+
 ## Tests and deployment
 
 ```sh

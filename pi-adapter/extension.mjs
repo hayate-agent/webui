@@ -1,5 +1,6 @@
 import net from 'node:net';
 import { registerWorkItems } from './work-item-extension.mjs';
+import { registerVoiceTurn, VOICE_FEATURE } from './voice-turn.mjs';
 import { displayEvent, lineReader } from './wire-events.mjs';
 import { validatePromptImages } from './media.mjs';
 import { historyPage, historyOutline, historyAround } from './history-page.mjs';
@@ -81,6 +82,9 @@ export default function piWebUIConnector(pi) {
     }
     socket.write(bytes + '\n');
   };
+  const voice = registerVoiceTurn(pi, (ctx, receipt) => {
+    if (active && ctx.sessionManager.getSessionId() === context?.sessionManager.getSessionId()) send({ type: 'event', event: { type: 'webui_voice_turn', receipt } });
+  });
   pi.events?.on('webui:command', event => {
     if (active && context && event.sessionId === context.sessionManager.getSessionId())
       send({ type:'event', event:{ type:'command.status', status:event.status } });
@@ -99,7 +103,7 @@ export default function piWebUIConnector(pi) {
       const peer = net.createConnection(path.join(directory, 'owners.sock'));
       socket = peer; peer.setEncoding('utf8');
       const registrationTimer = setTimeout(() => { diagnostic('registration-timeout', ctx); peer.destroy(); }, 5000);
-      peer.on('connect', () => send({ type: 'register', sessionId: ctx.sessionManager.getSessionId(), cwd: ctx.cwd, name: ctx.sessionManager.getSessionName(), features: ['reload-v1', 'history-page-v1', 'image-prompt-v1', 'history-images-v1', 'history-outline-v1', 'session-model-v1', 'slash-commands-v1', 'bounded-events-v1', 'idle-prompt-v1', 'prompt-outcome-v1'] }));
+      peer.on('connect', () => send({ type: 'register', sessionId: ctx.sessionManager.getSessionId(), cwd: ctx.cwd, name: ctx.sessionManager.getSessionName(), features: ['reload-v1', 'history-page-v1', 'image-prompt-v1', 'history-images-v1', 'history-outline-v1', 'session-model-v1', 'slash-commands-v1', 'bounded-events-v1', 'idle-prompt-v1', 'prompt-outcome-v1', VOICE_FEATURE] }));
       peer.on('error', () => diagnostic('socket-error', ctx));
       peer.on('close', () => {
         clearTimeout(registrationTimer);
@@ -148,6 +152,10 @@ export default function piWebUIConnector(pi) {
               return { current: current() };
             }
             if (command === 'rename' && typeof data.name === 'string' && data.name.length <= 300) { pi.setSessionName(data.name); return {}; }
+            if (command === 'voice-turn') {
+              if (promptReserved || idleQueue.length || !voice(ctx, data)) throw Error('Busy: Voice turn not admitted');
+              return { accepted: true };
+            }
             if (command === 'prompt' && typeof data.text === 'string' && (data.text.trim() || data.images?.length) && data.text.length <= 100000) {
               if (data.mode !== undefined && !['steer', 'followUp', 'idle'].includes(data.mode)) throw Error('Invalid delivery mode');
               const busy = !ctx.isIdle() || promptReserved;

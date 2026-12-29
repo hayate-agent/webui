@@ -5,12 +5,11 @@ import { createProjection, hasOpenTodos, message } from './projection.mjs';
 import { noMcpTools } from './mcp-config.mjs';
 import { createRunEventProjection } from './run-events.mjs';
 import { createReactions } from './reactions.mjs';
-import { WEBUI_GUIDE } from './openui.mjs';
+import { VOICE_BRIEF, WEBUI_GUIDE } from './openui.mjs';
 import { messageDigest, runMessageId, nativeRunMessageStatus } from './run-message-status.mjs';
 
 // Legacy runs have exact run-scoped steer/stop and approval but NO canonical follow-up/clarify.
 export const RUN_FEATURES = ['message-receipts-v1', 'submission-status-display-v1', 'idle-delivery-unsupported-v1', 'standalone-chats', 'idempotent-stream-create', 'rename-streams', 'reactions-v1', 'session-bindings-v1', 'dialog-answer-v1', 'run-control-v1', 'work-list-v1', 'work-step-v1', 'voice-turn-v1'];
-const VOICE_BRIEF = 'For this turn, reply in the user’s language with at most two short plain-text sentences and 35 words. Put necessary details in the visible chat. Do not speak or reveal hidden context, reasoning or credentials. Do not claim unverified success.';
 const terminal = status => ['completed', 'failed', 'cancelled', 'interrupted', 'unknown', 'abandoned'].includes(status);
 const runID = id => /^run_[a-f0-9]{32}$/.test(id ?? '');
 const refuse = () => { throw Error('Native run operation unavailable; no work resubmitted'); };

@@ -70,6 +70,48 @@ test('canonical Hermes records only the user row named by a terminal receipt and
  finally { await restarted.stop(); }
 });
 
+test('canonical Voice follows the exact native submission to its committed final row', async t => {
+ const { service, gateway } = await fixture(t);
+ gateway.snapshot.running = false; gateway.snapshot.todo_state = { todos: [] };
+ const ask = (cap, input) => service.dispatch(cap, input, randomUUID());
+ const chat = await ask('streams', { action: 'create', idempotencyKey: randomUUID() });
+ const id = randomUUID(), text = 'Was ist fertig?';
+ const native = gateway.request.bind(gateway);
+ const emit = (sequence, submissionId, userRows, admissionId = 'native-admission') => gateway.emit('event', {
+  session_id: chat.id, replay_epoch: 'native', seq: sequence, type: 'message.complete', admission_id: admissionId, payload: {
+   status: 'complete', text: 'Not authoritative', persisted_turn: { submission_id: submissionId, user_row_id: 1, user_row_ids: userRows, final_assistant_row_id: 3, complete: true },
+  },
+ });
+ let beforeAck;
+ gateway.request = async (method, params) => {
+  if (method !== 'prompt.submit') return native(method, params);
+  gateway.calls.push({ method, params });
+  return { status: beforeAck?.(params) ?? 'queued', admission_id: 'native-admission', ref: { session_id: chat.id } };
+ };
+ const voice = { action: 'send', streamId: chat.id, id, text, responseStyle: 'voice-brief' };
+ assert.equal((await ask('messages', { action: 'read', streamId: chat.id })).voiceAvailable, true);
+ assert.deepEqual(await ask('messages', voice), { accepted: true, admissionId: id });
+ await ask('messages', voice);
+ const sends = gateway.calls.filter(({ method }) => method === 'prompt.submit');
+ assert.equal(sends.length, 1);
+ assert.equal(sends[0].params.text, text);
+ assert.match(sends[0].params.api_text, /two short plain-text sentences/);
+ const status = { action: 'submission-status', streamId: chat.id, id, runId: id, voice: true };
+ emit(1, randomUUID(), [1]);
+ emit(2, id, [1], 'wrong-native-admission');
+ assert.deepEqual(await ask('messages', status), { status: 'pending' });
+ assert.deepEqual(await ask('messages', { ...status, runId: randomUUID() }), { status: 'unavailable' });
+ emit(3, id, [1]);
+ assert.deepEqual(await ask('messages', status), { status: 'completed', messageId: '3', text: 'Result' });
+ const mixed = randomUUID();
+ await ask('messages', { ...voice, id: mixed }); emit(4, mixed, [1, 2]);
+ assert.deepEqual(await ask('messages', { ...status, id: mixed, runId: mixed }), { status: 'unavailable' });
+ const fast = randomUUID();
+ beforeAck = params => { emit(5, params.submission_id, [1]); return 'terminal'; };
+ await ask('messages', { ...voice, id: fast });
+ assert.deepEqual(await ask('messages', { ...status, id: fast, runId: fast }), { status: 'completed', messageId: '3', text: 'Result' });
+});
+
 test('dashboard mode preserves genuine steering and unrelated transports', () => {
  assert.deepEqual(captureDeliveryIntent(FEATURES, 'steer', { busy: false, controlRef: 7 }), { mode: 'followUp' });
  for (const activity of [{ busy: true }, { busy: false, busyUnknown: true }, {}]) {

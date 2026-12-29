@@ -2,6 +2,7 @@ import { validPng } from './image-fixture.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { mkdtemp, mkdir, rm, readFile, readdir, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -87,6 +88,26 @@ test('installed PI supports native RPC state and entry snapshots', { skip: !proc
   assert.equal(providerRequests.length, requestsBeforeCommands, 'slash command executes natively, not through the model');
   const page = await (await fetch(origin + '/api/pi/sessions/' + source.id + '?view=remote')).json();
   assert.equal(page.commands?.[0]?.phase,'Review',JSON.stringify(Object.keys(page)));
+  assert.equal(page.voiceAvailable, true);
+  const voicePath = `/api/pi/sessions/${source.id}/voice-turn`;
+  for (const text of ['Answer the first contribution', 'Answer the second contribution']) {
+   const id = randomUUID();
+   const response = await post(voicePath, { id, text });
+   assert.equal(response.status, 200, await response.clone().text());
+   assert.deepEqual(await response.json(), { accepted: true, admissionId: id });
+   let result;
+   for (let i = 0; i < 80; i++) {
+    result = await (await fetch(origin + voicePath + '?id=' + id)).json();
+    if (result.status !== 'pending') break;
+    await new Promise(resolve => setTimeout(resolve, 25));
+   }
+   assert.equal(result?.text, 'Persisted handoff answer', JSON.stringify(result));
+   assert.equal((await post(voicePath, { id, text })).status, 409);
+   const history = await (await fetch(origin + `/api/pi/sessions/${source.id}?view=remote`)).json();
+   assert.ok(history.messages.some(row => row.role === 'user' && row.text === text));
+   assert.ok(history.messages.some(row => row.role === 'assistant' && row.id === result.messageId));
+   assert.match(JSON.stringify(providerRequests.at(-1)), /two short plain-text sentences/);
+  }
   const beforeReload = await sourceOwner.command('get_state');
   const pidBeforeReload = sourceOwner.child.pid;
   const reloaded = await post(`/api/pi/sessions/${source.id}/prompt`, { text: '/reload' });
@@ -97,7 +118,7 @@ test('installed PI supports native RPC state and entry snapshots', { skip: !proc
   assert.equal(afterReload.sessionFile, beforeReload.sessionFile);
   assert.equal(sourceOwner.child.pid, pidBeforeReload, 'reload keeps the one writer process');
   assert.equal(sourceOwner.busy, false);
-  assert.equal(providerRequests.length, requestsBeforeCommands, 'reload never reaches the model');
+  assert.equal(providerRequests.length, requestsBeforeCommands + 2, 'only the two Voice turns, not reload, reach the model');
   const sourceSettled = new Promise(resolve => { const observe = event => { if (event.type === 'agent_settled') { sourceOwner.off('event', observe); resolve(); } }; sourceOwner.on('event', observe); });
   assert.equal((await post(`/api/pi/sessions/${source.id}/prompt`, { text: 'HTTP source history' })).status, 200);
   await sourceSettled;
@@ -141,7 +162,7 @@ test('installed PI supports native RPC state and entry snapshots', { skip: !proc
   const partialFork = await partial.json();
   assert.equal(partialFork.text, 'Describe this isolated image', 'the chosen message text comes back for the composer');
   const partialPage = await (await fetch(`${origin}/api/pi/sessions/${partialFork.id}?view=remote`)).json();
-  assert.deepEqual(partialPage.messages.map(message => message.text), ['HTTP source history', 'Persisted handoff answer'], 'the fork keeps everything before the chosen message and nothing after');
+  assert.deepEqual(partialPage.messages.map(message => message.text), ['Answer the first contribution', 'Persisted handoff answer', 'Answer the second contribution', 'Persisted handoff answer', 'HTTP source history', 'Persisted handoff answer'], 'the fork keeps everything before the chosen message and nothing after');
   assert.equal(await readFile(sourceFile, 'utf8'), sourceBytesBefore, 'original session file unchanged');
   const filesAfter = (await readdir(path.dirname(sourceFile))).sort();
   assert.equal(filesAfter.length, filesBefore.length + 1, 'exactly one new session file (the discarded full copy is gone)');

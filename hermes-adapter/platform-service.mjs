@@ -4,10 +4,10 @@ import { isSlashCommand } from './slash-command.mjs';
 import { createEventLog } from '../pi-adapter/event-log.mjs';
 import { hermesTurnStatus, message } from './projection.mjs';
 import { noMcpTools } from './mcp-config.mjs';
-import { WEBUI_GUIDE } from './openui.mjs';
+import { VOICE_BRIEF, WEBUI_GUIDE } from './openui.mjs';
 
 const ROUTE = '/api/platforms/hayate_webui/events';
-const FEATURES = ['standalone-chats', 'idempotent-stream-create', 'session-bindings-v1'];
+const BASE_FEATURES = ['standalone-chats', 'idempotent-stream-create', 'session-bindings-v1'];
 const deny = () => { throw Error('Gateway plugin operation unavailable; nothing replayed'); };
 /** Opt-in supported platform plugin: native gateway owns both turns AND commands.
  * No adoption of native-runs chats, no CLI/TUI sidecar, no fabricated run control.
@@ -16,6 +16,8 @@ export async function createPlatformService({ api, directory, nativeUrl, mcpTool
  const call = body => api.json('POST', ROUTE, body);
  const contract = await call({ action: 'capabilities' });
  if (contract.protocol !== 'hayate-webui-gateway-v1' || contract.native_commands !== true || contract.session_adoption !== false) deny();
+ const voiceEnabled = contract.voice_turn === true;
+ const FEATURES = [...BASE_FEATURES, ...(voiceEnabled ? ['voice-turn-v1'] : [])];
  const bindings = await connectorState(directory), journal = await operationJournal(directory), log = createEventLog();
  await bindings.profile('gateway-plugin:' + nativeUrl);
  const commands = commandStatus(log);
@@ -121,18 +123,44 @@ export async function createPlatformService({ api, directory, nativeUrl, mcpTool
    const submissionStatuses = (Array.isArray(native.submission_statuses) ? native.submission_statuses : []).slice(-64)
     .filter(row => UUID.test(row?.id ?? '') && (['processing', 'unknown'].includes(row.status) || hermesTurnStatus(row.status)))
     .map(row => ({ id: row.id, status: hermesTurnStatus(row.status) ?? row.status }));
-   return { id, ...commands.page(id), title: row.title, projectId: null, ...page, ...(input.before === undefined && submissionStatuses.length ? { submissionStatuses } : {}), stream, busy: native.busy === true, readOnly: false, activity: null };
+   return { id, ...commands.page(id), title: row.title, projectId: null, ...page, ...(input.before === undefined && submissionStatuses.length ? { submissionStatuses } : {}), stream, busy: native.busy === true, readOnly: false, voiceAvailable: voiceEnabled, activity: null };
   }
   if (input.action === 'submission-status') {
    if (!UUID.test(input.id ?? '')) deny();
    const entry = await journal.lookup(input.id);
-   if (!entry || JSON.parse(entry.fingerprint).id !== id) return { status: 'unknown' };
+   const intent = entry && JSON.parse(entry.fingerprint);
+   if (intent?.id !== id) return { status: 'unknown' };
+   if (input.voice === true && (!voiceEnabled || !entry.complete || intent.action !== 'plugin-voice' || input.runId !== input.id)) return { status: 'unavailable' };
    const result = await call({ action: 'operation-status', chat_id: id, operation_id: input.id });
+   if (input.voice === true) {
+    if (result.chatId !== id || result.operationId !== input.id || result.voice !== true) return { status: 'unavailable' };
+    if (result.status === 'pending' || result.status === 'output-ready') return { status: 'pending' };
+    if (result.status !== 'completed' || typeof result.voice_final !== 'string' || !result.voice_final.trim()) return { status: 'unavailable' };
+    const page = await history(id);
+    const index = intent.floor === null && page.before === undefined ? -1 : page.messages.findIndex(row => row.id === intent.floor);
+    if (index < 0 && !(intent.floor === null && page.before === undefined)) return { status: 'unavailable' };
+    const tail = page.messages.slice(index + 1);
+    const users = tail.filter(row => row.role === 'user');
+    const matches = tail.slice(tail.indexOf(users[0]) + 1).filter(row => row.role === 'assistant' && !row.error && !row.truncated && row.text.trim() === result.voice_final.trim());
+    if (users.length !== 1 || users[0].text.trim() !== intent.text.trim() || matches.length !== 1) return { status: 'unavailable' };
+    return { status: 'completed', messageId: matches[0].id, text: matches[0].text };
+   }
    return { status: ['completed', 'output-ready'].includes(result.status) ? 'accepted' : 'unknown' };
   }
   if (input.action === 'send') {
    if (!UUID.test(input.id ?? '') || typeof input.text !== 'string' || !input.text.trim() || input.text.length > 32000 || input.attachments?.length || input.mode) deny();
    await owned(id);
+   if (input.responseStyle !== undefined) {
+    if (!voiceEnabled || input.responseStyle !== 'voice-brief' || input.controlRef !== undefined || input.replyTo !== undefined || input.text.length > 2000 || /^\s*\//.test(input.text)) deny();
+    const previous = await journal.lookup(input.id);
+    const floor = previous ? JSON.parse(previous.fingerprint).floor : (await history(id)).messages.at(-1)?.id ?? null;
+    return journal.run(input.id, { action: 'plugin-voice', id, text: input.text, floor }, async () => {
+     const result = await call({ action: 'voice-send', chat_id: id, operation_id: input.id, text: input.text, guide: WEBUI_GUIDE + '\n\n' + VOICE_BRIEF });
+     if (result.chatId !== id || result.operationId !== input.id || result.voice !== true || !['pending', 'output-ready', 'completed'].includes(result.status)) deny();
+     if (!watched.has(id)) watched.set(id, null);
+     return { accepted: true, admissionId: input.id };
+    });
+   }
    return journal.run(input.id, { action: 'plugin-send', id, text: input.text }, async () => {
     const result = await call({ action: 'send', chat_id: id, operation_id: input.id, text: input.text, guide: WEBUI_GUIDE });
     if (result.chatId !== id || result.operationId !== input.id || !['completed', 'output-ready', 'pending', 'failed', 'cancelled'].includes(result.status)) deny();

@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 const commandExtension = fileURLToPath(new URL('./rpc-commands.mjs', import.meta.url));
 import { displayEvent, lineReader } from './wire-events.mjs';
+import { VOICE_COMMAND, voicePrompt } from './voice-turn.mjs';
 
 const notDispatched = Symbol('notDispatched');
 
@@ -130,6 +131,11 @@ export class RpcOwner extends EventEmitter {
       return new Promise((resolve, reject) => { this.idleQueue.push({ data: prompt, timeout, resolve, reject }); this.drainIdle(); });
     }
     if (type === 'prompt' && !data.streamingBehavior && this.busy && !data.message?.startsWith('/')) return Promise.reject(Error('PI busy: choose steer or followUp explicitly'));
+    if (type === 'voice-turn') {
+      if (this.busy || this.promptReservation || this.reloadReserved || this.compactReserved || this.idleQueue.length) return Promise.reject(Error('PI busy: Voice waits for an idle session'));
+      if (!voicePrompt(data.id, data.text)) return Promise.reject(Error('Invalid Voice turn'));
+      type = 'prompt'; data = { message: `/${VOICE_COMMAND} ${JSON.stringify({ id: data.id, text: data.text })}` };
+    }
     const reload = type === 'reload';
     if (reload && (this.busy || this.promptReservation)) return Promise.reject(Error('PI busy: reload waits for the current response to finish'));
     if (reload) {
